@@ -251,12 +251,6 @@
   link per host. A tunnel that fails there is reported in `failures[]` with its `via`
   host and retried on its own: the endpoint keeps answering, and the status stays
   `available` because only the tunnel is down.
-- A `guide` tool publishes the onboarding material written for a PERSON — what to
-  configure next, why each step exists, and which steps are theirs — so a model can
-  hand it over verbatim instead of improvising a lesson. No argument returns the
-  first-run page (under 4 KB); `topic` returns one subject. The same pages are
-  published read-only as `termcp://guide/*`, `help` stays the machine view, and the
-  material says plainly that an empty `ls ext` on a fresh install is normal.
 - `read <session> file <directory>` lists a bounded, structured directory table
   (type, path/name, size, mtime, mode) instead of failing with `is a directory`.
   `--depth` (1–5) and `--limit` (200–2000) bound the walk; withheld entries and

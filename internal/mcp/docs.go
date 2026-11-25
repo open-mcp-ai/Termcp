@@ -27,11 +27,6 @@ import (
 // URL directly. Publishing the same bytes through a second access path bought
 // nothing and cost a capability claim plus four hooks to keep the two in sync.
 //
-// THE ONE RESOURCE NAMESPACE IS termcp://guide/* (#355), and it is a different
-// artefact for a different reader: the HUMAN-facing material in guide_text.go, which
-// `help` cannot replace because `help` is written for a caller that already knows
-// what a directive is. It is read-only, it has no subscription, and it is the only
-// thing this server publishes at a URI — see guide.go for why that boundary is where
 // it is.
 //
 // The `learn-api` prompt stays: it is the one thing that cannot be derived from

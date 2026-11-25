@@ -102,69 +102,6 @@ func TestDocsAssetsExist(t *testing.T) {
 	}
 }
 
-// TestOnlyGuideResourcesAreServed pins what the resources surface IS (#355).
-//
-// It used to be nothing: api.md was published as a resource, then removed, on the
-// argument that a client reading a REST endpoint table had the wrong idea about this
-// server. That argument still holds for api.md and for every other document — and it
-// does not hold for the one thing an AGENT cannot derive: the material a person needs
-// in order to use the machine, which is what `guide` publishes so a model can hand it
-// over verbatim.
-//
-// So the capability is advertised EXACTLY WHEN the guide is registered, the namespace
-// is exactly termcp://guide/*, and nothing else — no templates, no subscribe — can be
-// reached. A client that branches on `resources` gets a list it can actually read.
-func TestOnlyGuideResourcesAreServed(t *testing.T) {
-	s := docsTestServer(t)
-
-	// The capability must be advertised: the handlers exist, and a client that would
-	// have offered the material to a person must not be told there is none.
-	var init struct {
-		Capabilities map[string]json.RawMessage `json:"capabilities"`
-	}
-	if err := json.Unmarshal(callMCP(t, s, "initialize", nil), &init); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := init.Capabilities["resources"]; !ok {
-		t.Fatal("initialize does not advertise resources, but guide publishes them")
-	}
-	// Subscribe is NOT claimed: nothing here can push an update, and a client that
-	// subscribes would wait for ever.
-	if raw := string(init.Capabilities["resources"]); strings.Contains(raw, "subscribe") {
-		t.Errorf("resources capability claims subscribe, which has no producer: %s", raw)
-	}
-
-	// The listing is the guide namespace and nothing else.
-	raw := callMCP(t, s, "resources/list", map[string]any{})
-	var listed struct {
-		Resources []struct {
-			URI  string `json:"uri"`
-			Name string `json:"name"`
-		} `json:"resources"`
-	}
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		t.Fatalf("resources/list: %v (%s)", err, raw)
-	}
-	if len(listed.Resources) == 0 {
-		t.Fatal("resources/list is empty; the guide must be published")
-	}
-	for _, r := range listed.Resources {
-		if !strings.HasPrefix(r.URI, "termcp://guide/") {
-			t.Errorf("resources/list publishes %q, which is outside the guide namespace", r.URI)
-		}
-	}
-
-	// A URI outside the namespace is refused BY NAME rather than answered with an
-	// empty document: "this server does not have that" and "that document is empty"
-	// are different facts.
-	_, errMsg := dispatchMCPErr(t, s, context.Background(), map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "resources/read",
-		"params": map[string]any{"uri": "file:///etc/passwd"},
-	})
-	if errMsg == "" {
-		t.Error("resources/read must refuse a URI outside termcp://guide/")
-	}
-}
 
 // TestLearnAPIPrompt verifies the prompt exists and points at this instance's docs.
 func TestLearnAPIPrompt(t *testing.T) {
