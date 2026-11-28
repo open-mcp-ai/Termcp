@@ -336,7 +336,6 @@
   (`rm --dead`, preview with `--dry-run`). Running sessions are refused per entry and
   never swept: `--dead` names its targets by state, so `--force` does not apply to it.
 
-### Added
 - An extension's own notifications now reach an attached client: `/ext/{name}/stream`
   keeps a reader on the channel per extension, so a frame the peer sends on its own
   (`notifications/<own name>/<event>` — a spec-legal custom method) is delivered to
