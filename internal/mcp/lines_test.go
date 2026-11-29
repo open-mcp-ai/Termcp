@@ -348,7 +348,13 @@ func TestHandleStartSubShell_CommandWithArgs(t *testing.T) {
 
 	waitForOutput := func(t *testing.T, shellID string) string {
 		t.Helper()
-		deadline := time.Now().Add(6 * time.Second)
+		// A DEADLINE IS A HANG DETECTOR, NOT A BUDGET (AGENTS.md). This poll returns on
+		// the first byte, so a slow machine costs iterations and not time; 6s was a budget
+		// and `go version` on a runner doing three legs plus a release build sometimes
+		// exceeded it, which failed the test on a machine where nothing was wrong. The
+		// state this waits for is "the process printed" — the only question the deadline
+		// answers is how long a real hang takes to report.
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			res, err := s.handleReadOutput(context.Background(), makeRequest(map[string]any{
 				"shell_id": shellID, "timeout": 0.5,

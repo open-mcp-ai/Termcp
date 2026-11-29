@@ -35,7 +35,7 @@ type IdleWatcher struct {
 	// drop the timer". A mutex is one way to say that; an immutable snapshot swapped by
 	// CompareAndSwap is the other, and it removes the two obligations a lock carries
 	// (unlock on every path, run the fire callback outside it).
-	state atomic.Pointer[idleState]
+	state    atomic.Pointer[idleState]
 	fireOnce sync.Once
 }
 
@@ -84,11 +84,27 @@ func NewIdleWatcher(timeout time.Duration, fire func()) *IdleWatcher {
 	if timeout <= 0 {
 		return w
 	}
-	// ARM ONCE, BEFORE THE WATCHER IS SHARED: the pointer below publishes the armed
-	// state, so no expire() can observe a half-built one.
-	st := &idleState{gen: 1}
-	st.timer = time.AfterFunc(timeout, func() { w.expire(1) })
-	w.state.Store(st)
+	// PUBLISH, THEN ARM — and the order is the bug this comment used to get backwards.
+	//
+	// "Arm, then publish" looks like it protects the reader, and it loses the countdown:
+	// with a window shorter than the scheduler's first tick (the test uses 1ns) the timer
+	// fires BEFORE the Store runs, expire() finds no state, publishes a zero one (gen 0),
+	// and the generation it was created with no longer matches — so it neither fires nor
+	// leaves the watcher armed. A daemon created that way never exits on its own, which is
+	// the one thing this type exists to do.
+	//
+	// Published first, expire(1) always finds gen 1 and can only do the right thing: fire,
+	// or record that activity arrived.
+	w.state.Store(&idleState{gen: 1})
+	w.swap(func(st *idleState) *time.Timer {
+		if st.fired || st.inFlight != 0 {
+			// The window elapsed before it was armed: nothing left to count down.
+			return nil
+		}
+		t := time.AfterFunc(timeout, func() { w.expire(1) })
+		st.timer = t
+		return t
+	})
 	return w
 }
 
