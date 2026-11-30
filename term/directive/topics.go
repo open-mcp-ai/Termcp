@@ -130,10 +130,12 @@ TWO THINGS THE TABLE IMPLIES.
    the toast reached, and there is no acknowledgement signal, so a blocking ask belongs
    in your own reply as well (help notify).
 
-TO SEE THE PAGE ITSELF you need a browser with a debugging port and a CDP peer on it:
-open <session> cdp http://127.0.0.1:9222, then ls <session> cdp:1, open … --target
-<targetId>, and call … Runtime.evaluate with {expression, returnByValue} — the ids above
-are what that returns (§help cdp).`
+YOU DO NOT NEED TO SEE THEIR PAGE. Every label above is checked against this instance's own
+assets when the tests run, so the words are already verified — that is the whole point of
+the check. If you must read a DOM anyway, read the one you can make: start a browser
+yourself (open use:internal cdp http://127.0.0.1:9222, then call … Page.navigate to this
+instance's own URL) and query that. Never point a browser at theirs, and never ask them for
+a debug port. The shapes for the browser you start are in help cdp.`
 
 	// practicePage is the shapes that WORK, first, because a caller reads this
 	// before writing a call: the successful form of each shape that a large sample
