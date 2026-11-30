@@ -3,6 +3,13 @@ name: Test
 on:
   push:
     branches: [main, dev]
+    # A TEST TAG RUNS THE TESTS AND NOTHING ELSE. `release.yml` and
+    # `publish-mcp-registry.yml` trigger on `v*`, so a tag named with any other prefix
+    # never reaches them — pushing `test-v0.2.10-rc.2` rehearses the three-OS build of
+    # the exact commit BEFORE the version tag exists, and leaves no release, no registry
+    # entry and no changelog section behind. Delete the tag when it is done; it is a
+    # rehearsal, not a version.
+    tags: ['test-*']
   pull_request:
     branches: [main, dev]
   workflow_dispatch:

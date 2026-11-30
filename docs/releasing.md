@@ -91,6 +91,25 @@ Both tag-triggered workflows check the committed files against the tag before
 building or publishing. They never rewrite `server.json` in the runner — that
 used to hide stale metadata in the repository.
 
+### Rehearsing the build before the version exists
+
+A version tag can only be pushed once, and it must point at the commit you mean to ship,
+so the three-OS run is worth having BEFORE it exists. Push a rehearsal tag instead:
+
+```
+git tag test-v0.2.10-rc.2 <commit> && git push origin test-v0.2.10-rc.2
+```
+
+`test-*` is the one tag prefix `Test` listens for and the two publish workflows ignore —
+they match `v*` only — so this runs the same three legs on the same commit and creates no
+release, no registry entry and no dated changelog section. Delete it afterwards
+
+```
+git push origin :refs/tags/test-v0.2.10-rc.2 && git tag -d test-v0.2.10-rc.2
+```
+
+A tag that is not `v*` is not a version, and nothing in this repo reads it as one.
+
 ## Pre-releases (`-rc.N`)
 
 A tag with an `-rc.N` suffix is an **internal test build**: binaries and a
