@@ -11,6 +11,8 @@ package mcp
 import (
 	"strings"
 	"testing"
+
+	"github.com/open-mcp-ai/termcp/term/directive"
 )
 
 func TestHelpVersionAnswersThisBuild(t *testing.T) {
@@ -48,5 +50,28 @@ func TestTheIndexAndThePersonPageBothPointAtVersion(t *testing.T) {
 	}
 	if !strings.Contains(ui, "help version") {
 		t.Errorf("help ui does not name the page that answers the version")
+	}
+}
+
+// TestTheVersionLineSitsInTheIndexColumn: the index is read by scanning one column, and a
+// line that pads to a different width reads as a footnote to the line above it. The column
+// is the name field TopicList pads to, so the assertion is that every line's description
+// starts exactly there.
+func TestTheVersionLineSitsInTheIndexColumn(t *testing.T) {
+	s := newTestServer(t)
+	index := termText(t, s, map[string]any{"cmd": "help"})
+	start := 2 + len("help ") + directive.TopicNameWidth() + 2 // "  help " + name field + gap
+	seen := 0
+	for _, line := range strings.Split(index, "\n") {
+		if !strings.HasPrefix(line, "  help ") || len(line) <= start {
+			continue
+		}
+		seen++
+		if line[start-1] != ' ' || line[start] == ' ' {
+			t.Errorf("index line is not in the column (%d): %q", start, line)
+		}
+	}
+	if seen < 8 {
+		t.Fatalf("only %d index lines found; the index is not what this test thinks it is", seen)
 	}
 }

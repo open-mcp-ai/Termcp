@@ -295,14 +295,7 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 // The canonical name is printed, not every alias: an index that lists four spellings of
 // one page is a list a reader has to decode.
 func TopicList() string {
-	// The column is as wide as the longest page name, not a constant: `best-practices` is
-	// fourteen characters, and the fixed width left its description glued to the name.
-	width := 0
-	for _, t := range topicLines {
-		if len(t.name) > width {
-			width = len(t.name)
-		}
-	}
+	width := TopicNameWidth()
 	var b strings.Builder
 	for _, t := range topicLines {
 		b.WriteString("  help " + t.name + strings.Repeat(" ", width-len(t.name)+2) + t.what + "\n")
@@ -310,6 +303,20 @@ func TopicList() string {
 	b.WriteString("  (--errors on best-practices appends the failure each rule replaces;\n" +
 		"   help practice and help examples are that same page)")
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// TopicNameWidth is the width of the index's name field: the longest page name, not a
+// constant. Exported because a page that belongs in the same column but not in this list —
+// `help version` answers the process, not the grammar — still has to line up with it: its
+// description starts at 2 + len("help ") + TopicNameWidth() + 2.
+func TopicNameWidth() int {
+	width := 0
+	for _, t := range topicLines {
+		if len(t.name) > width {
+			width = len(t.name)
+		}
+	}
+	return width
 }
 
 // topicLines is the index rendered above. The names duplicate the switch in TopicPage on

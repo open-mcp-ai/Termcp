@@ -1760,8 +1760,14 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 	// THE PAGE LIST IS PART OF THE INDEX. `help <verb>` is discoverable by reading a
 	// usage line; a topic page has no such line, so an index that lists only verbs is an
 	// index of one of the two kinds of page this answers.
-	b.WriteString("\ntopic pages — each answers a job, not a word:\n" + directive.TopicList() + "\n")
-	b.WriteString("  help version       which build this instance is serving\n")
+	b.WriteString("\ntopic pages — each answers a job, not a word:\n")
+	// `help version` belongs in this block and not in directive's list: its body is this
+	// process's build, so the page lives here, but a caller scanning the index reads one
+	// column. The pad is computed from that column, not chosen.
+	versionLine := "  help version"
+	b.WriteString(versionLine + strings.Repeat(" ", 2+len("help ")+directive.TopicNameWidth()+2-len(versionLine)) +
+		"which build this instance is serving\n")
+	b.WriteString(directive.TopicList() + "\n")
 	capped, code, cut, total := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
 	noteTruncated(headers, code, cut, total, win)
