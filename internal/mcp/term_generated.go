@@ -176,7 +176,19 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
 	sess, bad := s.requireSession(stmt.Target)
 	if bad != nil {
-		return s.slotFromFailure(ctx, stmt, failureFromResult(bad))
+		slot := s.slotFromFailure(ctx, stmt, failureFromResult(bad))
+		// A BARE WORD THAT IS A SAVED PROFILE IS NOT A TYPO. `get internal` answers
+		// "session not found" — true, and silent about the road that works, because a
+		// saved profile is a host and a host is read with the `host` keyword. `run`
+		// already says this on its own 404; the same sentence here keeps one address
+		// from having two explanations depending on which verb reached it.
+		if slot.Code == 404 && stmt.Target != "" && s.sshConfigs != nil {
+			if entry, err := s.sshConfigs.Load(stmt.Target); err == nil && entry != nil {
+				slot.Body += "\nThat name IS a saved host profile: `get host " + stmt.Target +
+					"` reads it, and `get " + stmt.Target + " file <path>` reads a file over it."
+			}
+		}
+		return slot
 	}
 	// A CHANNEL ADDRESS IS A DIFFERENT NODE, AND IT USED TO BE ANSWERED WITH ITS
 	// PARENT (issue #142/#148).
@@ -838,6 +850,33 @@ func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, wi
 	}
 
 	args := argsOf("session_id", stmt.Target)
+	// --local-path IS THE OTHER END OF A TRANSFER, and without it `--mode file` was a
+	// 500 "local_path required for file mode": the one operation a caller reaches for
+	// when it wants bytes OFF a machine could not be spelled at all, so an agent with
+	// files to move gave up on termcp and shelled out to base64. A missing argument the
+	// caller can supply is its own refusal, not a server fault.
+	if slot, bad := stringFlags(args, stmt, [2]string{"local-path", "local_path"}); bad {
+		return slot
+	}
+	modeWord, _ := stmt.Flag("mode")
+	localWord, _ := stmt.Flag("local-path")
+	if localWord != "" && modeWord != "file" {
+		if action == "write" {
+			return badRequest(stmt,
+				"`write --local-path` does not exist: bytes going INTO a session come from `--data` "+
+					"(text, hex:… for binary, or a pipeline `read a1f3 file /src | write b2c4 file /dst`). "+
+					"`--local-path` only names where a download LANDS, on this machine.")
+		}
+		return badRequest(stmt,
+			"`--local-path` names where a DOWNLOAD lands, so it goes with `--mode file`: "+
+				"`read <session> file <path> --mode file --local-path <local path>`")
+	}
+	if modeWord == "file" && localWord == "" {
+		return badRequest(stmt,
+			"`--mode file` writes the bytes to a file on THIS machine, so it needs the name: "+
+				"`read <session> file <path> --mode file --local-path copy.bin`. "+
+				"Text without a destination is `--mode text` (or `--raw`), and bytes inline are `--mode hex`.")
+	}
 	if slot, bad := stringFlags(args, stmt,
 		[2]string{"remote-path", "remote_path"},
 		[2]string{"from-path", "from_path"},
@@ -1532,8 +1571,43 @@ func unquoteWord(s string) string {
 
 func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.Slot {
 	if len(stmt.Args) > 0 {
+		// --errors BELONGS TO ONE PAGE. Accepting it everywhere meant `help run
+		// --errors` returned the same page as `help run`: a flag that silently does
+		// nothing is worse than one that says where it works, because the caller reads
+		// the identical reply as "the failures are in here somewhere".
+		if boolFlag(stmt, "errors") && !directive.TopicTakesFailures(stmt.Args[0]) {
+			return envelope.Slot{Code: 400, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": "invalid_argument"},
+				Body: "`--errors` only applies to `help best-practices` (also reachable as `help practice`): it appends the failure each working " +
+					"shape replaces. `help " + stmt.Args[0] + "` has no failure half; drop the flag to read it."}
+		}
 		op, ok := directive.Lookup(stmt.Args[0])
 		if !ok {
+			// A TOPIC IS A WORD IN THE GRAMMAR TOO, AND THE FIRST ONE A NEW CALLER ASKS.
+			//
+			// `help ui` answered "unknown directive: ui" on an instance whose whole browser
+			// surface — approvals, keychain, sharing, activity — an agent cannot see and
+			// cannot otherwise describe. `help practice` failed the same way, and the two
+			// are the pages a caller needs BEFORE it has a question the grammar can
+			// index: what the person sees, and which shapes actually work.
+			//
+			// They are dispatched here, before the node and argument branches, so a topic
+			// cannot be shadowed by a node that happens to share its name.
+			// THE CAPABILITY LIST IS A PAGE TOO, and it is generated rather than written:
+			// it is the table the gates consult (help_capability.go).
+			if name := stmt.Args[0]; name == "capability" || name == "capabilities" || name == "allow" {
+				body := capabilityPage()
+				capped, code, cut, total := capGeneratedCounted(body, win)
+				headers := map[string]string{"Path": stmt.Path}
+				noteTruncated(headers, code, cut, total, win)
+				return envelope.Slot{Code: code, Headers: headers, Body: capped}
+			}
+			if page, ok := directive.TopicPage(stmt.Args[0], boolFlag(stmt, "errors")); ok {
+				capped, code, cut, total := capGeneratedCounted(page, win)
+				headers := map[string]string{"Path": stmt.Path}
+				noteTruncated(headers, code, cut, total, win)
+				return envelope.Slot{Code: code, Headers: headers, Body: capped}
+			}
 			// A NOUN IS NOT A VERB, BUT IT IS A WORD IN THE GRAMMAR.
 			//
 			// `help file` answered "unknown directive: file" — true, and useless to a
@@ -1552,6 +1626,12 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				// can be rebuilt — and this page listed five verbs, none of which said so,
 				// which is how an agent ended up with no way to refresh one after a deploy.
 				body := stmt.Args[0] + " is a node, not a verb. These act on it:\n" + lines
+				// `session` IS A NODE AND A TOOL ARGUMENT (the one-shot shortcut's target).
+				// The node page is right; omitting the argument half left the argument with no
+				// reachable page at all, while its sibling `shell` had one.
+				if decl, ok := termArgDeclFor(stmt.Args[0]); ok {
+					body += "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n"
+				}
 				if note, ok := directive.NodeNote(stmt.Args[0]); ok {
 					body += "\n" + note + "\n"
 				}
@@ -1636,6 +1716,14 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// reads once it has decided to produce the thing.
 			body += "\n" + op.Detail + "\n"
 		}
+		// A WORD CAN BE BOTH A VERB AND A TOOL ARGUMENT. `run` is the verb AND the
+		// one-line shortcut ({"run": …, "session": …}), which the schema names by the
+		// same word — so `help run` answered only the DSL and the shortcut, the shape most
+		// callers want, had no page reachable by the word they see in the schema.
+		if decl, ok := termArgDeclFor(stmt.Args[0]); ok {
+			body += "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n" +
+				"`help " + decl.Name + "` is its own page (--all for the whole contract).\n"
+		}
 		capped, code, cut, total := capGeneratedCounted(body, win)
 		headers := map[string]string{"Path": stmt.Path}
 		noteTruncated(headers, code, cut, total, win)
@@ -1646,6 +1734,10 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 		b.WriteString(op.Usage)
 		b.WriteByte('\n')
 	}
+	// THE PAGE LIST IS PART OF THE INDEX. `help <verb>` is discoverable by reading a
+	// usage line; a topic page has no such line, so an index that lists only verbs is an
+	// index of one of the two kinds of page this answers.
+	b.WriteString("\ntopic pages — each answers a job, not a word:\n" + directive.TopicList() + "\n")
 	capped, code, cut, total := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
 	noteTruncated(headers, code, cut, total, win)
@@ -1676,9 +1768,11 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// THE SHORT-CIRCUIT FORM, one line after the channel form so the two are read
 	// together: most calls are one command whose only product is its output, and
 	// connect + run + close both costs two extra turns and leaves an archive tile.
-	b.WriteString("  run use:<host> $1            or, with no session at all: uses a pooled\n")
+	b.WriteString("  run use:<host> $1            or, with no session of yours: uses a pooled\n")
 	b.WriteString("                               connection, runs one command, answers with its\n")
-	b.WriteString("                               output and exit code, registers nothing.\n")
+	b.WriteString("                               output and exit code. The pool keeps ONE session\n")
+	b.WriteString("                               per host, visible in ls and reaped when idle —\n")
+	b.WriteString("                               a container you do not manage.\n")
 	// THE ONE LINE THAT PREVENTS THE WHOLE CLASS OF `run` MISREADING: the bytes go to
 	// whoever owns the channel's input, not to a queue. A caller that thinks it is
 	// submitting a job reads an eaten command as a successful one.
@@ -1691,12 +1785,15 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("                               read it as you would a screen, or use a pipe\n")
 	b.WriteString("                               (--argv) when you need an observable exit.\n")
 	b.WriteString("  args: [\"make && test\"]\n")
+	// THE ONE-KEY SHORTCUT, named where the shortest path is named: a single shell line
+	// is the most common request a caller has, and the DSL shape for it costs a
+	// placeholder, an args array and a parse it did not ask for.
+	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"<session>\"}   skips the DSL: one shell line,\n")
+	b.WriteString("                               verbatim, no placeholders/flags (shell: <ch> for a\n")
+	b.WriteString("                               live shell that keeps cd/env).\n")
 	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
 	b.WriteString("  long-running command you want to watch between calls.\n")
-	b.WriteString("  For one non-interactive command, `run use:<host> $1` uses the pooled\n")
-	b.WriteString("  connection and leaves no session/archive entry; connect only when you need\n")
-	b.WriteString("  a persistent channel for interaction, waiting or later reads.\n\n")
-
+	b.WriteString("  connect when the job is interactive or long; `run use:<host>` when it is one command.\n\n")
 	b.WriteString("cmd = the DSL.  sh = a shell command.\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
@@ -1729,6 +1826,31 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1`\n")
 	b.WriteString("  or `read|write use:<host> file <path>`; no session is created or archived.\n\n")
 
+	// A TASK INDEX, BECAUSE A VERB LIST ANSWERS "WHAT CAN I TYPE" AND NOT "CAN IT DO MY
+	// JOB". Driving the product with a task in hand — copy a file, read a page somebody
+	// has open, talk to my own service — showed the same failure each time: the empty call
+	// was read as "a shell over SSH", the task did not look like a shell command, and the
+	// caller concluded the capability was absent while a page for it sat one call away.
+	// Each line is a need and the door, and every door is a help page, so nothing here is a
+	// claim the caller has to take on faith.
+	b.WriteString("WHEN THE JOB IS NOT \"RUN A COMMAND\":\n")
+	for _, row := range []struct{ need, door string }{
+		{"move a file, or copy one onto THIS machine", "help file   (pipe, or --mode file --local-path)"},
+		{"several files, or a whole directory", "help file   (--recursive --data '{…}')"},
+		{"drive a browser (the person's own)", "help cdp    (open <s> cdp <debug-url>)"},
+		{"call another MCP server, or use a skill", "ls ext, then open <s> mcp <url>"},
+		{"your own JSON-RPC or websocket API", "open <s> jrpc <url>, then call"},
+		{"reach a service on the far machine", "open <s> forward (local, remote, SOCKS)"},
+		{"read a session that is already over", "ls --all, then read <s>:<n>"},
+		{"a person must decide or type a password", "notify --level warn …  (help review)"},
+		{"a long job you should not block on", "replies carry a task: get task <id>"},
+		{"the same command line, often", "create alias <name> '<line>'"},
+		{"know what any of these answers with", "help <page>  — every door above is one"},
+	} {
+		b.WriteString("  " + row.need + "\n      -> " + row.door + "\n")
+	}
+	b.WriteString("\n")
+
 	// THE POINTER IS CONDITIONAL, and that is the fix a first-time caller asked for:
 	// the guide used to open this section with "`ls ext` CAPABILITY HUB — start here",
 	// so the loudest instruction in the whole reply led to "(no extensions installed)"
@@ -1756,7 +1878,17 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		b.WriteString("           `open <session> mcp <url>` wraps it in a named tool call.\n\n")
 	}
 
-	b.WriteString("ACTIONS:\n")
+	// THE VERB LIST IS NAMES, NOT SHAPES, BECAUSE `help` ALREADY PRINTS THE SHAPES.
+	// Printing all nineteen usage lines here duplicated 1.3 KB of that page on the one
+	// reply every cold session pays for — and a caller that has this list is one call from
+	// the shapes, while a caller that has neither is guessing. What has to be here is
+	// WHICH verbs exist; the shape is `help <verb>`, or learn_mode:true on any call.
+	// THE CORE VERBS CARRY THEIR SHAPE, AND THE REST ARE ONE CALL AWAY — a decision this
+	// file's tests pin, with the measurement behind it: printing all of them once cost
+	// 1.2 KB on every wake-up for capability the caller has no use for at that moment.
+	// What the reply must not do is under-report the vocabulary, so the count is printed
+	// beside the pointer (`help` prints all of them, with shapes).
+	b.WriteString("ACTIONS (the ones to start with; help prints all " + strconv.Itoa(len(directive.Ops())) + "):\n")
 	for _, op := range directive.Ops() {
 		if !op.Core {
 			continue
@@ -1765,9 +1897,17 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	}
 	b.WriteString("  notify <text>           reach human before sudo/password/choice, then wait\n\n")
 
-	b.WriteString("`help` lists all " + strconv.Itoa(len(directive.Ops())) + " verbs; `help <verb>` is a page.\n")
+	b.WriteString("`help <verb>` is a page; `learn_mode:true` on any call echoes its usage.\n")
 	b.WriteString("Pass learn_mode:true on any call and its usage arrives with the reply.\n")
-
+	// THE TWO PAGES A NEW CALLER NEEDS AND CANNOT GUESS: the human's surface, and the
+	// shapes that work. Both are on-demand, so naming them costs this line and nothing
+	// per turn — while a caller that never learns they exist describes the browser half
+	// of this instance by inference, or not at all.
+	b.WriteString("`help ui` — what a person sees in the browser, and which of it is human-only.\n")
+	b.WriteString("`help reply` — what a status code or header means; `help review` — a call a person decides;\n")
+	b.WriteString("`help events` — extension events, and what a term-only surface cannot call.\n")
+	b.WriteString("`help best-practices` — the shapes that work, with three whole jobs; `--errors` adds\n")
+	b.WriteString("                  the counted failures behind each rule.\n")
 	// Live state: ps listing
 	ps := s.directivePS(ctx, directive.Statement{Op: "ls", Path: "ls"}, win)
 	b.WriteString("\nrunning now (from ls):\n")

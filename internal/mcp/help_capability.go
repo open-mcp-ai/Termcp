@@ -1,0 +1,86 @@
+package mcp
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/open-mcp-ai/termcp/internal/capability"
+)
+
+// capabilityPage is `help capability`, GENERATED from the capability table.
+//
+// The vocabulary was invisible: `get ext <name>` prints `allow: [shell.input, …]`,
+// `get … --op sha256` says "and the filesystem capability", `write` mentions "a session's
+// paths rule" — and no page said what the names are, what the column beside them means, or
+// what a refusal looks like. The list cannot be hand-written: it is the table the gates
+// consult, so a copy drifts the day a capability is added (the same reason the flag list
+// and the argument pages are derived).
+func capabilityPage() string {
+	caps := capability.All()
+	ids := make([]string, 0, len(caps))
+	for _, c := range caps {
+		ids = append(ids, c.ID)
+	}
+	sort.Strings(ids)
+
+	var b strings.Builder
+	b.WriteString("capability — the names an extension's (and a session's) gate is written in\n\n")
+	b.WriteString("A capability is ONE permission, named `noun.verb`: `shell.input` is \"type into a\n")
+	b.WriteString("channel\", `file.write` is \"change a file\". A gate is a set of them — an extension's\n")
+	b.WriteString("--allow, a session's template — and everything outside the set is refused, not\n")
+	b.WriteString("trimmed. This list is generated from the table the gates themselves consult.\n\n")
+	fmt.Fprintf(&b, "%d capabilities\n\n", len(caps))
+	// The three facts that decide what a caller does with a name: which gate it sits
+	// behind, whether it needs review, and whether it touches a path.
+	for _, id := range ids {
+		c, _ := capability.Lookup(id)
+		notes := []string{gateName(c.Gate)}
+		if c.Kind != "" {
+			notes = append(notes, "review kind "+string(c.Kind))
+		}
+		if c.Staged {
+			notes = append(notes, "staged: the ending key submits")
+		}
+		if len(c.PathArgs) > 0 {
+			notes = append(notes, "path args: "+strings.Join(c.PathArgs, ", "))
+		}
+		if c.Idempotent {
+			notes = append(notes, "idempotent")
+		}
+		line := "  " + id
+		if len(notes) > 0 {
+			line += " — " + strings.Join(notes, "; ")
+		}
+		b.WriteString(line + "\n")
+	}
+	b.WriteString(`
+WHAT A GATE IS MADE OF
+
+  --allow <ids>        an extension's list, comma-separated. Empty means the template
+                       declares none, and a call that needs one is refused.
+  --paths <globs>      the second gate, matched against the POSIX wire path. A path
+                       outside it is refused EVEN WHEN the capability is allowed: the
+                       two gates are AND, not OR.
+
+A REFUSAL NAMES BOTH SIDES: 403 with "Error-Code: forbidden" when the capability is not
+in the set, and the body quotes the capability id and the template's list. A path
+refusal names the pattern that did not match. Review is the other outcome: a capability
+whose gate is review answers 202 and waits (see help review), which is not a refusal.
+`)
+	return b.String()
+}
+
+// gateName renders the one word that says what a capability's boundary is, because the
+// three gates answer three different questions and a caller that confuses them reads a
+// review as a refusal (or waits for a decision that was never going to come).
+func gateName(g capability.Gate) string {
+	switch g {
+	case capability.GateReview:
+		return "review: a person decides when review mode is on"
+	case capability.GateDevice:
+		return "device: authorised by the assignment"
+	default:
+		return "operator: the human's own surface, never reviewed"
+	}
+}

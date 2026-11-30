@@ -40,7 +40,22 @@ import ()
 // paragraph would be the signal that the node needs a verb of its own — which is
 // what #181 turned out to be, and why `edit ext <name> --restart` now exists.
 var nodeNotes = map[string]string{
-	"ext": `An extension can also be REBUILT, which is not a verb here because it changes
+	"ext": `An extension is a PINNED, CAPABILITY-TRIMMED session that stays warm: saved
+configuration plus a process, not a plugin you write code against. Four shapes, chosen by
+flags at create/edit time:
+
+  --command with --mode pipe   a program on this machine, spoken to over a pipe (an MCP
+                               server, a skill, a tunnel)
+  --template with --values     a prepared kind: a skills tree (read-only SFTP), a file
+                               window, a tunnel — the template decides the flags
+  --termcp-tool                the extension's own name becomes a tool you can call
+  --resident / --idle-timeout  it stays up (or is reaped when idle) without being asked
+
+Its --allow list is the gate: a capability outside it is refused, and --paths narrows the
+file ones. ` + "`help capability`" + ` is the vocabulary, ` + "`get ext <name> --all`" + ` is one instance's own
+manual, and ` + "`help create`" + ` has the flag reference.
+
+An extension can also be REBUILT, which is not a verb here because it changes
 nothing:
 
   edit ext <name> --restart
@@ -114,16 +129,20 @@ var ops = []Op{
 		Kinds:     []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
 		Flags:     []string{"all"},
 		Valueless: []string{"all"},
-		Usage:     "ls   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward|file]",
+		Usage:     "ls   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
 		// --offset/--length narrow `--op sha256` to a byte range (#357 §1.4).
 		Flags: []string{"op", "all", "offset:number", "length:number"},
+		// `--all` IS VALUELESS. Declared as a value flag, `help get` printed it as
+		// `--all <value>` while every usage of it in this repository is bare — and a
+		// caller that passes a value gets a flag it thinks it must feed.
+		Valueless: []string{"all"},
 		// `get <s> cdp:1 protocol <Domain>` and `get <s> mcp:1 tools <name>`: the
 		// word after the key is a NAME the peer understands, not grammar of ours.
 		DataArgs: 1,
-		Usage:    "get <session|channel|host-name>   |   get host <name>   |   get ext <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|urls|sha256|…]   |   get <session> cdp[:N][@target] [protocol [Domain]]",
+		Usage:    "get <session|channel>   |   get host <name>   |   get ext <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|readlink|getwd|urls|sha256]   |   get <session> cdp[:N][@target] [protocol [Domain]]",
 		Detail:   getDetail},
 	{Name: "close", Core: true, Kind: KindFlags, Target: true, NoPositional: true,
 		// mcp/cdp/jrpc/file are DECLARED SO THEY ARE REFUSED BY NAME. Dropping them
@@ -141,7 +160,7 @@ var ops = []Op{
 		RetiredFlags: map[string]string{
 			"force": "--force is gone. `close` stops and keeps the record, `rm` erases it.",
 		},
-		Usage:  "close <session> [<index>]   |   close <peer>   |   close ext <name> [<channel>]",
+		Usage:  "close <session> [<index>]   |   close <peer>   |   close ext <name> [<channel>]   |   close task <id>",
 		Detail: closeDetail},
 	// TargetOptional: `rm --dead` names its targets by STATE rather than by name, and
 	// a verb that required a target could not say it. `rm` with neither a target nor
@@ -193,6 +212,10 @@ var ops = []Op{
 		Flags: []string{"cursor:number", "reader:number", "since:number", "at:number", "offset:number", "bytes:number",
 			"from-line:number", "tail:number", "stream:enum=o,e,all", "raw", "lines", "grep", "grep-limit:number",
 			"encoding", "frame", "mode", "screen", "top:number", "rows:number", "until", "wait",
+			// --local-path IS WHERE A DOWNLOAD LANDS when --mode file names it: on THIS
+			// machine, not the session's. Declared here because a flag the parser does not
+			// own is a flag the caller cannot pass, and this one had no spelling at all.
+			"local-path",
 			// A DIRECTORY READ'S CAPS (#340) AND CROSS-FILE SEARCH (#357 §1.1):
 			// --limit bounds rows, --depth bounds levels walked, --name matches file
 			// names, --glob filters which files --grep searches, --context adds the
@@ -200,7 +223,7 @@ var ops = []Op{
 			"depth:number", "limit:number", "name", "glob", "context:number"},
 		Valueless: []string{"raw", "lines", "frame", "screen", "wait"},
 		Usage: "read <session> <index> [--tail N|--from-line N|--cursor N|--reader ID] [--grep RE] [--until RE|exit|prompt]   |   " +
-			"read <session> file <path> [--grep RE [--glob G] [--context N]|--name G]   |   read <session> cdp|mcp|jrpc[:N][@target] [--since N] [--grep RE]   |   " +
+			"read <session> file <path> [--grep RE [--glob G] [--context N]|--name G]   |   read <session> file <path> --mode file --local-path <local>   |   read <session> cdp|mcp|jrpc[:N][@target] [--since N] [--grep RE]   |   " +
 			"read <session> cdp:N --at FRAME [--offset BYTES] [--bytes N]   |   " +
 			"read <session> <index> [--tail N]",
 		Detail: readDetail},
@@ -215,7 +238,11 @@ var ops = []Op{
 		// --size is the truncate target. It was missing, so `--op truncate` could not be
 		// satisfied by any spelling: the handler requires remote_path and size, and the
 		// flag for size did not exist.
-		Flags: []string{"data", "mode", "offset:number", "length:number", "size:number",
+		// --local-path IS DECLARED AND REFUSED, not missing. Bytes going INTO a session
+		// come from --data or a pipeline; the word still exists on the sibling `read`, so a
+		// caller that swaps the verb keeps typing it — and "unknown flag" would send it
+		// looking for a spelling mistake instead of at the rule (see directiveFile).
+		Flags: []string{"local-path", "data", "mode", "offset:number", "length:number", "size:number",
 			"old-text", "new-text", "op", "uid:number", "gid:number", "atime:number", "mtime:number",
 			// --recursive IS THE SWITCH THAT MAKES A DIRECTORY TARGET LEGAL (#340), and
 			// --dry-run is its cautious half. Without the switch a directory target is
@@ -276,9 +303,16 @@ var ops = []Op{
 		// caller wants most of the time (which flag does what), and the page is what
 		// it wants once it has decided to produce the thing — so the cheap question
 		// gets a cheap answer and the expensive one stays one word away.
-		Flags:     []string{"all"},
-		Valueless: []string{"all"},
-		Usage:     "help [verb] [--all]"},
+		//
+		// --errors belongs to `help practice` alone: the page leads with the shapes
+		// that WORK, and the failures they replace are spent on request. A topic with
+		// no second half ignores it (TopicPage).
+		Flags:     []string{"all", "errors"},
+		Valueless: []string{"all", "errors"},
+		// THE USAGE LINE NAMES THE SHAPE, NOT THE PAGES: it read `[verb|ui|practice]`
+		// while five topics existed, so a caller that trusted it never learned that file,
+		// cdp, reply, review or events were pages at all.
+		Usage: "help [<verb|noun|argument|topic>] [--all] [--errors]"},
 }
 
 // keyDetail names the key domain, which the usage line cannot.
@@ -854,15 +888,21 @@ connection and answers with its output:
   cmd: "run prod $1"                  args: ["systemctl is-active app"]
 
 The transport comes from the pool, so a host whose session you closed a moment ago
-answers without a new handshake; and NOTHING is registered — no session appears in
-ls, and no DEAD tile is archived afterwards for a command that printed one line.
-That is the whole point: connect + run + close is three calls and leaves a record,
-and most of what a caller runs is one line whose only product is its output.
+answers without a new handshake, and the record it leaves is SMALLER, not absent:
+ONE internal session per host holds these commands as channels, and it is reaped when
+it goes idle. That session DOES appear in ls — labelled by the host, "no live
+channel" — and the reply's Channel header names the channel this command owns, so
+'read <that channel>' still returns its output while the session lives. What you do not
+get is a handle of your own that outlives that reap.
+That is the point: connect + run + close is three calls and leaves a session you have
+to remember to close, and most of what a caller runs is one line whose only product is
+its output.
 
-WHAT IT GIVES UP IS THE CHANNEL, so it is not 'run' on a session and does not
-pretend to be:
-  - nothing is retained: no cursor, no later 'read', no 'key'/'input' into the
-    process. The reply is what arrived before it exited.
+WHAT IT GIVES UP IS A CHANNEL OF YOUR OWN, so it is not 'run' on a session and does
+not pretend to be:
+  - nothing is retained for you: no cursor, no 'key'/'input' into the process. The
+    reply is what arrived before it exited, and the Channel it names is readable only
+    while the pooled session lives.
   - stdin is closed. A program that asks a question reads EOF and exits, so this
     form is for commands that do not converse.
   - --tail and --grep still filter the output, and exit status still rides in
@@ -1057,6 +1097,12 @@ which is why it cannot be confused with one: the two words name different steps.
 
 const connectDetail = `Start a session: one SSH link to a host.
 
+TWO WAYS IN, AND THE CHOICE CHANGES WHAT YOU GET. ` + "`connect`" + ` is the live link: a channel
+to type into now, read now, and read again later. When the job is ONE non-interactive
+command, ` + "`run use:<host> $1`" + ` answers with its output and exit code in a single call and
+leaves no session behind — use it when the command line is the whole job, and connect when
+the job is interactive, long, or worth reading twice.
+
 EVERY CALL IS A NEW LINK. There is no "reuse if one is running" rule, because that
 rule would make the result of a call depend on state the caller cannot see — two
 calls would sometimes give one link and sometimes two. Calling connect twice gives
@@ -1094,7 +1140,7 @@ const lsChannelsNote = `
 
 FINISHED CHANNELS ARE FOLDED, and the listing says how many. open --argv per
 command is an ordinary way to work and each one leaves a channel behind that stays
-readable, so ls --shells grows into a wall the caller has to read past to find the
+readable, so a plain listing grows into a wall the caller has to read past to find the
 one it is using. They are not gone: ls --all lists them, their addresses still read,
 and the last line of a folded listing names the count — a listing that dropped them in
 silence would read as "those channels are gone" and the caller would stop looking for
@@ -1172,6 +1218,30 @@ STANDARD USAGE:
   call internal mcp:1 search {"query":"error"}  invoke a tool and get its text (args optional)
   call a1f3:2 search {"query":"error"}      the same on an extension's stdio MCP channel
 
+  A FRAME IS DATA, NEVER A QUOTED STRING — and the name is optional. Three spellings,
+  all without escaping:
+    {"cmd":"call internal mcp:1 search", "args":[{"query":"error"}]}          one object
+    {"cmd":"call internal cdp:1", "vars":{"method":"Runtime.evaluate",
+                                          "params":{"expression":"document.title"}}}
+    {"cmd":"call internal cdp:1 $F", "vars":{"F":{"method":"Page.navigate"}}}  named
+  The first two need NO reference at all: when a call writes no $, the table IS the
+  frame — key for key, so the person-side call is exactly the arguments a client would
+  send. Name it with $F when one table serves several calls. Anything else (a verb that
+  is not a call) still refuses an unreferenced value, because there it really would be
+  dropped. A string is sent verbatim; every other JSON value as its compact JSON.
+
+  NO SPLICING, EVER. A $1 written INSIDE a frame is refused: the payload is sent to the
+  peer as written, so the same splice used to be substituted raw on one path (breaking the
+  JSON when the value contained a quote) and left as the literal text "$1" on another.
+  With the three shapes above there is nothing to splice: the value belongs in the table,
+  not in the text.
+
+  ONLY AN MCP CALL NAMES THE TOOL AS A WORD. A cdp or jrpc frame carries its own
+  "method", so it is the whole line after the address:
+  call internal cdp:1 $F   with   args: {"F": {"method": "Page.navigate", "params": {"url": "…"}}}
+  Typing the method as a word (call internal cdp:1 Page.navigate …) reads the method
+  as the frame and refuses it as "not JSON".
+
   The :1 is the connection number, and it is part of the address: "mcp" alone works
   only while the session has exactly one MCP peer, and stops working the moment a
   second one is mounted. Copy the address "ls ext" prints rather than retyping it.
@@ -1224,6 +1294,16 @@ const writeDetail = `Write a file on a session.
   write a1f3 file /tmp/x --data hello
   read internal file ./x | write a1f3 file /tmp/x
   write a1f3 file /tmp/x --data hex:00ff
+
+--op NAMES A NON-CONTENT OPERATION, and the whole vocabulary is here rather than behind a
+refusal a caller has to earn. It is the SAME set the get verb reads, split by which verb may
+run it:
+  get   stat, realpath, readlink, getwd, urls, sha256
+  write chmod, chown, chtimes, truncate, statvfs
+A word from the wrong list is refused by name and points at the verb that owns it: a
+describe verb that can change a file is a surprise, and a write verb that only reads is
+a wasted call. --mode alone still means chmod (a mode with no content can only be a
+permission change).
 
 WRITING SEVERAL FILES, ONE CALL. A directory has no bytes of its own, so
 'write <session> file <dir>' is refused by name and the refusal names both forms:
@@ -1331,13 +1411,14 @@ const createDetail = `Create saved configuration. It outlives every session and 
   create host prod --host 10.0.0.5 --user deploy --private-key '…'
   create host staging --source prod --name staging    copy an existing entry
   create ext myserver --target internal --command npx --args '-y' 'some-server'
+  (every extension flag and the shapes that need one: help ext --allow/--paths/
+   --forwards/--values/--template/--resident/--idle-timeout/--termcp-tool are there)
   create alias ll 'ls a1f3'
 
-AN ALIAS IS A WORD FOR A COMMAND, AND THERE ARE TWO KINDS. "create alias" (and
+AN ALIAS IS A WORD FOR A COMMAND, AND IT IS CREATED, NOT TYPED. "create alias" (and
 "edit alias") writes it to <data-dir>/aliases/<name>.toml, so it is still there after
-a restart; the plain "alias <name> <expansion>" verb is the scratch one and dies with
-the process. Both expand at parse time, so the reply's Path shows the command that
-actually ran.
+a restart. There is no scratch spelling: an alias is the saved kind only. It expands
+at parse time, so the reply's Path shows the command that actually ran.
 
 A BODY'S REFERENCES HAVE TWO LEVELS, AND THE DOLLAR COUNT PICKS ONE. One dollar is
 the caller's: $1 and $NAME in the body are filled from the args and vars the caller
@@ -1536,6 +1617,12 @@ template keeps the values, which is what makes an upgrade safe.
 --paths is the path whitelist; a path outside it is refused even when the
 capability is allowed. --forwards declares tunnels that come up and go down with
 the session, as a JSON array of {kind, local_port, remote_host, remote_port, via}.
+--termcp-tool names an MCP tool of this extension's server that speaks TERM/1, which
+makes the extension a downstream this instance can route to instead of a peer it can
+only call. --resident keeps the container warm (not reaped when idle), and
+--idle-timeout <seconds> is the other side of that: how long it may sit idle before
+reaping. --targets is the multi-host form of --target, a JSON list of {host} entries.
+--link-path is the file-window path used with --op link on create.
 
 VIA IS THE ONE FIELD THAT NAMES A SECOND HOST. Without it a tunnel is built on the
 extension's own connection — true for every ordinary template, and the reason it is
@@ -1771,8 +1858,9 @@ On the built-in "internal" target a remote forward listens on this same machine
 different routes. Both bind addresses work there unchanged.
 
 A forward dies with its session: the session's ResourceScope closes it, so there
-is no orphaned listener to remember. A listing is a read and is not reviewed;
-opening and closing are reviewed, so expect a 202 and wait rather than retrying.`
+is no orphaned listener to remember. A listing is a read and is never reviewed. On a
+session whose review mode is ON, opening and closing are reviewed: expect a 202 and
+wait rather than retrying (with review off they run immediately).`
 
 // closeDetail states what close does to each kind of target, which is the only thing
 // that decides it.
@@ -1791,6 +1879,11 @@ sessions, and closing them one at a time is five round trips:
   close a1f3:1,b2c4:1,b2c4:2   each address closed as written, one reply slot each
   close a1f3 --index 1,2,3     those channels OF a1f3
   close a1f3 --all             the whole session (the same thing close a1f3 does)
+
+A TASK IS A TARGET TOO. A transfer (a copy of a tree, a long download) answers with a
+"Task:" header instead of finishing inside the call; 'close task <id>' CANCELS it, and
+'get task <id>' waits for it. Without this line the only page that named the cancel was
+'help write', which is not where a caller holding a task id looks.
 
 EACH TARGET IS ANSWERED SEPARATELY, in the order written, and each slot carries a
 "Batch:" header naming the address it belongs to. A target that no longer resolves

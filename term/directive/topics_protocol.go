@@ -1,0 +1,149 @@
+package directive
+
+// The three pages that answer "what did that reply mean", "what happens when a human
+// has to decide", and "how do events arrive". They are separate from topics.go only
+// because each is long enough to be read on its own.
+
+// replyPage is the protocol half: what a code or a header means.
+//
+// A caller that knows the directives still cannot read the answer, and the failures
+// that follow from that are not shape errors — they are misread states: a 204 treated
+// as "gone", a 202 treated as "done", a Still-Running treated as a timeout, and an
+// `Idempotent: no` printed on every failure with nothing saying what it promises.
+const replyPage = `reply — what the status line and the headers mean
+
+EVERY REPLY IS ONE OR MORE SLOTS, and each slot carries its own code and headers: a cmd
+with three statements answers three slots, in order, and the Path header names the
+statement each one belongs to.
+
+CODES
+  200  bytes, or a document.
+  202  ACCEPTED, NOT FINISHED: a task was started (Task: <id>) or a call is held for
+       review (a JSON body with review_pending). Both are successes with a next step.
+  204  NO CONTENT, and it means three different things: nothing new arrived (read), the
+       command is still running (Still-Running: true), or the window was 0 and the
+       object was named only. Never "it failed".
+  206  PARTIAL: Content-Range says which bytes or lines this slot carries; the rest is
+       still in the log, and read/span continues from there.
+  400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
+       before the bad one, because parsing precedes execution.
+  403  a capability or a human valve said no.
+  404  the object named does not exist; which collection was searched is in Error-Code.
+  409  the object exists in the wrong state (already closing, sealed, busy).
+  422  this server is not configured to do it.
+  500  the far end failed, or this server did. Retrying is not implied.
+  504  the wait ran out; the work may still be running on the far side.
+
+HEADERS THAT CHANGE WHAT YOU DO NEXT
+  Still-Running: true    bytes were arriving when the window ended. read again; do not
+                         re-run, the command is still executing.
+  Waited / Input-At      how long this window looked, and where its bytes start.
+  Completion             the shell printed its prompt or newline: the line finished.
+  Content-Range          bytes a-b/N of this slot; */N means the size only (a 204).
+  Truncated / Folded /   the window or a limit cut the body; the reply says by how much
+  Trimmed / Omitted      and what was dropped.
+  Channel / Host         the handle the command owns (a one-shot run answers this).
+  Task                   a transfer that outlives the call: get task <id>, close task <id>.
+  Error-Code             a stable machine name for the failure; the body is the prose.
+  Idempotent: no         THIS REPLY IS NOT PROOF THE WORK DID NOT HAPPEN. The call was
+                         not completed as written, and for a mutating verb the far side
+                         may have acted before the failure. Read state before retrying.
+  Hint                   why this reply looks the way it does (cancel, deadline, alt screen).
+  Verdict                dry_run's answer: valid-syntax or invalid.
+  Warning                an inference, not a rule: the line was sent and this is the doubt.
+  Matches / Until        a --grep count, and which completion marker ended the wait.
+  Batch                  which address a slot belongs to in a multi-target reply.
+
+HEADERS ON EVERY REPLY OR EVERY REFUSAL
+  Path                   the statement this slot belongs to, as EXPANDED (an alias or a
+                         variable is shown filled in, which is what actually ran).
+  Dry-Run: true          the call was validated and not executed (Verdict: valid-syntax
+                         or invalid, Usage/Example beside it on a refusal).
+  Target                 the object the call resolved to, when it differs from what was
+                         written.
+  Usage / Example        on a parse refusal: the shape, and the shape already filled in.
+  Trimmed / Sampled /    what a window dropped, and how the remainder was sampled.
+  Folded / Omitted
+
+THE ONE RULE BEHIND ALL OF IT: a reply describes what the server OBSERVED. A silent
+success and a silent failure look different here (Completion, Still-Running, Exit-Code),
+so read the headers before concluding anything about the far end.`
+
+// reviewPage is the approval gate: the state between "asked" and "done".
+//
+// Review mode, once on, changes what a call MEANS: it does not fail, it waits — and a
+// caller that retries it queues a second request instead of releasing the first. That
+// rule lived only in one sentence of the MCP server instructions, which is not where a
+// caller holding a 202 looks.
+const reviewPage = `review — a call a person decides
+
+Review mode can be on for a session (` + "`get <session>`" + ` shows approval: on or off). With it on,
+an operation that changes state does not run on your word: it becomes a REQUEST that a
+person approves or rejects in the Web UI, and your call answers 202 with a JSON body:
+
+  {"ok": true, "approved": false, "review_pending": true, "message": "…",
+   "approval_id": "<id>", "session_id": "<id>", "expires_at": <unix ms>}
+
+  waiting is not failing     the call has not been refused and has not run; the state
+                             changes when the person acts, not on your next attempt.
+  DO NOT RESUBMIT            resubmitting queues a SECOND request and leaves this one
+                             waiting: two pending entries for one intention.
+  approval_id is for         correlating this reply with the request a harness can see
+  CORRELATION, not polling   in GET /api/approvals. It is not a handle you can decide
+                             with — deciding is a human's act.
+  expires_at (when present)  when the queued request stops being decidable.
+
+WHAT IS GATED: a command line typed into a session (run/input on a shell), and the file
+and forward operations. A ONE-SHOT ` + "`run use:<host> $1`" + ` has no session to hold a decision, so
+with the profile's default_approval on it is REFUSED outright rather than held — use
+` + "`connect`" + ` and run there when the command has to be reviewable.
+
+ASKING A PERSON: notify reaches them (level, sticky, title, body) and waits for the
+answer. A held call and a notify are two doors to the same person; the held call is the
+one that does the work once it is approved.
+
+WHAT THE PERSON SEES: a pending queue with a count badge, each row naming the session,
+the operation and what it would do, and two buttons. Their decision is recorded with
+their name; the queue never decides itself.`
+
+// eventsPage is the push half: extension events, and the one thing a term-only surface
+// cannot do.
+//
+// ` + "`help ui`" + ` says "termcp/subscribe for events", which reads like a directive and is
+// not one: it is a METHOD on the MCP endpoint, so an agent whose surface is the ` + "`term`" + `
+// tool alone cannot call it. Saying that plainly is the point of this page.
+const eventsPage = `events — extension events, and what a term-call surface can and cannot do
+
+WHAT EXISTS. An extension — a stdio MCP server, a URL MCP server, a skills tree — emits
+notifications while it runs. They are delivered to whoever SUBSCRIBED, as MCP
+notifications, on the endpoint that peer is attached to:
+
+  termcp/subscribe    {"ext": "<name>"} or {"ext": "*"}   → {subscribed, from_now}
+  termcp/unsubscribe  the same                            → {subscribed}
+  termcp/subscriptions                                    → {subscribed, delivered, dropped}
+
+  delivery             notifications/termcp/ext        {extension, method, params}
+  the ending           notifications/termcp/ext_state  {extension, state: "ended"}
+
+NO REPLAY, NO QUEUE. A subscription starts from now: what happened before it is not
+delivered, and a subscriber that does not collect is counted in dropped — so "nothing
+happened" and "I lost events" are different facts.
+SUBSCRIBING IS USING. A watched extension is not reaped while you watch it, and
+subscribing to a lazy one starts it in the background. Attaching the /ext/<name>/stream
+GET channel counts as watching too.
+
+WHAT THIS SURFACE CANNOT DO: those are methods on the MCP endpoint. If your only tool is
+` + "`term`" + `, you cannot call them — that is a property of your client, not of the server. From
+here: ` + "`open ext <name>`" + ` takes a channel to the extension and ` + "`read <channel>`" + ` returns the
+frames it emitted, as bytes rather than as notifications.
+
+WHAT ENDS. When the extension's channel ends, an attached /ext stream's MCP session is
+ended (the next request answers 404 and you re-initialize) and subscribers get the
+ext_state notification. Two doors, one fact: the extension is gone. Never retry a
+subscription expecting the old one's events.`
+
+// topicNames is the index the bare `help` prints, in the order a caller meets them.
+//
+// It is generated FROM this list rather than written out, so adding a topic cannot leave
+// the index pointing at a page that is gone.
+var topicNames = []string{"ui", "file", "cdp", "review", "events", "reply", "practice"}
