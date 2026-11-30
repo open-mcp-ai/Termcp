@@ -35,7 +35,7 @@ Error-Code), body.
 
 cmd = the DSL; run = one shell line; shell = a live shell. cmd is parsed as DSL, so shell
 text enters only as a VALUE ($1, $NAME): /tmp/$1 would be read by two grammars. && || ; &
-compose cmd
+compose cmd.
 
 Tree: host -> session -> channel/file/forward/peer. 'connect <host>' opens one;
 'run/read/write use:<host>' target the pool directly; 'help [verb]' the usage.
