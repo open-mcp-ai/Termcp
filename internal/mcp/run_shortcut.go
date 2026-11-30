@@ -110,7 +110,7 @@ func shortcutTarget(args map[string]any) (target string, shellMode bool, refusal
 	case sess == "" && shell == "":
 		return "", false, "run needs a target: `session` for a one-shot pipe (exit_code + stdout), " +
 			"or `shell` for an existing interactive shell (keeps cd/export, no exit code). " +
-			"`ps` lists the handles; `open <session> --argv <cmd>` makes one."
+			"`ls` lists the handles; `open <session> --argv <cmd>` makes one."
 	}
 	if shell != "" {
 		return shell, true, ""
@@ -218,5 +218,5 @@ func (s *Server) sessionForShortcut(target string) (*session.Session, *mcp.CallT
 	// The refusal names both spellings, because "not found" about a handle the caller just
 	// copied is the one message that leaves them guessing which part is wrong.
 	return nil, toolError(CodeSessionNotFound, "%s", "no session or channel named "+target+
-		". `ps` lists the handles (a channel is `<session>:<n>`), and `use:<host>` runs on a saved profile with no session at all.")
+		". `ls` lists the handles (a channel is `<session>:<n>`), and `use:<host>` runs on a saved profile with no session at all.")
 }
