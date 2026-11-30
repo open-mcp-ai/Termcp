@@ -31,12 +31,12 @@ import (
 // asking the instance, because an agent that does not yet know `cmd` is the whole
 // surface will not know to send it.
 //
-// NO RESOURCE NAMESPACE IS PUBLISHED. #355 tried one — `termcp://guide/*` plus a `guide`
-// tool — for the material a PERSON needs, arguing that `help` is written for a caller that
-// already knows what a directive is. Right about the audience, wrong about the surface: a
-// second tool is a second menu in every client that supports resources, its entries
-// duplicate `help`, and a person is served better by one page (`help ui`, which carries the
-// teaching script and the human-only valves) than by six an agent must choose between.
+// NO RESOURCE NAMESPACE IS PUBLISHED, AND NO SECOND TOOL. Both were considered for the
+// material a PERSON needs, on the argument that `help` is written for a caller that already
+// knows what a directive is. Right about the audience, wrong about the surface: a resource
+// namespace becomes a menu in every client that supports one, a second tool becomes a second
+// entry in every tool list, and both duplicate `help`. The material lives in `help ui`
+// instead — one page, inside the one tool, where the agent already is.
 
 // SetDocsFS attaches the embedded documentation FS (webui.Assets()). Call
 // before Start; without it no documentation prompt is registered.

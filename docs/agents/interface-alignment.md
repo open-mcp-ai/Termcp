@@ -61,8 +61,7 @@ deciding what should exist: asked "what would help you?", it answers with the th
 product already refuses to be. One pass reported that the onboarding material "exists only
 in an agent's context window", which was true; the remedy I built from it — a second page
 for people, a header link, and its own tests — was a new surface a person never asked for.
-It was reverted the same day. (And `termcp://guide/*` + a `guide` tool, #355, came from the
-same instinct: a second channel for one subject.)
+It was reverted the same day.
 
 So a finding of the form "I could not find X" is a prompt to put ONE SENTENCE into the page
 a caller already reads — never to add a tool, a resource, a route, or a page of its own.
@@ -75,8 +74,8 @@ The point is to test the interface, not the agent's resourcefulness. If the dogf
 may read the source, every gap closes by reading instead of by being discoverable, and the
 pass measures nothing.
 
-- allowed: `termcp_term` (empty call first), `help` and its pages, the
-  `termcp_read_guide_*` pages, `ls`/`get`, `dry_run: true`
+- allowed: `termcp_term` (empty call first), `help` and its pages, `ls`/`get`,
+  `dry_run: true`
 - refused: repository files, `bash`/`read`/`grep`/`find`, URLs, a browser, anything that
   changes state
 

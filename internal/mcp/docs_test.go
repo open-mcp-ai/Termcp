@@ -104,16 +104,14 @@ func TestDocsAssetsExist(t *testing.T) {
 
 // TestNoResourcesAreServed: this server publishes ONE tool and no resource namespace.
 //
-// A resources surface was tried (#355: `termcp://guide/*`, so a client's own UI could
-// offer the material without spending a tool call). It was removed for the reason the
-// product exists: it is a SECOND description of the same instance, and every client that
-// has it shows a menu whose entries duplicate `help`. The material itself did not go
-// anywhere — an empty `term()` call is the first-run page, `help <verb>` is one page, and
-// `help ui|file|cdp|review|events|reply|best-practices` are the subject pages — and the
-// human's half is the `help ui` teaching script.
+// A resources surface is the obvious way to hand a client documentation, and it was
+// considered twice; it is refused because it is a SECOND description of the same instance —
+// a menu whose entries duplicate `help`, in a product whose claim is one tool. The material
+// lives inside `term`: an empty call is the first-run page, `help <verb>` is one page,
+// `help ui|file|cdp|review|events|reply|best-practices` are the subject pages.
 //
-// So the assertion is the negative one: nothing is advertised, and a client that would
-// have built a resource menu builds none.
+// So the assertion is the negative one: nothing is advertised, and a client that would have
+// built a resource menu builds none.
 func TestNoResourcesAreServed(t *testing.T) {
 	s := docsTestServer(t)
 
@@ -131,7 +129,7 @@ func TestNoResourcesAreServed(t *testing.T) {
 	// A read attempt is refused by NAME rather than answered with an empty document.
 	if _, errMsg := dispatchMCPErr(t, s, context.Background(), map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "resources/read",
-		"params": map[string]any{"uri": "termcp://guide/start"},
+		"params": map[string]any{"uri": "termcp://docs/api.md"},
 	}); errMsg == "" {
 		t.Error("resources/read answered, but nothing is served")
 	}
