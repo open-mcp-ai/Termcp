@@ -46,7 +46,7 @@ func isPeerHandle(target string) bool {
 // spelling (`internal cdp`) is accepted only while exactly one connection exists —
 // with two, an unqualified address would have to pick one, and picking is how a
 // caller ends up driving the wrong browser while the reply says it worked.
-func (s *Server) peerOf(stmt directive.Statement) (*jrpcHandle, string, *envelope.Slot) {
+func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHandle, string, *envelope.Slot) {
 	if !isPeerKind(stmt.Kind) {
 		slot := badRequest(stmt, "not a peer: "+stmt.Kind)
 		return nil, "", &slot
@@ -89,7 +89,7 @@ func (s *Server) peerOf(stmt directive.Statement) (*jrpcHandle, string, *envelop
 		}
 	}
 
-	h, refusal := s.peerConn(stmt, sess.ID, stmt.Kind, connIndex)
+	h, refusal := s.peerConn(ctx, stmt, sess.ID, stmt.Kind, connIndex)
 	if refusal != nil {
 		return nil, "", refusal
 	}
@@ -103,10 +103,18 @@ func (s *Server) peerOf(stmt directive.Statement) (*jrpcHandle, string, *envelop
 }
 
 // peerConn finds one connection by index, or the only one when no index is given.
-func (s *Server) peerConn(stmt directive.Statement, sessionID, kind, index string) (*jrpcHandle, *envelope.Slot) {
+func (s *Server) peerConn(ctx context.Context, stmt directive.Statement, sessionID, kind, index string) (*jrpcHandle, *envelope.Slot) {
 	if index != "" {
 		if v, ok := jrpcChannels.Load(peerKey(sessionID, kind, index)); ok {
 			return v.(*jrpcHandle), nil
+		}
+		// A REMEMBERED ADDRESS IS BROUGHT BACK HERE, WHICH IS THE WHOLE POINT: the
+		// caller's next call lands on a working peer instead of spending its turn
+		// reading an error and re-opening by hand (peer_revive.go).
+		if h, refusal := s.revivePeer(ctx, stmt, sessionID, kind, index); h != nil {
+			return h, nil
+		} else if refusal != nil {
+			return nil, refusal
 		}
 		live := liveAddrs(sessionID, kind)
 		body := "this session has no " + kind + ":" + index + ", so that address names nothing."
@@ -225,6 +233,10 @@ func closePeersBySession(sessionID string) {
 // closePeer ends a peer and forgets it.
 func (s *Server) closePeer(stmt directive.Statement, h *jrpcHandle) envelope.Slot {
 	jrpcChannels.Delete(peerKey(h.sessionID, h.kind, h.index))
+	// CLOSE FORGETS THE ADDRESS. `close` is the caller saying "not now" in the only word
+	// that says it; an address that came back after it would make the verb ambiguous, and
+	// the tests that pin `close` are right to pin it.
+	forgetPeer(h.sessionID, h.kind, h.index)
 	_ = h.ch.Close()
 	return noContent(stmt)
 }
@@ -255,7 +267,7 @@ func (s *Server) peerChannel(ctx context.Context, stmt directive.Statement, win 
 	index := ""
 	if isPeerKind(stmt.Kind) {
 		var bad *envelope.Slot
-		h, index, bad = s.peerOf(stmt)
+		h, index, bad = s.peerOf(ctx, stmt)
 		if bad != nil {
 			return []envelope.Slot{*bad}
 		}

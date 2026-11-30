@@ -38,11 +38,17 @@ const (
 // a runaway write from filling the data directory.
 const MaxConfigSize = 1 << 20
 
-// DefaultIdleTimeout is how long an on-demand extension stays up after its last
-// use. Ten minutes is long enough to cover a run of calls that belong to one
-// task and short enough that a forgotten extension is not a permanent process on
-// the target.
-const DefaultIdleTimeout = 10 * time.Minute
+// THERE IS NO DEFAULT IDLE WINDOW, and that is a reversal worth stating.
+//
+// Ten minutes used to be the answer for a template that named no idle_timeout. It is the
+// wrong default for the caller this product has: the extension is reached through a
+// NUMBERED address, the number dies with the connection, and a caller that wrote the
+// number down keeps using it — so a reap that happens while nobody is looking turns into
+// three turns spent on a handle that can never come back. A forgotten process on the
+// target is recoverable by whoever sees it; a handle that silently stopped existing is not.
+//
+// A template that wants collection says so (`idle_timeout = "10m"`), and 0 still means
+// "never" explicitly (issue #227).
 
 // Extension is one persisted template. Fields are grouped as the reader uses
 // them: identity, the session template, the capability restriction, and the
@@ -94,7 +100,8 @@ type Extension struct {
 	// channel.go for why they are not merged.
 	Channels []Channel `toml:"channel,omitempty"`
 
-	// IdleTimeout closes the channel after this long with nothing asked of it.
+	// IdleTimeout closes the channel after this long with nothing asked of it. EMPTY
+	// means it is not collected at all.
 	//
 	// IT APPLIES TO THE EXTENSIONS THE RECONCILER STARTS ON DEMAND — every enabled
 	// template that is neither resident nor declares a forward — and is ignored for
@@ -102,7 +109,7 @@ type Extension struct {
 	// resident template is up from startup and stays up (issues #183, #227).
 	//
 	// A string rather than a time.Duration so the file reads the way the flag does
-	// ("10m", "90s"). Empty means DefaultIdleTimeout.
+	// ("10m", "90s"). Empty means no collection; 0 spells that out.
 	IdleTimeout string `toml:"idle_timeout,omitempty"`
 
 	// Resident keeps this extension up for as long as termcp runs, instead of
@@ -330,7 +337,8 @@ func (t TargetDecl) Lazy() bool { return len(t.Forwards) == 0 }
 func (e *Extension) IdleTimeoutDuration() (time.Duration, error) {
 	raw := strings.TrimSpace(e.IdleTimeout)
 	if raw == "" {
-		return DefaultIdleTimeout, nil
+		// Absent means "not collected": see the note where the old default used to be.
+		return 0, nil
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {

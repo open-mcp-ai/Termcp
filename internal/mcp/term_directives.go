@@ -104,7 +104,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		// publishes about itself. All three are answered from the peer, so they are
 		// routed before the session/file branches that would otherwise refuse them.
 		if isPeerKind(stmt.Kind) {
-			h, index, bad := s.peerOf(stmt)
+			h, index, bad := s.peerOf(ctx, stmt)
 			if bad != nil {
 				return []envelope.Slot{*bad}
 			}
@@ -266,7 +266,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// browser — the same verb that opened the browser. The target id is a flag
 			// because the key position already names the URL.
 			if target, ok := stmt.Flag("target"); ok {
-				h, _, bad := s.peerOf(stmt)
+				h, _, bad := s.peerOf(ctx, stmt)
 				if bad != nil {
 					return []envelope.Slot{*bad}
 				}
@@ -358,7 +358,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			return []envelope.Slot{s.directiveForward(ctx, withFlags(stmt, flags), win)}
 		case "cdp", "mcp", "jrpc":
 			// `close a1f3 cdp:1` detaches one page; `close a1f3 cdp` closes the peer.
-			h, index, bad := s.peerOf(stmt)
+			h, index, bad := s.peerOf(ctx, stmt)
 			if bad != nil {
 				return []envelope.Slot{*bad}
 			}
@@ -464,7 +464,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		// output, and only sometimes a JSON-RPC server — so frames need the flag, or
 		// every ordinary `read` of a command's output would be parsed as protocol.
 		if isPeerKind(stmt.Kind) {
-			h, index, bad := s.peerOf(stmt)
+			h, index, bad := s.peerOf(ctx, stmt)
 			if bad != nil {
 				return []envelope.Slot{*bad}
 			}

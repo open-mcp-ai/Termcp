@@ -49,7 +49,7 @@ flags at create/edit time:
   --template with --values     a prepared kind: a skills tree (read-only SFTP), a file
                                window, a tunnel — the template decides the flags
   --termcp-tool                the extension's own name becomes a tool you can call
-  --resident / --idle-timeout  it stays up (or is reaped when idle) without being asked
+  --resident / --idle-timeout  up from boot, or reaped after a window you set (no default)
 
 Its --allow list is the gate: a capability outside it is refused, and --paths narrows the
 file ones. ` + "`help capability`" + ` is the vocabulary, ` + "`get ext <name> --all`" + ` is one instance's own
@@ -1102,6 +1102,14 @@ The other children are named by a KIND before the key:
   open a1f3 mcp http://localhost:8080/mcp
   open a1f3 cdp http://localhost:9222
 
+AN ADDRESS KEEPS WORKING WHEN THE CONNECTION BEHIND IT DIES. The number is remembered
+with what it pointed at, and the next use of it re-establishes the peer under the SAME
+number — an extension that was reaped, a process that exited. That is not the reuse this
+page forbids: the number still means the same peer, where a fresh number would leave an
+address you wrote down pointing at nothing. Two cases are deliberately NOT revived: a
+close (you said "not now"), and an extension whose template was edited (the old mount
+carried the old credentials; open ext again is the deliberate act).
+
 EVERY PEER IS NUMBERED, and the number names the CONNECTION:
 
   open a1f3 cdp http://localhost:9222    answered with a1f3 cdp:1
@@ -1666,7 +1674,9 @@ the session, as a JSON array of {kind, local_port, remote_host, remote_port, via
 makes the extension a downstream this instance can route to instead of a peer it can
 only call. --resident keeps the container warm (not reaped when idle), and
 --idle-timeout <seconds> is the other side of that: how long it may sit idle before
-reaping. --targets is the multi-host form of --target, a JSON list of {host} entries.
+reaping, and it has NO DEFAULT — a template that names no window is never collected, because
+the address you would then be holding a number for is gone with it. Write 0 to say the same
+thing out loud. --targets is the multi-host form of --target, a JSON list of {host} entries.
 --link-path is the file-window path used with --op link on create.
 
 VIA IS THE ONE FIELD THAT NAMES A SECOND HOST. Without it a tunnel is built on the
@@ -1700,7 +1710,8 @@ THREE FACTS THE FIELD DOES NOT SAY, each of which changes what you write:
     inside that host's SSH connection. So a remote MCP server needs no tunnel, no
     --forwards entry and no local port — write the URL as the far host would see it.
   - ADDING A FORWARD CHANGES WHEN IT RUNS. Without one the extension is lazy:
-    nothing starts until a caller uses it, and it is reclaimed after idle_timeout.
+    nothing starts until a caller uses it, and it is reclaimed only if an idle_timeout
+    was written into the template.
     With one it is resident from startup and never reclaimed, because a listener
     has no "use" moment.
   - RESIDENT WITHOUT FORWARDS (--resident). A template with no tunnel can still

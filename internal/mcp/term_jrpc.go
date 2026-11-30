@@ -115,6 +115,10 @@ type jrpcHandle struct {
 	// browser's live signature over it, which is the difference between a URL that
 	// works and one that only works from here.
 	dial jrpc.DialFunc
+	// revived says this handle was re-established by a USE of a dead address rather than
+	// by an `open`. Nothing branches on it yet; it is here so the reply layer can say
+	// "this was brought back" in one place when that lands.
+	revived bool
 	// httpBase is the http:// endpoint the peer was opened through, when it was.
 	// A browser publishes /json/protocol there; a bare ws:// URL has no such
 	// address, and `get <peer> protocol` says so rather than guessing.
@@ -237,6 +241,9 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 		h.cdp = newCDPState()
 	}
 	jrpcChannels.Store(handle, h)
+	// WHAT THIS ADDRESS MEANT, KEPT AFTER THE CONNECTION IS GONE (peer_revive.go): a
+	// caller holds the number, and the number has to keep working.
+	rememberPeer(sessionID, op, index, &peerSpec{url: rawURL, headers: headers})
 
 	// "OPEN" REPORTS WHAT IT FOUND, NOT JUST THAT IT OPENED.
 	//
@@ -459,6 +466,9 @@ func (s *Server) jrpcChannel(ctx context.Context, stmt directive.Statement, win 
 	}
 	if ok && sub == "close" {
 		jrpcChannels.Delete(handle)
+		// CLOSE FORGETS. The caller said "not now"; keeping the address revivable would
+		// make `close` mean "later", and `get <closed address>` would answer again.
+		forgetPeer(h.sessionID, h.kind, h.index)
 	}
 
 	if !ok {

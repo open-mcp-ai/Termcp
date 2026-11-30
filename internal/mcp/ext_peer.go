@@ -111,6 +111,11 @@ func (s *Server) mountExtPeer(ctx context.Context, ext *extensions.Extension, se
 				// Settled, so the unmount cannot collide with a mount in flight: it
 				// closes the stale handle and frees the key, and the loop dials afresh.
 				s.unmountExtPeer(sessionID, name)
+				// THE TEMPLATE CHANGED, SO THE OLD ADDRESS DIES WITH THE OLD MOUNT. It
+				// carried the old credentials; reviving it — even from the new template —
+				// would answer a caller that believes it is still talking to the mount it
+				// opened. `open ext` again is the deliberate act.
+				forgetPeersOfExtension(name)
 				continue
 			}
 			if entry.err != "" {
@@ -179,6 +184,12 @@ func (s *Server) dialExtPeer(ctx context.Context, ext *extensions.Extension, ses
 	var h *jrpcHandle
 	if v, ok := jrpcChannels.Load(handle); ok {
 		h, _ = v.(*jrpcHandle)
+	}
+	if h != nil {
+		// THE TEMPLATE, NOT THE URL IT SPELLED. An extension's peer is restored from
+		// the template, which is the current intent and may have been edited since
+		// this mount; the URL recorded by the open path is a snapshot.
+		rememberPeer(sessionID, "mcp", h.index, &peerSpec{extName: name})
 	}
 	return h, handle, slot, true
 }

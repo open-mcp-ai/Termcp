@@ -1495,6 +1495,8 @@ func (s *Server) releaseExtPeers(name, handle string) {
 	})
 	for _, d := range list {
 		s.unmountExtPeer(d.sessionID, d.name)
+		// `close ext` FORGETS THE ADDRESS TOO: the same word in the same command.
+		forgetPeersOfExtension(d.name)
 	}
 }
 

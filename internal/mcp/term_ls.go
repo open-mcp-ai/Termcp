@@ -89,7 +89,7 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 		if stmt.Key == "" {
 			return []envelope.Slot{s.listPeers(stmt)}
 		}
-		h, _, bad := s.peerOf(stmt)
+		h, _, bad := s.peerOf(ctx, stmt)
 		if bad != nil {
 			return []envelope.Slot{*bad}
 		}

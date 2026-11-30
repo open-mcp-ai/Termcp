@@ -370,8 +370,11 @@ func TestIdleTimeoutMustBeADuration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != DefaultIdleTimeout {
-		t.Errorf("an absent idle_timeout should mean the default, got %s", got)
+	// ABSENT MEANS NOT COLLECTED. The old default was ten minutes, and it is exactly the
+	// wrong one for a numbered address: the number dies with the connection, and a caller
+	// holding it spends its turns on a handle that cannot come back.
+	if got != 0 {
+		t.Errorf("an absent idle_timeout must mean no collection, got %s", got)
 	}
 }
 
