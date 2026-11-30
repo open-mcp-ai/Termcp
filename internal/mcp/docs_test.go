@@ -102,6 +102,40 @@ func TestDocsAssetsExist(t *testing.T) {
 	}
 }
 
+// TestNoResourcesAreServed: this server publishes ONE tool and no resource namespace.
+//
+// A resources surface was tried (#355: `termcp://guide/*`, so a client's own UI could
+// offer the material without spending a tool call). It was removed for the reason the
+// product exists: it is a SECOND description of the same instance, and every client that
+// has it shows a menu whose entries duplicate `help`. The material itself did not go
+// anywhere — an empty `term()` call is the first-run page, `help <verb>` is one page, and
+// `help ui|file|cdp|review|events|reply|best-practices` are the subject pages — and the
+// human's half is the `help ui` teaching script.
+//
+// So the assertion is the negative one: nothing is advertised, and a client that would
+// have built a resource menu builds none.
+func TestNoResourcesAreServed(t *testing.T) {
+	s := docsTestServer(t)
+
+	var init struct {
+		Capabilities map[string]json.RawMessage `json:"capabilities"`
+	}
+	if err := json.Unmarshal(callMCP(t, s, "initialize", nil), &init); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := init.Capabilities["resources"]; ok {
+		t.Errorf("initialize advertises resources, but no resource is served: %s",
+			init.Capabilities["resources"])
+	}
+
+	// A read attempt is refused by NAME rather than answered with an empty document.
+	if _, errMsg := dispatchMCPErr(t, s, context.Background(), map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+		"params": map[string]any{"uri": "termcp://guide/start"},
+	}); errMsg == "" {
+		t.Error("resources/read answered, but nothing is served")
+	}
+}
 
 // TestLearnAPIPrompt verifies the prompt exists and points at this instance's docs.
 func TestLearnAPIPrompt(t *testing.T) {

@@ -27,11 +27,16 @@ import (
 // URL directly. Publishing the same bytes through a second access path bought
 // nothing and cost a capability claim plus four hooks to keep the two in sync.
 //
-// it is.
-//
 // The `learn-api` prompt stays: it is the one thing that cannot be derived from
 // asking the instance, because an agent that does not yet know `cmd` is the whole
 // surface will not know to send it.
+//
+// NO RESOURCE NAMESPACE IS PUBLISHED. #355 tried one — `termcp://guide/*` plus a `guide`
+// tool — for the material a PERSON needs, arguing that `help` is written for a caller that
+// already knows what a directive is. Right about the audience, wrong about the surface: a
+// second tool is a second menu in every client that supports resources, its entries
+// duplicate `help`, and a person is served better by one page (`help ui`, which carries the
+// teaching script and the human-only valves) than by six an agent must choose between.
 
 // SetDocsFS attaches the embedded documentation FS (webui.Assets()). Call
 // before Start; without it no documentation prompt is registered.
