@@ -2,6 +2,102 @@
 
 ## Unreleased
 
+- **`help ui` now teaches a person, in their words.** The page already mapped every panel
+  for an agent; it did not give it the translation, so an agent asked to teach a human had
+  to invent the click order, the panel names and what only a person can do — differently
+  every time. It now carries a read-it-out script (Hosts → Add Host → Test → Save →
+  Connect), the three facts a person needs before the first task (a saved host is not a
+  working one; Review is their switch; the three things only they can do), the panels in
+  the words on screen, and what 409/403 mean to a person rather than to a call. A test
+  checks each label it tells the agent to say against the UI's own catalog, so the guide
+  cannot name a button that does not exist. It also says what the agent must NOT do to
+  check: no access to the person's browser, never ask for their debug port — the Web UI is
+  going behind its own authentication, and a browser an agent can drive is a browser whose
+  session it is. The words come from the page, checked at build time, not from the person's
+  tab. `help cdp` says the same: a debug port is something an operator exposes on purpose,
+  never a way into the UI.
+
+- **The best-practice page is called what it is: `help best-practices`.** "practice" reads
+  as rehearsal before it reads as "practices", so the page answered to the wrong first
+  guess — it is now `best-practices`, with `practice`, `examples`, `usage`, `cookbook`,
+  `recipes`, `patterns`, `tutorial` and `rules` as aliases, `--errors` following every one
+  of them. The name describes the default page (the shapes that work, measured over 4625
+  calls, plus three whole jobs); the failure catalogue stays behind `--errors`, which the
+  page's own opening lines say, because a name that promised mistakes would be as wrong as
+  one that promised only rules.
+
+- **`help` now indexes capabilities, not words.** A caller that arrives with a job — move
+  a file, read the page the person has open, talk to its own service — read a list of verbs
+  and topic names and could not tell that its job was on it, so it concluded the capability
+  was absent while the page sat one call away. The empty `term()` reply gained a task index
+  (need → door → the page that answers it: transfer, several files, a browser, another MCP
+  server, JSON-RPC, a port forward, an archived session, a person's decision, a long job,
+  an alias), and the `help` index now prints one line per topic page saying what it is FOR
+  instead of only its name. A test requires every name in that index to answer a page.
+
+- **The interface now says what a person does, not only what a call does.** Five new
+  pages, reachable by the words a caller already types: `help ui` (the browser, panel by
+  panel, with the panels an agent must never turn), `help practice` (`--errors` adds the
+  counted failures each shape replaces), `help reply` (codes and the headers that change
+  the next move), `help review` (the gate that can hold a call) and `help events`
+  (subscriptions, and that `term` cannot call them). `help keychain`, `help share`,
+  `help daemon` and friends land on the ui page instead of answering "unknown directive"
+  about a word the interface itself prints.
+
+- **`--local-path` exists, because a download could not be spelled.** `read <session>
+  file <path> --mode file` answered 500 "local_path required for file mode" and no flag
+  named the destination, so the one operation a coding agent reaches for — move a file
+  between machines — went back to `base64 | run cat`. The flag now lands the bytes on the
+  machine running termcp, `write --local-path` is refused by name (bytes going in come
+  from `--data` or a pipeline), and `help file` answers "copy this to that machine" as a
+  choice: same session → `run`, two sessions → `read | write`, off the host →
+  `--mode file --local-path`, into a session → `--data`.
+
+- **`help cdp` says when to use this browser instead of your own** — the person's cookies,
+  their logins, the tab they are looking at — and shows the frame as an object passed
+  through `$F`, because the quoted-string form is the failure a third of the counted ones
+  share.
+
+- **`connect use:<host>` works, and a mistyped profile is not a server fault.** The
+  locator `run use:<host>` teaches was rejected by `connect` (500, "invalid ssh config
+  name" — a colon is not a legal name), and `open use:<host> cdp …` answered about a
+  session literally called "use:internal". Both now resolve the host, and a name that is
+  not a profile is `400 invalid_argument`.
+
+- **`help run`, `help session`, and any word that is both a verb and an argument** now
+  carry the argument's contract: `{"run": …, "session": …}` was the one shape a caller
+  saw in the schema and could not look up.
+
+- **`help capability` exists, generated from the table the gates consult** — 45 names,
+  the gate each sits behind, and that `--allow` and `--paths` are AND, not OR. The
+  vocabulary appeared in replies (`allow: [shell.input, …]`) and on no page.
+
+- **A locked profile answers the same code whichever verb meets it.** `get host` said
+  409 `host_locked` and `connect` said 500 for the same entry; both are 409 now, with the
+  `notify` path in the body. `get ext` distinguishes "exists but does not load" from
+  "not found", `get --op chmod` points at `write`, and `write --op` lists its vocabulary.
+
+- **`vars` takes an object**, the same rule `args` follows, so a CDP or MCP frame does not
+  have to be assembled as a string and escaped. `secrets` stays string-only.
+
+- **A frame is data, so nothing is spliced into it any more.** `call <peer> '{"e":"$1"}'`
+  used to be substituted on one path (raw, so a value containing a quote broke the JSON) and
+  left as the literal text `$1` on another (so the peer received `$1` and the call reported
+  success) — the same mistake with two different outcomes, and 53 of the counted failures in
+  the audit were it. A reference-shaped `$` inside a frame, or inside a tool call's
+  arguments, is now refused with the shape that replaces it: the table IS the frame
+  (`vars:{…}`, `args:[{…}]`, or `$F` as one whole value). A `$` that belongs to the
+  JavaScript itself (`$(`, `$el`) travels inside that object unchanged.
+
+- **A `call` needs no name at all: its table IS the frame.** `{"cmd": "call s3 cdp:1@T",
+  "vars": {"method": "Runtime.evaluate", "params": {"expression": "document.title"}}}` is the
+  whole call — one object in `args` is taken as the frame, and `vars` is turned into it key
+  by key. A DevTools call is JSON, and JSON written inside a shell line has to be escaped
+  against a grammar that also owns `$` and `|`; naming it (`$F`) worked and still does, but
+  the name was a step a caller could forget, and forgetting it answered "cmd never
+  references $F". Every other verb keeps that refusal, because there an unreferenced value
+  really would be dropped.
+
 - **The instance's own MCP endpoint can subscribe to extension events.** A peer that
   speaks on its own (`notifications/<its own name>/<event>`) used to reach only a client
   attached to `/ext/{name}/stream`, so watching several extensions meant holding one MCP

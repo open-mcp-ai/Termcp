@@ -97,6 +97,12 @@ A tag with an `-rc.N` suffix is an **internal test build**: binaries and a
 container image for people who know what they are testing. It is never
 published to the MCP Registry and never moves `:latest`.
 
+**Run the interface alignment pass first** (`docs/agents/interface-alignment.md`): a
+reader with nothing but the termcp tools reproduces what the release can do, and its
+coverage table plus every contradiction it quoted go into the rc's PR. An rc is the first
+build people and agents actually use, so an interface claim that is wrong here becomes a
+habit in the final release.
+
 Use it when a release needs real use before it is final. The release branch and
 PR name the exact version being cut: `release/v0.2.8-rc.1` for `v0.2.8-rc.1`,
 and `release/v0.2.8` for the final `v0.2.8`. CI derives the expected version

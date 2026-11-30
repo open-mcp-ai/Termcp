@@ -5,6 +5,7 @@
 | 要做的事 | 先读 |
 |---|---|
 | 写或改 hint、help、错误信息、MCP instructions | `docs/agents/hints.md` |
+| 发 rc、或改动了 help/schema/guide/refusal 之后 | `docs/agents/interface-alignment.md` |
 | 写或改测试 | `docs/agents/testing.md` |
 | 建 issue、打 triage 标签 | `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md` |
 | 发版、打 tag | `docs/releasing.md` |
