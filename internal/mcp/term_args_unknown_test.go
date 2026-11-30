@@ -85,6 +85,11 @@ func sampleValueFor(kind argKind) any {
 		return []any{"echo hi"}
 	case argMap:
 		return map[string]any{"V": "echo hi"}
+	case argNamedValues:
+		// THE NAMED HALF OF argValues: an object, and its values follow the same rule.
+		// The sample keeps a string so this test measures "is the name accepted"; the
+		// object value has its own test (term_args_object_test.go).
+		return map[string]any{"V": "echo hi"}
 	case argNumber:
 		// A number must be legal for EVERY numeric argument, and the windows now have a
 		// floor as well as a ceiling: `1` is a legal timeout and an illegal byte window

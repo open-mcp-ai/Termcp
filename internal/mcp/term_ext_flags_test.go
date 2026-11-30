@@ -41,10 +41,17 @@ func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
 		}
 	}
 
-	// --headers: a map, which is what the relay sends on every request.
+	// --headers: the NAME is carried through, the VALUE is masked. The map is what the
+	// relay sends on every request, so the reply has to show that the template
+	// authenticates — but the value is a credential, and this reply lands in a transcript
+	// and an agent's context. `ls host` has masked its values all along; the extension
+	// node answers the same way.
 	headers, _ := got["headers"].(map[string]any)
-	if headers["X-Api-Key"] != "k1" {
-		t.Errorf("headers = %v, want the X-Api-Key carried through", got["headers"])
+	if _, ok := headers["X-Api-Key"]; !ok {
+		t.Errorf("headers = %v, want the X-Api-Key named", got["headers"])
+	}
+	if headers["X-Api-Key"] != "••••••" {
+		t.Errorf("headers = %v, want the value masked", got["headers"])
 	}
 
 	// --forwards: a list of declarations, not words.

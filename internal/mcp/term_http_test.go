@@ -83,7 +83,10 @@ func TestHTTPTermReturnsTheSameEnvelope(t *testing.T) {
 	if got := slots[0]["code"]; got != float64(200) {
 		t.Errorf("code = %v, want 200", got)
 	}
-	if body, _ := slots[0]["body"].(string); !strings.Contains(body, "help [verb]") {
+	// Asserted on the index line rather than on a usage spelling: the usage line changes
+	// whenever a topic is added, and a test that pins the wording turns a doc improvement
+	// into a failure. The topic index is the listing's signature — it exists only here.
+	if body, _ := slots[0]["body"].(string); !strings.Contains(body, "topic pages") {
 		t.Errorf("body does not look like the help listing: %q", body)
 	}
 
