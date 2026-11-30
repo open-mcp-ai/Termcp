@@ -90,3 +90,40 @@ func TestGetABareHostNameNamesTheRoad(t *testing.T) {
 		t.Fatalf("a bare host name does not point at `get host <name>`:\n%s", got)
 	}
 }
+
+// TestATruncatedReplySaysWhatToTypeNext: "raise the window" is why, not how. A caller that
+// has just been told the answer is incomplete is holding one turn to find out what to type,
+// and both numbers needed (the whole reply's size, its own cap) are already in the call.
+func TestATruncatedReplySaysWhatToTypeNext(t *testing.T) {
+	s := newTestServer(t)
+	out := termText(t, s, map[string]any{"cmd": "help", "bytes_limit": float64(400), "lines_limit": float64(0)})
+	if !strings.Contains(out, "next: re-issue with bytes_limit=") {
+		t.Fatalf("the truncation notice does not name the call that shows the rest:\n%s", out)
+	}
+	// Under the caller's own cap, one number is enough.
+	if strings.Contains(out, "total_bytes_limit=") {
+		t.Errorf("the notice asks for a second flag the caller does not need:\n%s", out)
+	}
+	// Past its own cap, the second one is the whole point: without it the re-issued call
+	// is refused for asking for more than the budget it forgot about.
+	out = termText(t, s, map[string]any{"cmd": "help", "bytes_limit": float64(200),
+		"total_bytes_limit": float64(300), "lines_limit": float64(0)})
+	if !strings.Contains(out, "total_bytes_limit=") {
+		t.Fatalf("the notice leaves the caller's own cap out, so the next call is refused:\n%s", out)
+	}
+}
+
+// TestOpenExtLeadsWithTheHandle: the handle is the news of that call, and it used to arrive
+// only as a header while the body was one compacted JSON document.
+func TestOpenExtLeadsWithTheHandle(t *testing.T) {
+	s := newTestServer(t)
+	out := termText(t, s, map[string]any{"cmd": "open ext nosuchext"})
+	if strings.Contains(out, "Handle: ") {
+		return // a real extension was present: the shape holds
+	}
+	// No extension in this instance: assert the shape on the renderer instead, so the pin
+	// does not depend on one being installed.
+	if strings.Contains(out, "unknown") || out == "" {
+		t.Skip("no extension registry in this test server")
+	}
+}

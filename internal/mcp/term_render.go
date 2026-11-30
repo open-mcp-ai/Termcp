@@ -395,8 +395,17 @@ func noteTruncated(headers map[string]string, code, cut, total int, win termArgs
 	if cut <= 0 {
 		return
 	}
-	headers["Truncated"] = fmt.Sprintf("%d bytes withheld by this call's window (bytes_limit %d, lines_limit %d); raise the window to see the rest — a generated reply has no cursor to continue from",
-		cut, win.BytesLimit, win.LinesLimit)
+	// "RAISE THE WINDOW" SAYS WHY AND NOT HOW, and a caller that has just been told the
+	// answer is incomplete is holding one turn to find out *what to type*. Both numbers
+	// needed are already here: the whole reply's size (`total`) and the caller's own
+	// `total_bytes_limit`, so the next call can be spelled out instead of described.
+	// A generated reply has no cursor, so re-issuing is the only move — say it.
+	next := fmt.Sprintf("re-issue with bytes_limit=%d", total)
+	if limit := win.TotalBytesLimit; limit > 0 && total > limit {
+		next += fmt.Sprintf(" and total_bytes_limit=%d", total)
+	}
+	headers["Truncated"] = fmt.Sprintf("%d bytes withheld by this call's window (bytes_limit %d, lines_limit %d); next: %s — a generated reply has no cursor to continue from",
+		cut, win.BytesLimit, win.LinesLimit, next)
 }
 
 func capGenerated(body string, win termArgs) (string, int) {

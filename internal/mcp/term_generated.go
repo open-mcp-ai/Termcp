@@ -1391,11 +1391,20 @@ func (s *Server) directiveExtensionUse(ctx context.Context, stmt directive.State
 		}
 	}
 	slot := generatedSlot(stmt, win, compactDocument(extDocSummary(doc, peerHandle, boolFlag(stmt, "all"))))
-	if handle := shortHandle(doc); handle != "" {
+	// THE HANDLE IS THE NEWS, SO IT GETS THE FIRST LINE. It used to arrive only as a
+	// header, with the body a single compacted document (allow/enabled/liveness/notes
+	// run together) — a caller reading the body for "where do I type" found a JSON line
+	// and an address buried in the notes. `createdBody` already answers the same moment
+	// for a channel in two human lines; this is that shape for an extension.
+	handle := shortHandle(doc)
+	if peerHandle != "" {
+		handle = peerHandle
+	}
+	if handle != "" {
 		slot.Headers["Handle"] = handle
+		slot.Body = "Handle: " + handle + "\n" + slot.Body
 	}
 	if peerHandle != "" {
-		slot.Headers["Handle"] = peerHandle
 		slot.Body = strings.TrimRight(slot.Body, "\n") + "\n" + extPeerNote(peerHandle)
 		// The declaration, when there is one, belongs here: it changes what the
 		// caller can type at this peer, so it has to arrive with the handle.
