@@ -1604,6 +1604,16 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// cannot be shadowed by a node that happens to share its name.
 			// THE CAPABILITY LIST IS A PAGE TOO, and it is generated rather than written:
 			// it is the table the gates consult (help_capability.go).
+			// THE BUILD IS NOT GRAMMAR, SO IT IS ANSWERED BEFORE THE GRAMMAR BRANCHES: the
+			// value belongs to this process, and a constant page would go stale the first
+			// time a binary was rebuilt.
+			if name := stmt.Args[0]; name == "version" || name == "about" {
+				body := versionPage(s.version)
+				capped, code, cut, total := capGeneratedCounted(body, win)
+				headers := map[string]string{"Path": stmt.Path}
+				noteTruncated(headers, code, cut, total, win)
+				return envelope.Slot{Code: code, Headers: headers, Body: capped}
+			}
 			if name := stmt.Args[0]; name == "capability" || name == "capabilities" || name == "allow" {
 				body := capabilityPage()
 				capped, code, cut, total := capGeneratedCounted(body, win)
@@ -1751,6 +1761,7 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 	// usage line; a topic page has no such line, so an index that lists only verbs is an
 	// index of one of the two kinds of page this answers.
 	b.WriteString("\ntopic pages — each answers a job, not a word:\n" + directive.TopicList() + "\n")
+	b.WriteString("  help version       which build this instance is serving\n")
 	capped, code, cut, total := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
 	noteTruncated(headers, code, cut, total, win)

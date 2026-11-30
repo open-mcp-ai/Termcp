@@ -29,6 +29,10 @@ type Server struct {
 	// extPumps holds one reader per extension channel, keyed by shell id: it is what makes
 	// a frame the extension sends on its own reach an attached client.
 	extPumps sync.Map
+	// version is the build this instance serves, the same string `termcp -version`
+	// prints and GET /api/version returns. `help version` answers it, so an agent can
+	// say which build it was talking to without leaving the tool.
+	version string
 	// extVersions is the protocol version each extension's peer negotiated (#328): the
 	// transport answers with it instead of this library's own.
 	extVersions sync.Map

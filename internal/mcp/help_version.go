@@ -1,0 +1,41 @@
+package mcp
+
+import "strings"
+
+// helpVersion is `help version`: which build this instance is serving.
+//
+// IT IS NOT PROSE, SO IT IS NOT A TOPIC PAGE. Every other page answers a question about
+// the grammar and is a constant; this one answers a question about THIS PROCESS, and a
+// constant would be a lie the first time a binary is rebuilt. It exists because the
+// alternative was `GET /api/version` — a second surface, one the caller was told about
+// only in a table cell, for a value it needs the moment it reports a bug or matches a
+// behaviour against a changelog.
+//
+// The placeholder is stated plainly: a build that carries no version is `dev`, which
+// means "nobody injected one", not "this is a git checkout". A caller quoting `dev` in a
+// bug report should know it identifies nothing.
+func versionPage(version string) string {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		version = "dev"
+	}
+	var b strings.Builder
+	b.WriteString("version — which build this instance is serving\n\n  termcp ")
+	b.WriteString(version)
+	b.WriteString("\n\n")
+	b.WriteString(`The same string ` + "`termcp -version`" + ` prints and GET /api/version returns, so a
+screenshot, a log line and this reply agree.
+
+WHY A CALLER ASKS. Two builds of the same directive can answer differently — a page that
+appeared, a flag that changed meaning. Quoting the version with a surprise is what makes a
+report actionable; without it the answer is "the interface said so", which no changelog can
+confirm.
+
+WHAT "dev" MEANS: the binary carries no version information — built from a source tree with
+no release tag, or with -buildvcs=false. It is not a claim that this is a development
+checkout, and it will not match any changelog entry.
+
+The Web UI shows the same value in its header, and the daemon's own start line prints it.
+`)
+	return strings.TrimRight(b.String(), "\n")
+}

@@ -111,10 +111,10 @@ share              seal one profile to the recipient's public key    nothing —
                    and paste the text; import what was sealed for you
 activity           what ran, when, across every session — derived   your calls are what it records; nothing
                    from the marks your calls leave in the transcript to call
-daemon/appearance  version, stop the daemon, theme, language         the version is not in a
-                                                                     term reply: GET
-                                                                     /api/version, or the
-                                                                     use tool's status line
+daemon/appearance  version, stop the daemon, theme, language         help version (the same
+                                                                     string as GET
+                                                                     /api/version); stop
+                                                                     and theme are theirs
 
 TWO THINGS THE TABLE IMPLIES.
 
