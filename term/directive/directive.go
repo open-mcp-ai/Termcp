@@ -282,6 +282,25 @@ var nodeNames = map[string]bool{
 	"alias": true, "mcp": true, "cdp": true, "jrpc": true,
 }
 
+// NodeDetail returns the long page for a node whose flags are its real surface, when one
+// exists: `host` and `ext` are configured by flags rather than by a verb, so their node
+// page (the verbs that act on them) is the index and this is the reference.
+//
+// BOTH PAGES WERE WRITTEN AND THEN LOST. `hostDetail` and `extDetail` sat in this package
+// unreferenced — the words existed, no word reached them — so an agent reading `help ${node}
+// --all` got the short page twice and the flag map (`--target` as egress, `--paths`
+// narrowing the file capabilities, `via` naming a second host) was unreachable from the
+// tool. A page that no word reaches is a page that does not exist.
+func NodeDetail(name string) (string, bool) {
+	switch name {
+	case "host":
+		return hostDetail, true
+	case "ext":
+		return extDetail, true
+	}
+	return "", false
+}
+
 // IsNodeName reports whether a word names a node of the tree.
 func IsNodeName(name string) bool { return nodeNames[name] }
 

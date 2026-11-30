@@ -27,7 +27,8 @@ CODES
        still in the log, and read/span continues from there.
   400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
        before the bad one, because parsing precedes execution.
-  401  the REQUEST was not authenticated — this instance has a token set, and this is
+  401  the REQUEST was not authenticated — this instance was started with --auth-token
+       or --auth-hash, and this is
        the transport speaking, not a directive. Resend with the credential the operator
        gave you (Authorization: Bearer, or Basic with the token as password). A separate
        session can also answer 401 for a missing encrypt header: that one is about

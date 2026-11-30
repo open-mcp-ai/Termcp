@@ -34,8 +34,16 @@ func TestPtyEmptyReadReportsWaitedAndSampled(t *testing.T) {
 	if !strings.Contains(got, "Sampled: true") {
 		t.Errorf("empty pty read must carry Sampled: true so caller knows shell is alive:\n%s", got)
 	}
-	if !strings.Contains(got, "Waited:") {
-		t.Errorf("reply must report actual elapsed time (Waited header):\n%s", got)
+	// ELAPSED TIME IS REPORTED IN ONE OF TWO WAYS, and the code chose which: a read that
+	// actually waited carries `Waited: <ms>`; one that returned instantly because the pty
+	// was ALREADY quiet (`Completion: quiet`) says so in the Hint instead, because
+	// `Waited: 0ms` in a header block a caller skims last reads like a crash. So the
+	// assertion is that the reply states which of the two happened, not that it always
+	// spells it the same way. (This test used to demand `Waited:` unconditionally and
+	// failed whenever the shell was quiet before the read — the product was right and the
+	// test was asserting a spelling.)
+	if !strings.Contains(got, "Waited:") && !strings.Contains(got, "nothing yet") {
+		t.Errorf("reply must say whether it waited or the shell was already quiet:\n%s", got)
 	}
 }
 

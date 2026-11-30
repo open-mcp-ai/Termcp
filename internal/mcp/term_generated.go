@@ -1667,6 +1667,17 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				if page, ok := directive.KindDetail(stmt.Args[0]); ok {
 					body += "\n" + page + "\n"
 				}
+				// A NODE'S FLAGS ARE ITS REAL SURFACE, AND THEY HAD NO WORD THAT REACHED
+				// THEM. `hostDetail` and `extDetail` were written and left unreferenced, so
+				// `help host --all` and `help ext --all` answered the short page twice while
+				// the flag map — --target as egress, --paths narrowing the file capabilities,
+				// `via` naming a second host — was in the binary and unreachable.
+				if page, ok := directive.NodeDetail(stmt.Args[0]); ok && boolFlag(stmt, "all") {
+					body += "\n" + page + "\n"
+					body += "\n(--all answered this node's reference; without it this page is the verbs above.)"
+				} else if _, ok := directive.NodeDetail(stmt.Args[0]); ok {
+					body += "\nThe flags each action uses: `help " + stmt.Args[0] + " --all`.\n"
+				}
 				return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path},
 					Body: body}
 			}

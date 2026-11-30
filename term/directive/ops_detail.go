@@ -1519,17 +1519,6 @@ It changes nothing else, so it is refused in combination with any of the flags a
 rather than half-performed: "edit the description" and "rebuild the process" are two
 operations, and a call that asks for both gets neither.`
 
-const deleteDetail = `Remove saved configuration.
-
-  delete host prod
-  delete ext myserver
-  delete alias ll
-
-DELETE IS FOR CONFIGURATION, rm IS FOR LIVE OBJECTS. A session is a running thing and
-is removed with rm; a host entry is a saved one and is removed with delete. Keeping
-the two verbs apart is what stops "did that stop it or forget it?" from being a
-question.`
-
 const inputDetail = `TYPING IS NOT SUBMITTING. input sends the bytes to the shell's input line and
 stops there; nothing runs until something presses enter. That is what makes it
 useful for driving a TUI, where enter would confirm a menu item instead of starting
@@ -2035,7 +2024,12 @@ The action can also be the first bare word: profile create …, or
 profile --action create …; both are the same.
 
 --trust-unknown-host and --default-approval take no value. A password or key set
-here is write-only: it is never echoed back by list or get.`
+here is write-only: it is never echoed back by list or get.
+
+THE "internal" PROFILE IS CONFIGURATION, NOT A CONSTANT. It is a built-in loopback entry
+that no file holds, and an instance started with --no-internal hides it on purpose: ls
+host then lists only your own targets, and internal answers 404. That is the operator
+narrowing this instance, not a broken install — say so instead of looking for a file.`
 
 // profileFileFormat is the import/export file shape (Web UI batch import; HTTP
 // GET/POST /api/connections/batch). It is stated here, once, because the agent is
