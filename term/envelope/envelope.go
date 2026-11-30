@@ -36,6 +36,36 @@ type Slot struct {
 	// Body is the raw payload: bytes read from a stream, or generated text (a
 	// `ps` listing, an `info` document).
 	Body string
+	// Media carries byte blocks the text body cannot hold: an image a peer tool
+	// returned, whose base64 was folded to one line in Body because a status line and
+	// headers are text. The fold is what every string door (REST, a terminal) can
+	// consume; Media is the same value reaching a door that CAN deliver it — an MCP
+	// client renders an image block into the model's context.
+	//
+	// IT IS NOT IN Structured(). That projection is the JSON twin of Body and the
+	// whole reply is already billed once there; the bytes stay in the peer's frame log
+	// (`read <peer> --at N --raw`) for a caller that wants them as data.
+	Media []Media
+}
+
+// Media is one non-text block: Type as the protocol spells it (`image`, `audio`),
+// MIME as the peer named it, Data as the base64 it sent. Type travels because the
+// client's renderer branches on it: an audio clip relabelled `image` is refused or
+// shown as a broken picture.
+type Media struct {
+	Type string
+	MIME string
+	Data string
+}
+
+// MediaBytes is what the media would cost a client that renders them: base64 is what
+// travels, so it is what the windows count.
+func MediaBytes(media []Media) int {
+	n := 0
+	for _, m := range media {
+		n += len(m.Data)
+	}
+	return n
 }
 
 // InvalidArgument is the slot for a request that was refused before anything was

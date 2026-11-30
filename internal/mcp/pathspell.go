@@ -92,7 +92,13 @@ func noteAdaptedPaths(res *mcp.CallToolResult, adapted []string) *mcp.CallToolRe
 	}
 	note := strings.Join(adapted, "; ")
 	out := *res
-	out.Content = append([]mcp.TextContent(nil), res.Content...)
+	out.Content = append([]mcp.Content(nil), res.Content...)
+	// A BLOCK WITH NO TEXT HAS NOTHING TO CARRY THE NOTE: an image block's payload is
+	// `data`, and writing a sentence into its `text` field would be dropped at marshal
+	// time. The notice goes on the first text block, or nowhere.
+	if out.Content[0].Text == "" {
+		return res
+	}
 	text := out.Content[0].Text
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(text), &doc); err == nil && doc != nil {

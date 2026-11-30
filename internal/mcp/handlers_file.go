@@ -200,7 +200,7 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 	// 2" is the difference between searching and not looking, and the caller cannot
 	// derive it from an empty body.
 	b.WriteString(trailer.line())
-	return &mcp.CallToolResult{Content: []mcp.TextContent{mcp.NewTextContent(b.String())}}, true
+	return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent(b.String())}}, true
 }
 
 // dirLimit and dirDepth read the two caps a directory listing takes.

@@ -270,7 +270,7 @@ func (s *Server) extStdioHandshake(ctx context.Context, shellID string) error {
 // for a tool's text should not have to walk {"result":{"content":[…],"isError":false}}
 // itself, in a shell, with no JSON parser.
 func extToolReply(stmt directive.Statement, reply string, win termArgs, handle string) envelope.Slot {
-	body, isError, ok := unpackToolResult(reply)
+	body, media, isError, ok := unpackToolResult(reply, "the channel: `read "+handle+" --frame`")
 	if !ok {
 		// A SHAPE THIS DOES NOT RECOGNISE IS SHOWN AS IT ARRIVED. That covers the peer's
 		// own error object — which is a failure and must not read as success — and any
@@ -305,7 +305,7 @@ func extToolReply(stmt directive.Statement, reply string, win termArgs, handle s
 			"The frame is on the channel: `read %s --frame` hands it out whole, and `--json` returns the envelope.",
 			len(body), inlineLimit, handle)}
 	}
-	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: body}
+	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: body, Media: media}
 }
 
 // frameErrorMessage reads the message out of a JSON-RPC error object, or "" when the

@@ -23,6 +23,13 @@ func toolResult(reply envelope.Reply) *mcp.CallToolResult {
 		// duplicate the caller explicitly declined.
 		result.Content = nil
 	}
+	// AN IMAGE IS NOT A DUPLICATE OF THE TEXT, so it survives `content:false` too: the
+	// rendered body folded it into one line, which is the only thing the caller declined.
+	for _, slot := range reply.Slots {
+		for _, m := range slot.Media {
+			result.Content = append(result.Content, mcp.NewTypedContent(m.Type, m.MIME, m.Data))
+		}
+	}
 	result.IsError = reply.IsError()
 	/* The JSON twin is built only when it was asked for. Structured() renders every
 	   slot a second time, and on a large reply that render is the cost the default
@@ -71,6 +78,15 @@ func (t termReply) applyTotalCap(slots []envelope.Slot) []envelope.Slot {
 			continue
 		}
 		remaining := t.win.TotalBytesLimit - total
+		// MEDIA COUNTS TOWARD THE SAME BUDGET, AND GOES FIRST. base64 is context a
+		// client renders, so a picture that slipped past total_bytes_limit would make
+		// the cap advisory (issue #204 in the other direction). The bytes are not lost:
+		// the folded line in the body names the frame they are in.
+		if envelope.MediaBytes(slot.Media) > remaining {
+			slot.Media = nil
+		}
+		total += envelope.MediaBytes(slot.Media)
+		remaining = t.win.TotalBytesLimit - total
 		if len(slot.Body) > remaining {
 			// Cut, don't just truncate: Content-Range has to describe the bytes the
 			// body still carries, or the caller's next read starts past the gap.

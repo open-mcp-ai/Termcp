@@ -127,8 +127,13 @@ func (s *Server) termcpForward(ctx context.Context, stmt directive.Statement, wi
 		}
 	}
 
-	text := downstreamText(raw)
+	text, media := downstreamText(raw)
 	out := parseTermcpEnvelope(text)
+	// THE PICTURE SURVIVES THE HOP. A downstream termcp already folded its image into a
+	// line and attached the bytes (see unpackToolResult); re-parsing the line and
+	// dropping the blocks would lose the picture at exactly the layer whose job is to
+	// forward an answer unchanged.
+	out.Media = media
 	// ALWAYS DECLARE THE DEPTH, on success and on refusal alike: the caller's
 	// next decision (retry, stop, call directly) depends on knowing how far this
 	// already went.
@@ -191,14 +196,18 @@ func (s *Server) extSessionID(ctx context.Context, name string) string {
 	return strings.TrimSpace(id)
 }
 
-// toolResultText pulls the text out of a tools/call result. A downstream that
-// speaks TERM/1 answers with one text content item holding the envelope.
-func downstreamText(raw string) string {
+// downstreamText pulls the text out of a tools/call result, and the image blocks it
+// carried. A downstream that speaks TERM/1 answers with one text content item holding
+// the envelope; a tool result that carried a picture answers with that item plus image
+// blocks, which no string can represent.
+func downstreamText(raw string) (string, []envelope.Media) {
 	var reply struct {
 		Result struct {
 			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				MIMEType string `json:"mimeType"`
+				Data     string `json:"data"`
 			} `json:"content"`
 		} `json:"result"`
 		Error *struct {
@@ -206,18 +215,22 @@ func downstreamText(raw string) string {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(raw), &reply); err != nil {
-		return raw
+		return raw, nil
 	}
 	if reply.Error != nil && reply.Error.Message != "" {
-		return reply.Error.Message
+		return reply.Error.Message, nil
 	}
 	var b strings.Builder
+	var media []envelope.Media
 	for _, c := range reply.Result.Content {
-		if c.Type == "text" || c.Type == "" {
+		switch {
+		case c.Type == "text" || c.Type == "":
 			b.WriteString(c.Text)
+		case c.Data != "":
+			media = append(media, envelope.Media{Type: c.Type, MIME: c.MIMEType, Data: c.Data})
 		}
 	}
-	return b.String()
+	return b.String(), media
 }
 
 // parseTermcpEnvelope reads a downstream's TERM/1 reply back into a Slot, so a

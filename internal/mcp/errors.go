@@ -99,7 +99,7 @@ func toolError(code, format string, args ...any) *mcp.CallToolResult {
 	}
 	return &mcp.CallToolResult{
 		IsError: true,
-		Content: []mcp.TextContent{
+		Content: []mcp.Content{
 			mcp.NewTextContent(string(payload)),
 		},
 	}

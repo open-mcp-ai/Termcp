@@ -108,7 +108,12 @@ func (s *Server) mcpResultText(ctx context.Context, stmt directive.Statement, h 
 	// A SHAPE THIS DOES NOT RECOGNISE IS SHOWN AS IT ARRIVED, not summarised. That
 	// covers a peer error (frameReply turns it into a failing reply with its hints)
 	// and any method whose result is not a tool result.
-	body, isError, ok := unpackToolResult(reply)
+	where := "`read " + stmt.Target + " " + h.kind + ":" + h.index + " --frame`"
+	if rec, ok := h.ch.LastAnswer(); ok {
+		where = fmt.Sprintf("frame %d: `read %s %s:%s --at %d --raw --bytes %d`",
+			rec.N, stmt.Target, h.kind, h.index, rec.N, len(rec.Data))
+	}
+	body, media, isError, ok := unpackToolResult(reply, where)
 	if !ok {
 		return s.frameReply(ctx, stmt, h, reply, win)
 	}
@@ -137,17 +142,38 @@ func (s *Server) mcpResultText(ctx context.Context, stmt directive.Statement, h 
 			}, Body: receiptBody(rec.N, body, len(rec.Data), inlineLimit, stmt, h)}
 		}
 	}
-	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: body}
+	// THE IMAGE ANSWERS TO THE CALLER'S TOTAL BUDGET, NOT THE SLOT'S TEXT WINDOW.
+	// `--bytes` is documented as the window for one slot's TEXT (a frame, a page), and
+	// an image block is not text: folding it into the text cost is what made a 10 KB
+	// photo disappear behind the 8 KB default and put the caller back where this
+	// started. Its cost is counted where every byte of the reply is counted —
+	// applyTotalCap, against total_bytes_limit, which the caller can raise in one
+	// argument when it does want the picture.
+	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: body, Media: media}
 }
 
-// unpackToolResult renders a tools/call answer as the text the tool returned.
+// unpackToolResult renders a tools/call answer as the text the tool returned, plus the
+// non-text blocks that text could only describe.
+//
+// WHAT THE MEDIA IS FOR: a picture a peer tool produced is bytes, and this function
+// renders a string. Folding it into `[image: image/jpeg, 10.4 KB base64]` lost the
+// picture for every caller whose client can show one; the folded line stays (a string
+// door has nothing else), and the bytes travel beside it so a door that CAN deliver an
+// image block does. The rule is the protocol's, not one server's: any tool result may
+// carry a block whose payload is `data` instead of `text`.
+//
+// WHY `where` IS A PARAMETER: every string door renders text only, so the folded line
+// has to carry the command that returns the bytes, or the caller is told a size and left
+// with no next step. Each door knows its own escape (a peer keeps a frame log; a stdio
+// extension's frames sit on the channel), so it supplies that sentence rather than this
+// function guessing.
 //
 // ONE IMPLEMENTATION FOR EVERY PEER (issue #316): the HTTP form reaches the same server
 // over a socket and the stdio form over a pipe, and a caller that switched transports
 // must not find that "the text of the result" changed shape. ok is false when the frame
 // is not a tool result at all — a peer error, a notification, any other method — and
 // each caller then decides how to show it.
-func unpackToolResult(reply string) (body string, isError bool, ok bool) {
+func unpackToolResult(reply, where string) (body string, media []envelope.Media, isError bool, ok bool) {
 	var doc struct {
 		Error  json.RawMessage `json:"error"`
 		Result *struct {
@@ -157,12 +183,21 @@ func unpackToolResult(reply string) (body string, isError bool, ok bool) {
 				Text     string `json:"text"`
 				MimeType string `json:"mimeType"`
 				Data     string `json:"data"`
+				// A RESOURCE BLOCK IS THE OTHER WAY A TOOL HANDS OUT CONTENT: inline
+				// text, or a blob with a uri. Both used to fall into the `[resource]`
+				// default, which named neither the file nor its bytes.
+				Resource *struct {
+					URI      string `json:"uri"`
+					MimeType string `json:"mimeType"`
+					Text     string `json:"text"`
+					Blob     string `json:"blob"`
+				} `json:"resource"`
 			} `json:"content"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(reply), &doc); err != nil || doc.Error != nil ||
 		doc.Result == nil || doc.Result.Content == nil {
-		return "", false, false
+		return "", nil, false, false
 	}
 	var parts []string
 	for _, c := range doc.Result.Content {
@@ -170,14 +205,37 @@ func unpackToolResult(reply string) (body string, isError bool, ok bool) {
 		case c.Type == "text" || c.Text != "":
 			parts = append(parts, c.Text)
 		case c.Data != "":
-			// Base64 inline is not readable and not short: name it rather than
-			// dropping it. `--json` is the way to get the bytes.
-			parts = append(parts, fmt.Sprintf("[%s: %s, %s base64]", orDash(c.Type), orDash(c.MimeType), humanBytes(int64(len(c.Data)))))
+			// BASE64 IS NOT A PICTURE TO A STRING DOOR, so it is folded to a name rather
+			// than inlined in the text — and named together with the read that returns it.
+			// `[image: image/jpeg, 10.4 KB base64]` was the whole of what a caller got, and
+			// `--json` (which the comment here used to offer) answers with this same folded
+			// line: a size and a dead end. The bytes themselves ride in media, which is how
+			// a client that renders image blocks gets the picture.
+			media = append(media, envelope.Media{Type: c.Type, MIME: c.MimeType, Data: c.Data})
+			parts = append(parts, fmt.Sprintf("[%s: %s, %d base64 chars — %s]",
+				orDash(c.Type), orDash(c.MimeType), len(c.Data), where))
+		case c.Resource != nil:
+			// A RESOURCE IS NAMED, AND ITS INLINE TEXT IS KEPT. The uri is the part a
+			// caller can act on (open it, ask again, cite it), and it was the part being
+			// dropped: `[resource]` is true and useless. A blob stays in the frame log
+			// like any other payload — this door renders text, and the pointer says where.
+			res := c.Resource
+			label := orDash(res.URI)
+			if res.MimeType != "" {
+				label += ", " + res.MimeType
+			}
+			if res.Text != "" {
+				parts = append(parts, res.Text)
+			}
+			if res.Blob != "" {
+				label += fmt.Sprintf(", %d base64 chars — %s", len(res.Blob), where)
+			}
+			parts = append(parts, "[resource: "+label+"]")
 		default:
 			parts = append(parts, "["+orDash(c.Type)+"]")
 		}
 	}
-	return strings.Join(parts, "\n"), doc.Result.IsError, true
+	return strings.Join(parts, "\n"), media, doc.Result.IsError, true
 }
 
 // mcpToolList answers `get <session> mcp:1 tools` — the peer's own table, read live.

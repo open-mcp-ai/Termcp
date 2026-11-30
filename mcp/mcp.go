@@ -113,30 +113,75 @@ func IDString(id json.RawMessage) string {
 
 // --- content ---
 
-// TextContent is one block of a tool result or prompt message.
+// Content is one block of a tool result or prompt message.
 //
-// It is CONCRETE rather than the spec's Content union on purpose. Every block this
-// package produces is text, and an interface with one implementation would be a
-// name for a signature — worse, it would make a result impossible to decode from
-// JSON without a custom unmarshaller, because an interface cannot be filled in.
-// The day an image block is needed, this becomes the union it describes.
-type TextContent struct {
+// ONE STRUCT, NOT THE SPEC'S UNION INTERFACE. The union is what the protocol
+// describes (text | image | audio | resource), and an interface would be the literal
+// shape of it — but an interface cannot be filled in by encoding/json, so every client
+// of this package would need a custom unmarshaller to read a result it did not build.
+// A struct with every field optional decodes both ways and round-trips: the fields that
+// belong to the block's Type are the ones set, and MarshalJSON decides which of them go
+// on the wire. It used to carry text only, which was a property of what this server
+// produced, not of the protocol — and an image from a peer MCP server is exactly the
+// case that ended that (a folded "[image: image/jpeg, 10.4 KB base64]" place-holder is
+// not a picture to any model).
+type Content struct {
 	Type string `json:"type"`
-	Text string `json:"text"`
+	// Text is the payload of a text block.
+	Text string `json:"text,omitempty"`
+	// MimeType and Data are the payload of an image (or audio) block. Data is
+	// base64 as the peer sent it: this package moves bytes, it does not interpret
+	// them.
+	MIMEType string `json:"mimeType,omitempty"`
+	Data     string `json:"data,omitempty"`
 }
 
-// MarshalJSON keeps Type populated even when a caller built the block by hand,
-// which is the common case here: every result this project produces is text.
-func (t TextContent) MarshalJSON() ([]byte, error) {
-	type plain struct {
+// MarshalJSON keeps Type populated even when a caller built the block by hand (the
+// common case here), and keeps a text block from carrying empty image keys and an
+// image block from carrying an empty `text` — a client that renders one field would
+// otherwise show the other as a blank line.
+func (c Content) MarshalJSON() ([]byte, error) {
+	if c.MIMEType != "" || c.Data != "" {
+		type image struct {
+			Type     string `json:"type"`
+			MIMEType string `json:"mimeType"`
+			Data     string `json:"data"`
+		}
+		typ := c.Type
+		if typ == "" {
+			typ = "image"
+		}
+		return json.Marshal(image{Type: typ, MIMEType: c.MIMEType, Data: c.Data})
+	}
+	type text struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	return json.Marshal(plain{Type: "text", Text: t.Text})
+	typ := c.Type
+	if typ == "" {
+		typ = "text"
+	}
+	return json.Marshal(text{Type: typ, Text: c.Text})
 }
 
 // NewTextContent builds a text block.
-func NewTextContent(text string) TextContent { return TextContent{Type: "text", Text: text} }
+func NewTextContent(text string) Content { return Content{Type: "text", Text: text} }
+
+// NewImageContent builds an image block. data is base64, unvalidated: it came from a
+// peer and is being handed to a client that will decode it or refuse it.
+func NewImageContent(mimeType, data string) Content {
+	return NewTypedContent("image", mimeType, data)
+}
+
+// NewTypedContent builds a data block of the type the peer used. The protocol has two
+// (`image`, `audio`) and a client renders each differently, so the type is carried
+// rather than assumed: an audio clip labelled `image` is a broken picture.
+func NewTypedContent(typ, mimeType, data string) Content {
+	if typ == "" {
+		typ = "image"
+	}
+	return Content{Type: typ, MIMEType: mimeType, Data: data}
+}
 
 // --- tool calls ---
 
@@ -156,7 +201,7 @@ type CallToolParams struct {
 
 // CallToolResult is the answer to a tools/call.
 type CallToolResult struct {
-	Content []TextContent `json:"content"`
+	Content []Content `json:"content"`
 	// StructuredContent is the machine-readable twin of Content, when a caller
 	// asked for one. This project sets it only where it already had JSON.
 	StructuredContent any `json:"structuredContent,omitempty"`
@@ -180,12 +225,12 @@ func (r CallToolRequest) GetArguments() map[string]any {
 
 // NewToolResultText is the common answer: one text block.
 func NewToolResultText(text string) *CallToolResult {
-	return &CallToolResult{Content: []TextContent{NewTextContent(text)}}
+	return &CallToolResult{Content: []Content{NewTextContent(text)}}
 }
 
 // NewToolResultError is a result the client must read as a failure.
 func NewToolResultError(text string) *CallToolResult {
-	return &CallToolResult{Content: []TextContent{NewTextContent(text)}, IsError: true}
+	return &CallToolResult{Content: []Content{NewTextContent(text)}, IsError: true}
 }
 
 // --- tool descriptors ---
@@ -437,8 +482,8 @@ const (
 
 // PromptMessage is one message of a prompt result.
 type PromptMessage struct {
-	Role    string      `json:"role"`
-	Content TextContent `json:"content"`
+	Role    string  `json:"role"`
+	Content Content `json:"content"`
 }
 
 // GetPromptRequest is an inbound prompts/get.
