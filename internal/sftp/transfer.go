@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	pkgsftp "github.com/pkg/sftp"
 
@@ -646,11 +647,13 @@ func writeOpenFlags(offset *int64) (int, int64) {
 	return flag, off
 }
 
-// maxReplaceSize bounds how large a file ReplaceInFile will load into memory.
-// An exact-replace primitive is for editing text, not for rewriting a 4 GB log:
-// loading the latter would OOM the daemon rather than edit it. Callers with
-// bigger files have file write + offsets.
-const maxReplaceSize = 16 << 20 // 16 MiB
+// replaceChunk is how much of the file one read pulls in.
+//
+// IT IS NOT A LIMIT ON THE EDIT. The scan holds one chunk plus the pattern's own length
+// minus one — the carry that makes a match straddling two reads visible — so the memory a
+// replace costs is the same for a 4 KB config and a 4 GB log. "How large a file may be
+// edited" is therefore not a number this package has an opinion about.
+const replaceChunk = 256 << 10
 
 // ReplaceInFile replaces exactly one occurrence of oldText with newText.
 //
@@ -691,65 +694,60 @@ type ReplaceReport struct {
 }
 
 // ReplaceInFileReport is ReplaceInFile, reporting where the edit landed.
+//
+// IT STREAMS, AND THAT IS WHY THERE IS NO SIZE LIMIT. It used to read the whole file,
+// refuse anything over 16 MiB and send the caller off to `file write --offset`: a ceiling
+// on the caller's work, invented by this function's implementation and announced as if it
+// were a property of the tool. The scan now runs over a bounded window and the rewrite is
+// a copy, so reading, matching and writing happen in one pass and only the changed line is
+// ever held in memory.
+//
+// THE PRICE OF ONE PASS IS THAT THE TEMPORARY FILE IS WRITTEN BEFORE THE PATTERN IS KNOWN
+// TO BE UNIQUE. That is not a risk, it is what the temp-and-rename shape is for: a second
+// match aborts the pass and removes the temporary file, and the target was never touched.
+// A pattern found zero times removes it too.
 func (s *Client) ReplaceInFileReport(remotePath, oldText, newText string) (ReplaceReport, error) {
 	if oldText == "" {
 		return ReplaceReport{}, fmt.Errorf("old_text must not be empty")
 	}
-	f, err := s.client.Open(remotePath)
+	src, err := s.client.Open(remotePath)
 	if err != nil {
 		return ReplaceReport{}, fmt.Errorf("open remote file: %w", err)
 	}
-	defer f.Close()
-
-	fi, err := f.Stat()
+	fi, err := src.Stat()
 	if err != nil {
+		_ = src.Close()
 		return ReplaceReport{}, fmt.Errorf("stat remote file: %w", err)
 	}
 	if fi.IsDir() {
+		_ = src.Close()
 		return ReplaceReport{}, fmt.Errorf("%s: %w; `get <session> file <path> --op stat` lists it, and the shell can list it too", remotePath, ErrIsDirectory)
 	}
-	if fi.Size() > maxReplaceSize {
-		return ReplaceReport{}, fmt.Errorf("%s is %d bytes, over the %d-byte limit for exact replace; use file read + file write with --offset for a file this large",
-			remotePath, fi.Size(), maxReplaceSize)
-	}
-
-	original, err := io.ReadAll(io.LimitReader(f, maxReplaceSize+1))
-	if err != nil {
-		return ReplaceReport{}, fmt.Errorf("read remote file: %w", err)
-	}
-	// CLOSE BEFORE RENAMING OVER IT. The deferred Close above runs when the function
-	// returns, which is after the rename — fine on POSIX, where an open handle does not
-	// block a rename, and fatal on Windows, where the rename and then the remove both
-	// fail with "The process cannot access the file because it is being used by another
-	// process". Closing here (and tolerating the second Close from the defer) makes the
-	// handle's lifetime match the read that needs it.
-	if err := f.Close(); err != nil {
-		return ReplaceReport{}, fmt.Errorf("close remote file: %w", err)
-	}
-
-	count := strings.Count(string(original), oldText)
-	if count == 0 {
-		return ReplaceReport{}, fmt.Errorf("%w: %q does not appear in %s", ErrPatternNotFound, previewForError(oldText), remotePath)
-	}
-	if count > 1 {
-		return ReplaceReport{}, fmt.Errorf("%w: %q appears %d times in %s; include more surrounding context so it matches once",
-			ErrPatternAmbiguous, previewForError(oldText), count, remotePath)
-	}
-
-	updated := strings.Replace(string(original), oldText, newText, 1)
-	// WHERE THE EDIT LANDED, computed from the bytes already in hand (#357 §1.2). The
-	// line is the one the MATCH started on, and the two strings are that whole line
-	// before and after — so a one-line config edit is visible in the reply itself.
-	line, oldLine, newLine := changedLine(string(original), updated)
 
 	// Temporary file in the same directory, so the rename stays within one
 	// filesystem and is therefore atomic.
 	tmpPath := siblingOf(remotePath, ".termcp-replace-"+randomSuffix())
-
-	if err := s.writeWholeFile(tmpPath, []byte(updated)); err != nil {
-		_ = s.RemoveFile(tmpPath)
-		return ReplaceReport{}, fmt.Errorf("write temporary file: %w", err)
+	dst, err := s.client.Create(tmpPath)
+	if err != nil {
+		_ = src.Close()
+		return ReplaceReport{}, fmt.Errorf("create temporary file: %w", err)
 	}
+
+	rep, replaceErr := streamReplace(src, dst, oldText, newText)
+	writeErr := dst.Close()
+	// CLOSE BEFORE RENAMING OVER IT. An open handle does not block a rename on POSIX, and
+	// on Windows it blocks both the rename and the remove that follows it.
+	closeErr := src.Close()
+	if replaceErr != nil {
+		_ = s.RemoveFile(tmpPath)
+		return ReplaceReport{}, replaceErr
+	}
+	if writeErr != nil {
+		_ = s.RemoveFile(tmpPath)
+		return ReplaceReport{}, fmt.Errorf("write temporary file: %w", writeErr)
+	}
+	_ = closeErr
+
 	// Preserve the mode: a replace must not silently change permissions, which is
 	// exactly what a freshly created temp file would otherwise do (0644).
 	if err := s.client.Chmod(tmpPath, fi.Mode().Perm()); err != nil {
@@ -773,43 +771,261 @@ func (s *Client) ReplaceInFileReport(remotePath, oldText, newText string) (Repla
 			return ReplaceReport{}, fmt.Errorf("rename temporary file over %s after removing it: %w", remotePath, err)
 		}
 	}
-	return ReplaceReport{Bytes: int64(len(updated)), Line: line, Old: oldLine, New: newLine}, nil
+	return rep, nil
 }
 
-// changedLine returns the 1-based line where original and updated first differ, and
-// that line before and after. For a multi-line replacement it names the first changed
-// line — enough to orient the reader without printing the file.
-func changedLine(before, after string) (line int, oldLine, newLine string) {
-	pos := 0
-	for pos < len(before) && pos < len(after) && before[pos] == after[pos] {
-		pos++
+// lineCap is how many bytes of the changed line the report carries: enough for a diff
+// hunk, not enough to paste a 40 KB minified line into an agent's context.
+const lineCap = 200
+
+// streamReplace copies src to dst, replacing the single occurrence of oldText with
+// newText, and reports where it landed. Zero occurrences and more than one are both
+// errors; the scan keeps reading in the ambiguous case so the message can name the count,
+// which is the one fact that tells the caller how to narrow the pattern.
+//
+// THE WINDOW IS ONE CHUNK PLUS THE PATTERN, and that is the whole reason this is written
+// as a carry rather than a `bytes.Replace` on a chunk: a match that straddles a read
+// boundary is the classic way a streaming replace silently misses its edit. The last
+// len(needle)-1 bytes of every read are carried into the next one and searched again;
+// everything before that carry has already been emitted, so it cannot hold an unseen match.
+func streamReplace(src io.Reader, dst io.Writer, oldText, newText string) (ReplaceReport, error) {
+	needle := []byte(oldText)
+	if len(needle) == 0 {
+		return ReplaceReport{}, fmt.Errorf("old_text must not be empty")
 	}
-	line = 1 + strings.Count(before[:pos], "\n")
-	oldStart := strings.LastIndexByte(before[:pos], '\n') + 1
-	oldEnd := strings.IndexByte(before[oldStart:], '\n')
-	if oldEnd < 0 {
-		oldLine = before[oldStart:]
+
+	var (
+		buf   = make([]byte, 0, replaceChunk+len(needle))
+		chunk = make([]byte, replaceChunk)
+		base  int64 // absolute offset of buf[0]
+		pos   int64 // absolute offset to search from, and the first byte not yet emitted
+		eof   bool
+
+		written  int64
+		matches  int
+		line     = 1 // 1-based line at the reader's position
+		prefix   []byte
+		suffix   []byte
+		tailing  bool
+		repLine  int
+		repPrefx []byte
+	)
+
+	// track keeps the line bookkeeping the report needs, from bytes that are about to be
+	// written unchanged. It is the only place `line` and `prefix` advance.
+	track := func(b []byte) {
+		for _, c := range b {
+			if tailing {
+				if c == '\n' {
+					tailing = false
+				} else if len(suffix) < lineCap {
+					suffix = append(suffix, c)
+				}
+			}
+			if c == '\n' {
+				line++
+				prefix = prefix[:0]
+				continue
+			}
+			if len(prefix) < lineCap {
+				prefix = append(prefix, c)
+			}
+		}
+	}
+	emit := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		n, err := dst.Write(b)
+		if err != nil {
+			return fmt.Errorf("write temporary file: %w", err)
+		}
+		// A SHORT WRITE IS A TRUNCATED FILE, AND A TRUNCATED FILE THAT REPORTS SUCCESS IS
+		// THE WORST ANSWER THIS FUNCTION CAN GIVE: the target is replaced by a file that
+		// parses, opens and is missing its tail. io.Writer's contract entitles a caller to
+		// assume len(b) bytes were written unless an error says otherwise, but a writer
+		// that returns n < len(b) with a nil error is not allowed to be treated as a
+		// success — io.Copy does exactly this check, and this loop does its own copying.
+		if n != len(b) {
+			return fmt.Errorf("write temporary file: %w", io.ErrShortWrite)
+		}
+		written += int64(len(b))
+		track(b)
+		return nil
+	}
+
+	for {
+		remaining := base + int64(len(buf)) - pos
+		if remaining < int64(len(needle)) {
+			if eof {
+				break
+			}
+			n, err := src.Read(chunk)
+			if n > 0 {
+				buf = append(buf, chunk[:n]...)
+			}
+			if errors.Is(err, io.EOF) {
+				eof = true
+			} else if err != nil {
+				return ReplaceReport{}, fmt.Errorf("read remote file: %w", err)
+			}
+			continue
+		}
+
+		idx := bytes.Index(buf[pos-base:], needle)
+		if idx < 0 {
+			// Nothing starts inside what we can see. Everything before the carry is final.
+			safe := base + int64(len(buf)) - int64(len(needle)) + 1
+			if safe > pos {
+				if err := emit(buf[pos-base : safe-base]); err != nil {
+					return ReplaceReport{}, err
+				}
+				pos = safe
+			}
+			if eof {
+				break
+			}
+			buf, base = buf[pos-base:], pos
+			continue
+		}
+
+		abs := pos + int64(idx)
+		matches++
+		if matches > 1 {
+			// KEEP READING, STOP WRITING: the count is what makes the refusal actionable.
+			pos = abs + int64(len(needle))
+			buf, base = buf[pos-base:], pos
+			continue
+		}
+
+		// The bytes before the match bring the line bookkeeping up to the match itself.
+		if err := emit(buf[pos-base : abs-base]); err != nil {
+			return ReplaceReport{}, err
+		}
+		repLine = line
+		repPrefx = append([]byte(nil), prefix...)
+
+		n, err := dst.Write([]byte(newText))
+		if err != nil {
+			return ReplaceReport{}, fmt.Errorf("write temporary file: %w", err)
+		}
+		if n != len(newText) {
+			return ReplaceReport{}, fmt.Errorf("write temporary file: %w", io.ErrShortWrite)
+		}
+		written += int64(len(newText))
+		// The replacement joins the line as far as the report is concerned, so whatever
+		// follows is measured from the NEW line's start, not the old one's.
+		if i := strings.IndexByte(newText, '\n'); i >= 0 {
+			line++
+			prefix = append(prefix[:0], newText[i+1:]...)
+			if len(prefix) > lineCap {
+				prefix = prefix[:lineCap]
+			}
+		} else if len(prefix) < lineCap {
+			prefix = append(prefix, newText...)
+			if len(prefix) > lineCap {
+				prefix = prefix[:lineCap]
+			}
+		}
+		tailing = true
+		pos = abs + int64(len(needle))
+		buf, base = buf[pos-base:], pos
+	}
+
+	// The tail that was too short to hold a match, and every byte after the last decision.
+	if remaining := base + int64(len(buf)) - pos; remaining > 0 {
+		if err := emit(buf[pos-base:]); err != nil {
+			return ReplaceReport{}, err
+		}
+	}
+
+	if matches == 0 {
+		return ReplaceReport{}, fmt.Errorf("%w: %q does not appear", ErrPatternNotFound, previewForError(oldText))
+	}
+	if matches > 1 {
+		return ReplaceReport{}, fmt.Errorf("%w: %q appears %d times; include more surrounding context so it matches once",
+			ErrPatternAmbiguous, previewForError(oldText), matches)
+	}
+	return ReplaceReport{
+		Bytes: written,
+		Line:  repLine,
+		Old:   changedLine(repPrefx, oldText, suffix),
+		New:   changedLine(repPrefx, newText, suffix),
+	}, nil
+}
+
+// changedLine renders the line the edit is on: what came before the change, the change
+// itself, and what follows it on that line.
+//
+// THE CLIP KEEPS THE SEAM. Cutting the line at 200 bytes is what the old report did, and on
+// a minified file — one 40 KB line — it returned the first 200 characters, which are the
+// same before and after the edit: a diff hunk that says nothing about the diff. So the head
+// is clipped from the LEFT and the tail from the RIGHT, and the pattern stays in the middle
+// where the reader is looking. A pattern containing a newline ends the line itself, so
+// nothing after it belongs to this line.
+//
+// EVERY CUT LANDS ON A CHARACTER. A byte-counted clip splits a multibyte character and the
+// report reads as mojibake — the one thing worse than a short line, because it looks like
+// the file was corrupted. Same rule as paging a frame: the window's edges are this code's
+// decision, so they are this code's job to place.
+func changedLine(prefix []byte, middle string, suffix []byte) string {
+	const half = lineCap / 2
+	head := tailBytes(prefix, half)
+	tail := ""
+	if i := strings.IndexByte(middle, '\n'); i >= 0 {
+		middle = middle[:i]
 	} else {
-		oldLine = before[oldStart : oldStart+oldEnd]
+		tail = headBytes(string(suffix), half)
 	}
-	newStart := oldStart
-	if newStart > len(after) {
-		newStart = len(after)
+	if len(middle) > 2*half {
+		// The change itself is enormous (a pasted paragraph): show its two ends.
+		middle = headBytes(middle, half) + "…" + tailBytes([]byte(middle), half)
 	}
-	newEnd := strings.IndexByte(after[newStart:], '\n')
-	if newEnd < 0 {
-		newLine = after[newStart:]
-	} else {
-		newLine = after[newStart : newStart+newEnd]
+	return strings.TrimSuffix(head+middle+tail, "\r")
+}
+
+// tailBytes returns the last n bytes of b, starting on a character boundary (and saying so
+// with a leading … when it kept less than everything).
+//
+// BOTH EDGES ARE THIS FUNCTION'S BUSINESS. The start is advanced to the next character
+// start; the end may BE an incomplete character, because the buffer it comes from is capped
+// by byte count, and a partial rune there prints as mojibake right where the reader is
+// looking.
+func tailBytes(b []byte, n int) string {
+	if len(b) <= n {
+		return trimIncompleteRune(b)
 	}
-	const capLen = 200
-	if len(oldLine) > capLen {
-		oldLine = oldLine[:capLen] + "…"
+	cut := len(b) - n
+	for cut < len(b) && !utf8.RuneStart(b[cut]) {
+		cut++
 	}
-	if len(newLine) > capLen {
-		newLine = newLine[:capLen] + "…"
+	return "…" + trimIncompleteRune(b[cut:])
+}
+
+// trimIncompleteRune drops a trailing partial character: one to UTFMax-1 bytes at the end of
+// a byte-capped buffer, which would otherwise render as replacement characters.
+func trimIncompleteRune(b []byte) string {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				b = b[:i]
+			}
+			break
+		}
 	}
-	return line, strings.TrimSuffix(oldLine, "\r"), strings.TrimSuffix(newLine, "\r")
+	return string(b)
+}
+
+// headBytes returns the first n bytes of s, ending on a character boundary.
+func headBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // writeWholeFile creates (or truncates) remotePath and writes data.
