@@ -27,7 +27,12 @@ func TestWireSpellingIsNarrow(t *testing.T) {
 		{`C:\tc`, `/C:/tc`, true, "a bare drive root"},
 		{`/C:\tc\a.txt`, `/C:/tc/a.txt`, true, "absolute and wire-shaped, separators still wrong"},
 		{`C:\tc/a.txt`, `/C:/tc/a.txt`, true, "mixed separators are one spelling"},
-		{`C:/tc/a.txt`, `C:/tc/a.txt`, false, "no backslash: a relative path on a POSIX host is plausible"},
+		// A FORWARD-SLASH DRIVE PATH IS THE SAME FILE, SPELLED THE WAY EVERY OTHER TOOL
+		// ACCEPTS IT. Leaving it alone meant the reply could only say "the spelling is
+		// wrong" and ask the caller to type it again — a turn spent teaching, every time.
+		{`C:/tc/a.txt`, `/C:/tc/a.txt`, true, "the drive path with the separators already right"},
+		{`C:/Users/Administrator`, `/C:/Users/Administrator`, true, "a bare directory, no file"},
+		{`./C:/tc/a.txt`, `./C:/tc/a.txt`, false, "the escape hatch: a POSIX directory literally named C:"},
 		{`/C:/tc/a.txt`, `/C:/tc/a.txt`, false, "already the wire form"},
 		{`./C:\tc\a.txt`, `./C:\tc\a.txt`, false, "the escape hatch: this one really is a filename"},
 		{`/tmp/x/C:\tc.txt`, `/tmp/x/C:\tc.txt`, false, "a name containing a backslash, reached by absolute path"},

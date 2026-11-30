@@ -960,8 +960,9 @@ func wireSpellingHint(remotePath string) string {
 		"paths against a working directory treats " + remotePath + " as relative and joins it onto " +
 		"that directory — which is why the error above names a doubled path. Write " + "/" + remotePath +
 		" in the request and in the extension's declared paths, since the whitelist matches the same " +
-		"spelling. (A backslash spelling is adapted automatically and the reply says so via " +
-		"path_adapted; this hint is for the forward-slash form that is still missing its leading slash.)"
+		"spelling. (A drive path WITH a separator after the colon is adapted automatically, either " +
+		"separator, and the reply says so via path_adapted; what still reaches this hint is the " +
+		"drive-RELATIVE form with no separator, which this layer cannot resolve.)"
 }
 
 // looksLikeWindowsDrivePath reports whether p is a drive path as a caller would type

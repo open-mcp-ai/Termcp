@@ -28,17 +28,22 @@ import "strings"
 // it means "on drive C, relative to that drive's current directory", which is a
 // different path and not one this layer can resolve.
 func WireSpelling(p string) (string, bool) {
-	if !strings.ContainsRune(p, '\\') {
-		return p, false
-	}
 	switch {
+	case len(p) >= 4 && p[0] == '/' && isDriveLetter(p[1]) && p[2] == ':' && (p[3] == '\\' || p[3] == '/'):
+		// Already absolute and already wire-shaped. Only the separators can still be
+		// wrong, and rewriting them is not a guess: the prefix is a drive, so no filename
+		// is being reinterpreted.
+		if !strings.ContainsRune(p, '\\') {
+			return p, false
+		}
+		return strings.ReplaceAll(p, "\\", "/"), true
 	case len(p) >= 3 && isDriveLetter(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'):
-		// The spelling a caller copies out of Explorer, or out of a PowerShell prompt.
-		return "/" + strings.ReplaceAll(p, `\`, "/"), true
-	case len(p) >= 4 && p[0] == '/' && isDriveLetter(p[1]) && p[2] == ':' && p[3] == '\\':
-		// Already absolute and already wire-shaped, except for the separators: a caller
-		// who was told to prefix the slash and did, but kept typing backslashes.
-		return strings.ReplaceAll(p, `\`, "/"), true
+		// The spelling copied out of Explorer (`C:\tc\x`) or typed by hand in the form
+		// every other tool accepts (`C:/tc/x`). Both name the same file on a Windows
+		// host. The second one used to be left alone, on the argument that a POSIX
+		// relative path could begin with `C:`; that trade is now the other way (see the
+		// note above), and `./C:/x` is the spelling for the literal directory name.
+		return "/" + strings.ReplaceAll(p, "\\", "/"), true
 	}
 	return p, false
 }
