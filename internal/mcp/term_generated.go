@@ -1628,7 +1628,11 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// The answer is DERIVED from the usage lines, not tabulated: every line that
 			// names the word is a page of it. A hand-kept map would drift the first time
 			// a verb was added, which is the same reason the flag list is derived.
-			if lines := usageLinesNaming(stmt.Args[0]); lines != "" {
+			// A WORD THAT APPEARS IN A USAGE LINE IS NOT THEREBY A NODE. `open <session>
+			// --argv <cmd>` made `cmd` a node, so `help cmd` answered "cmd is a node, not a
+			// verb" about the argument every caller passes. The set of nodes is the tree's
+			// own vocabulary; the verbs on the page stay derived.
+			if lines := usageLinesNaming(stmt.Args[0]); lines != "" && directive.IsNodeName(stmt.Args[0]) {
 				// A NODE'S VERBS ARE NOT ALWAYS ITS WHOLE STORY. They are derived from the
 				// usage lines, which is right; but a capability spelled as a flag on an
 				// existing verb has no line to be derived from. `ext` has one — an extension
@@ -1803,7 +1807,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
 	b.WriteString("  long-running command you want to watch between calls.\n")
 	b.WriteString("  connect when the job is interactive or long; `run use:<host>` when it is one command.\n\n")
-	b.WriteString("cmd = the DSL.  sh = a shell command.\n")
+	b.WriteString("cmd = the DSL.  run = one shell line, verbatim (the {\"run\": \"...\"} shortcut)." + "\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")

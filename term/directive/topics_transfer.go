@@ -70,8 +70,8 @@ in a ` + "`Hint`" + ` header and gives the adapted path — read it, do not gues
 //
 // The gap this closes is a CHOICE gap, not a syntax one: an agent that has its own
 // browser tool has no reason to switch unless the page says what only this one gives —
-// the person's own browser, its cookies, its logged-in sessions, and a frame stream it
-// can read back. Without that sentence the tool exists and is never reached for.
+// a browser somebody deliberately exposed, with its own cookies and logins, and a frame
+// stream it can read back. Without that sentence the tool exists and is never reached for.
 const cdpPage = `cdp — a real browser, and when to use this instead of your own
 
 WHAT IT IS. ` + "`open <s> cdp http://127.0.0.1:9222`" + ` attaches to a Chrome already running with
@@ -85,7 +85,8 @@ USE THIS ONE WHEN:
     cookies and logins, and a tool that launches its own profile is logged out of
     everything, so whose profile it is decides what the answer means.
 
-  you are debugging what THEY see: their extensions, their zoom, their cache.
+  you are debugging what that PROFILE sees: its extensions, its zoom, its cache — the
+    one you started, or the one the operator handed you.
   the value is a real network stack: a site that fails behind your proxy works here.
   you need the tab to stay open between calls — a session outlives your turn.
 

@@ -33,8 +33,9 @@ const mcpServerInstructions = `termcp — a shell-like DSL over SSH; local ("int
 TERM/1 replies: <code>, state headers (Waited, Content-Range, Still-Running,
 Error-Code), body.
 
-cmd = the DSL; sh = a shell command. cmd is parsed as DSL, so shell text enters only
-as a VALUE ($1, $NAME): /tmp/$1 would be read by two grammars. && || ; & compose cmd.
+cmd = the DSL; run = one shell line; shell = a live shell. cmd is parsed as DSL, so shell
+text enters only as a VALUE ($1, $NAME): /tmp/$1 would be read by two grammars. && || ; &
+compose cmd
 
 Tree: host -> session -> channel/file/forward/peer. 'connect <host>' opens one;
 'run/read/write use:<host>' target the pool directly; 'help [verb]' the usage.
@@ -42,13 +43,13 @@ Tree: host -> session -> channel/file/forward/peer. 'connect <host>' opens one;
 MODE: pipe (--argv) = no echo, observable exit — scripts, batch; pty = TUI, prompts,
 no exit signal, so its reply is a sample.
 
-CAPABILITY — start at 'ls ext': installed MCP servers and skill trees,
-with their operating notes. Search here first for a tool or a skill. 'ls': session
-state (learn_mode:true adds usage). MCP peer: 'get <session> mcp:<n> tools', then
-'call <session> mcp:<n> <tool> {json}'; copy the address from 'ls ext' (it is live).
-CDP controls a real browser: 'open <session> cdp <url>',
-then 'call <peer> {method}' — navigate, click, screenshot, eval. Repeated job?
-'create ext', 'create alias <name> <cmd>' or 'open <session> mcp <url>'.
+CAPABILITY — start at 'ls ext': MCP servers and skill trees, with their operating
+notes. Search here first for a tool or a skill. 'ls': session state
+(learn_mode:true adds usage). MCP peer: 'get <session> mcp:<n> tools', then
+'call <session> mcp:<n> <tool> {json}'; copy the address from 'ls ext'.
+CDP drives a real browser: 'open <session> cdp <url>', then 'call <peer> {method}' —
+navigate, click, screenshot, eval. Repeated job? 'create ext',
+'create alias <name> <cmd>' or 'open <session> mcp <url>'.
 
 A HUMAN IS AN APPROVAL CHANNEL
   notify reaches open Web UI pages and delivers to a person; an answer arrives only as

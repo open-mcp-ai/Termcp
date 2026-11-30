@@ -63,6 +63,19 @@ nothing:
 The process holds the script it started with, so a target whose extension script has
 been updated in place — a git pull changes the file and not the session template —
 needs the session torn down before the new code can run. Nothing else would notice.`,
+
+	"peer": `A peer is a conversation with another protocol, mounted on a session and reached
+through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.
+Three kinds, and the kind decides what a call means:
+
+  open <session> mcp <url>    a tool provider. call <peer> <tool> {json} runs one tool
+  open <session> cdp <url>    a browser. call <peer> {method, params} — or <peer>@<tabId>
+  open <session> jrpc <url>   any JSON-RPC: the frame is the whole line
+
+Every peer is numbered on the session (mcp:1, cdp:2) and the number is part of its
+address; with one peer the number may be left out, with two it may not. ` + "`help call`" + ` is
+the invocation page, ` + "`help mcp|cdp|jrpc`" + ` the kind pages, and ` + "`read <peer>`" + ` what arrived
+unsolicited — an event that fired while nothing was reading is not replayed.`,
 }
 
 // kindDetails maps an `open` kind to the page that explains it, so `help <kind>`
@@ -194,7 +207,7 @@ var ops = []Op{
 	{Name: "key", Core: true, Kind: KindFlags, Target: true, MinArgs: 1, DataArgs: 1, Flags: []string{"repeat:number"}, TargetKind: TargetChain,
 		Usage: "key <channel> <key> [--repeat N]", Detail: keyDetail},
 	{Name: "resize", Kind: KindFlags, Target: true, MinArgs: 2, MaxArgs: 2, DataArgs: 2, TargetKind: TargetChain,
-		Usage: "resize <channel> <rows> <cols>"},
+		Usage: "resize <channel> <rows> <cols>", Detail: resizeDetail},
 	{Name: "span", Kind: KindFlags, Target: true, TargetKind: TargetChain,
 		Usage:  "span <channel>",
 		Detail: spanDetail},
@@ -312,14 +325,36 @@ var ops = []Op{
 		// THE USAGE LINE NAMES THE SHAPE, NOT THE PAGES: it read `[verb|ui|practice]`
 		// while five topics existed, so a caller that trusted it never learned that file,
 		// cdp, reply, review or events were pages at all.
-		Usage: "help [<verb|noun|argument|topic>] [--all] [--errors]"},
+		Usage: "help [<verb|noun|argument|topic>] [--all] [--errors]", Detail: helpDetail},
 }
+
+// helpDetail is the page about the page. `help help` answered the usage line and the two
+// flag names, which is the one place a caller goes to find out how to ask — and it did not
+// say that a WORD is enough, or that the same word can be a verb, a node, an argument or a
+// topic.
+const helpDetail = `Ask this instance what a word means. One word, one page.
+
+  help                  the verb table: every directive with its usage line
+  help <word>           whatever that word is — verb, node, argument, or topic
+  help <word> --all     the long form of <verb>: every flag, with why it exists
+  help best-practices   the shapes that work; --errors adds the failures they replace
+
+A WORD IS ANSWERED BY WHATEVER IT IS, in this order: a topic page (ui, file, cdp, review,
+events, reply, best-practices, capability), then a verb, then a node (host, session,
+channel, file, forward, peer, task, ext, alias, mcp, cdp, jrpc), then the tool's own
+arguments (cmd, run, shell, args, vars, secrets, timeout, the window parameters). So
+help run is the directive and help cmd is the argument, and neither answers "unknown
+directive" for a word this server publishes.
+
+AN UNKNOWN WORD IS NOT A DEAD END: the refusal names the nearest verb and the retired
+words that used to mean it, because a caller arriving from documentation has the vocabulary
+and not the spelling. Getting no answer at all is the one outcome this page prevents.`
 
 // keyDetail names the key domain, which the usage line cannot.
 //
 // "key <channel> <key>" says WHERE, not WHAT, and the names existed only in the
-// refusal — a caller learned that `ctrl+c` was accepted by guessing wrong first. That
-// is the wrong order for the one verb a TUI is driven through: knowing `ctrl+c` exists
+// refusal — a caller learned that ctrl+c was accepted by guessing wrong first. That
+// is the wrong order for the one verb a TUI is driven through: knowing ctrl+c exists
 // is what lets a caller interrupt a stuck program instead of closing the channel and
 // losing its buffered output.
 const keyDetail = `The name is a KEY, not text: it becomes the terminal's own escape sequence, so a
@@ -1194,6 +1229,22 @@ handle, and the caller may have no handle left by the time it asks. The wait is 
 CALL's timeout argument — there is no --timeout flag — and the reply comes back
 the moment the transfer ends, or reports progress when that window expires instead of
 failing. A receipt stays answerable for ten minutes after the transfer ends.`
+
+// resizeDetail: the one verb whose usage line is the whole interface, and whose absence of a
+// page was measurable — `help resize` answered 64 bytes, the usage line alone.
+const resizeDetail = `Tell a pty how big it is. Rows and columns, not pixels.
+
+  resize a1f3:1 40 120
+
+A terminal that never hears its size assumes 80x24, and a full-screen program draws inside
+that assumption: a TUI comes back wrapped at 80 columns while the caller's window is wider,
+and a prompt that should fit is truncated. Nothing errors, so the reply reads like a program
+with a layout bug.
+
+Resize when the SIZE changed, not per call: a pty keeps what it was last told. A pipe
+(--argv, no --pty) has no screen and refuses the verb, because there is nothing to lay out.
+For a person in the Web UI the browser measures their window itself; this is for the caller
+driving a screen nobody is looking at.`
 
 const callDetail = `Invoke an MCP tool, send a CDP command, or forward a raw protocol frame.
 

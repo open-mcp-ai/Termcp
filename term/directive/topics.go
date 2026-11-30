@@ -76,12 +76,19 @@ PANEL              A PERSON CAN                                        YOU
 hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, get host <name>,
                    tick several and act on the set (export or share,  create|edit|rm host, connect <host>,
                    lock/unlock = encrypt at rest, activate/deactivate, run <host> $1
-                   delete), import a profile, add a jump host
+                   delete), import a profile, add a jump host, keep a
+                   "Temporary host" (not saved — gone when the page is),
+                   and "Filter hosts..." to find one in a long list
 extensions         create/edit/preview a template, retry a failed     ls ext, get ext <name>,
 (ext-plate)        start, batch delete/export/import, see the running  create|edit|rm ext, open ext <name>,
-                                                                     see help events (term cannot call it)
-sessions (sessdock) switch tabs, tile / row / two-column layout,      ls, connect, open, run, read,
-                   minimize, restore, close ticked, close archived   input, key, close
+                   state (idle / parked / probing / failed), filter    see help events (term cannot
+                   the list                                          call it)
+sessions (sessdock) switch tabs, arrange panes (auto / rows / cols /  ls, connect, open, run, read,
+                   pairs), tile or float, minimize, restore, close    input, key, close
+                   ticked, close archived, "Rename session", start one
+                   from "Start session" (name, mode, command), open a
+                   "New shell channel" in a session (pty - interactive
+                   terminal, or pipe - run one command) and "Close shell"
 archive (archive-grid)  read the sessions that are OVER, export or        ls --all, read <s>:<n>,
                    delete them in bulk                               rm <s>
 forward (modal-forward)  add a local / remote / dynamic forward, with a    open <s> forward …, ls <s> forward,
@@ -311,11 +318,12 @@ func TopicList() string {
 var topicLines = []struct{ name, what string }{
 	{"ui", "what a person sees in the browser; which panels are human-only"},
 	{"file", "move bytes: text, hex, a download to this machine, session to session"},
-	{"cdp", "drive the person's own browser, and when to prefer it to your own"},
+	{"cdp", "drive a real browser over CDP — one you start, never the person's"},
 	{"review", "the gate that can hold your call until a person decides"},
 	{"events", "extension events — what a term-only surface cannot subscribe to"},
 	{"reply", "what a status code or a header means for your next move"},
 	{"best-practices", "the shapes that work, measured, + three whole jobs (aka practice, examples)"},
+	{"capability", "the names an extension's gate is written in — the --allow vocabulary"},
 }
 
 // TopicTakesFailures reports whether a topic has a `--errors` half. Only practice does:

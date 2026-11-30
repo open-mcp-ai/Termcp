@@ -101,7 +101,7 @@ func TestTermEmptyCallIsTheGuide(t *testing.T) {
 	}
 	// It must say what this is, where capability lives, where state lives, and what
 	// is running right now.
-	for _, want := range []string{"cmd = the DSL", "sh = a shell command", "ls ext", "ls", "help", "running now"} {
+	for _, want := range []string{"cmd = the DSL", "run = one shell line", "ls ext", "ls", "help", "running now"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the guide misses %q:\n%s", want, text)
 		}

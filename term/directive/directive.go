@@ -267,6 +267,24 @@ type Op struct {
 }
 
 // NodeNote returns the note for a node, when its verbs do not tell the whole story.
+// nodeNames are the words the tree is made of: the columns `ls` prints and the children
+// `open` adds. `help <node>` answers with the verbs that act on it.
+//
+// The verb list on that page is DERIVED from the usage lines, and stays derived. What
+// needs a name here is the other half — WHICH WORDS ARE NODES AT ALL. Derivation alone
+// cannot tell: `--argv <cmd>` puts the word `cmd` in a usage line, so `help cmd` answered
+// "cmd is a node, not a verb. These act on it: open …" for the tool's most-used argument,
+// while `help shell` said, correctly, that it is an argument. Same list also keeps
+// `help path|url|name` from inventing a node out of a placeholder.
+var nodeNames = map[string]bool{
+	"host": true, "session": true, "channel": true, "file": true,
+	"forward": true, "peer": true, "task": true, "ext": true,
+	"alias": true, "mcp": true, "cdp": true, "jrpc": true,
+}
+
+// IsNodeName reports whether a word names a node of the tree.
+func IsNodeName(name string) bool { return nodeNames[name] }
+
 func NodeNote(name string) (string, bool) {
 	note, ok := nodeNotes[name]
 	return note, ok

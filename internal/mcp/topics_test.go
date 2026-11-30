@@ -217,8 +217,14 @@ func TestEveryCapabilityPageIsIndexedWithWhatItAnswers(t *testing.T) {
 			t.Errorf("`help %s` is indexed but answers no page", name)
 		}
 	}
+	// The capability page is generated from the gate table, not written, so it is not in
+	// TopicPage — but a caller who never sees the name never finds the vocabulary its
+	// --allow list is written in.
+	if !strings.Contains(index, "help capability") {
+		t.Errorf("the index does not list `help capability`: %s", index)
+	}
 	// What it is FOR, not just its name: the line has to carry a purpose.
-	for _, want := range []string{"human-only", "move bytes", "person's own browser", "status code"} {
+	for _, want := range []string{"human-only", "move bytes", "never the person's", "status code"} {
 		if !strings.Contains(index, want) {
 			t.Errorf("the index says nothing about %q, so a caller with that job cannot recognise it:\n%s", want, index)
 		}
@@ -311,7 +317,8 @@ func TestTheUIPageTeachesAPersonInTheirOwnWords(t *testing.T) {
 	if err != nil {
 		t.Skip("webui assets are not reachable from this package")
 	}
-	for _, label := range []string{"Add Host", "Keychain", "Review", "Accept", "Reject", "Port Forwardings"} {
+	for _, label := range []string{"Add Host", "Keychain", "Review", "Accept", "Reject", "Port Forwardings",
+		"Temporary host", "Rename session", "New shell channel", "Filter hosts...", "Start session"} {
 		if !strings.Contains(page, label) {
 			t.Errorf("`help ui` never mentions the on-screen label %q", label)
 		}
@@ -320,7 +327,7 @@ func TestTheUIPageTeachesAPersonInTheirOwnWords(t *testing.T) {
 		}
 	}
 	// It is the page's second half now, so it has to stay a page and not become a manual.
-	if len(page) > 9000 {
+	if len(page) > 9600 {
 		t.Errorf("`help ui` is %d bytes; a page that must be read out loud has to stay short", len(page))
 	}
 }
