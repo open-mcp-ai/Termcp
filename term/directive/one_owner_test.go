@@ -41,7 +41,11 @@ func TestEveryRegionStatesHowItTakesAValue(t *testing.T) {
 	}{
 		{"a shell line takes it whole", `run s1:1 $1`, Subst{Pos: []string{"a b"}}, `a b`, ""},
 		{"the whole payload is the caller's line", `run s1:1 $1`, Subst{Pos: []string{"a b"}}, `a b`, ""},
-		{"a frame is verbatim", `call s1:1 cdp '{"e":"$1"}'`, Subst{Pos: []string{"2+3"}}, `'{"e":"2+3"}'`, ""},
+		// A FRAME IS ONE VALUE. Splicing a value into JSON text is refused (see
+		// frame_payload_test.go): the payload region is not read by the grammar, so the
+		// same splice was substituted on one path and left literal on another.
+		{"a frame refuses a splice", `call s1:1 cdp '{"e":"$1"}'`, Subst{Pos: []string{"2+3"}}, "ONE value", ""},
+		{"a frame as one value", `call s1:1 cdp $1`, Subst{Pos: []string{`{"e":1}`}}, `{"e":1}`, ""},
 		// A FLAG VALUE IS SUBSTITUTED WITH THE PARSER'S RECOGNITION AND INSERTED BARE. The
 		// two halves come from different places and both are stated here: whether a `$1`
 		// counts is the grammar's answer (so `'$1'` is the caller's literal), and how the
@@ -57,9 +61,9 @@ func TestEveryRegionStatesHowItTakesAValue(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f, err := ParseWithSubst(c.src, c.sub)
-			if c.want == "never references $1" {
+			if c.want == "never references $1" || c.want == "ONE value" {
 				if err == nil || !strings.Contains(err.Error(), c.want) {
-					t.Fatalf("ParseWithSubst(%q) should be refused as an unused value, got %v", c.src, err)
+					t.Fatalf("ParseWithSubst(%q) should be refused (%s), got %v", c.src, c.want, err)
 				}
 				return
 			}

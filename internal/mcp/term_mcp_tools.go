@@ -89,10 +89,20 @@ func splitToolCallAt(stmt directive.Statement, payload, shape string) (string, m
 	}
 	args := map[string]any{}
 	if rest != "" {
+		// THE SAME RULE AS A FRAME: tool arguments are DATA, and a `$` inside them is not
+		// spliced — the payload is sent as written. Refused here as well so the two shapes
+		// a caller can write (a frame, and a tool's arguments) answer the same way when a
+		// reference is mixed into them; the object form carries the same bytes untouched.
+		if ref := firstSpliceShape(rest); ref != "" {
+			return "", nil, ptrSlot(badRequest(stmt, "the arguments have "+ref+" spliced into them, and they "+
+				"are sent to the peer as written: nothing is substituted here. Pass them as data instead — "+
+				"cmd call <peer> with args:[{…}] — which also removes the quoting problem the splice was "+
+				"trying to solve."))
+		}
 		// UseNumber for the same reason the frame path does (see parseJRPCFrame): these
 		// arguments are forwarded to the peer, and a float64 round-trip rewrites an
-		// 18-digit id into a different number. The `args`/`vars` route is decoded by the
-		// MCP server before this code sees it, so an object passed there still loses digits.
+		// 18-digit id into a different number. See also the `args`/`vars` route, which is
+		// decoded by the MCP server before this code sees it.
 		dec := json.NewDecoder(strings.NewReader(unquoteWord(rest)))
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {

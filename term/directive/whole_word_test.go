@@ -93,12 +93,19 @@ func TestAWholeWordReferenceStillReachesEveryPosition(t *testing.T) {
 // reaches a protocol peer as a FRAME never passes through a shell, so a reference
 // inside a template is the peer's business. The exception is read from the declaration
 // (PayloadSpan: spanVerbatim), not from a list of verbs.
+// TestAFrameIsNotAWord, IN THE FORM THE RULE NOW TAKES: a frame is not a shell word, so
+// the whole-word rule does not apply to it — instead the frame rule does, and it refuses
+// a reference inside JSON text outright. The payload as one value is the spelling that
+// replaces it.
 func TestAFrameIsNotAWord(t *testing.T) {
-	f, err := ParseWithSubst(`call s cdp '{"id":$1}'`, Subst{Pos: []string{"7"}})
-	if err != nil {
-		t.Fatalf("a frame template is not a word: %v", err)
+	if _, err := ParseWithSubst(`call s cdp '{"id":$1}'`, Subst{Pos: []string{"7"}}); err == nil {
+		t.Fatal("a splice into a frame must be refused, not filled in")
 	}
-	if got := f.Statements[0].Payload; !strings.Contains(got, "7") {
-		t.Errorf("payload = %q, want the value filled in", got)
+	f, err := ParseWithSubst(`call s cdp $1`, Subst{Pos: []string{`{"id":7}`}})
+	if err != nil {
+		t.Fatalf("a frame as one value must parse: %v", err)
+	}
+	if got := f.Statements[0].Payload; !strings.Contains(got, `"id":7`) {
+		t.Errorf("payload = %q, want the frame", got)
 	}
 }

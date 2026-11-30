@@ -863,6 +863,39 @@ func referenceIsGrammar(op Op, where string, options ...string) error {
 }
 
 func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
+	// A FRAME IS DATA, SO NOTHING IS SPLICED INTO IT. `call` takes a verbatim payload —
+	// JSON, sent to the peer byte for byte — and the one shape it must not accept is a
+	// reference mixed into that text: the grammar does not read the region, so `{"e":"$1"}`
+	// used to be substituted anyway on one path and left literal on another, and both
+	// answers were wrong in a different way. The object form (the table IS the frame) makes
+	// the splice unnecessary, so it is refused instead of negotiated.
+	if op.Name == "call" {
+		raw := strings.TrimSpace(st.Payload)
+		// THE TEST IS TEXTUAL, because the region is not read by this layer: a `$1` inside
+		// a frame produces no reference at all, so a check that only looks at substitution
+		// would miss exactly the case that sends a literal `$1` to the peer.
+		// TWO WAYS THE SAME MISTAKE SHOWS UP: a `$1` the grammar never read (it stays
+		// literal here) and a reference it DID read (which by now is a stand-in token, so
+		// the `$` is gone). Both mean a value was mixed into a frame.
+		spliced := spliceShapeIn(raw) != ""
+		if !spliced && holes != nil && holes.prefix != "" && strings.Contains(raw, holes.prefix) {
+			spliced = true
+		}
+		if spliced && !isSingleRef(raw) && (holes == nil || !holes.isOneHole(raw)) {
+			return &Error{
+				Op: op.Name,
+				Msg: "a frame is ONE value, and this one has a reference spliced into it: " +
+					strconv.Quote(holes.spell(raw)) +
+					". The payload of a call is sent to the peer as written — JSON, not a shell word — " +
+					"so a $ inside it is either substituted raw (and the quotes in the value break the JSON) " +
+					"or left as literal text (and the peer receives $1). Both are the same mistake. " +
+					"Pass the frame as data instead: cmd \"call <peer>\" with " +
+					"vars:{\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"6*7\"}}, " +
+					"or cmd \"call <peer> $F\" with vars:{\"F\":{…}}.",
+				Usage: op.Usage,
+			}
+		}
+	}
 	if op.PayloadType != PayloadVar {
 		return nil
 	}
@@ -1664,4 +1697,37 @@ func quoteLayerHint(src string, g *Grammar) string {
 		"  double quotes, escaped   " + op.Name + " <peer> \"{\\\"text\\\":\\\"it's\\\"}\"\n" +
 		"Writing \\' inside single quotes is what fails: POSIX ends the quoted run there, and the bytes that " +
 		"reach the peer are not JSON."
+}
+
+// blankLine is the gap between the refusal and the extra paragraph that explains it.
+const blankLine = "\n\n"
+
+// spliceShapeIn reports the first reference-shaped `$` in a text, or "".
+//
+// ONLY REFERENCE-SHAPED COUNTS. A bare `$` is a character — jQuery's `$(`, a regex, a
+// price — and `$(...)` is not a reference either: the brace is what the grammar reads, so
+// `${` is the shape, and an identifier or a digit after the `$` is a reference.
+func spliceShapeIn(text string) string {
+	for i := 0; i < len(text); i++ {
+		if text[i] != '$' || i+1 >= len(text) {
+			continue
+		}
+		next := text[i+1]
+		if next == '{' {
+			return "${…}"
+		}
+		if !identByte(next) {
+			continue
+		}
+		end := i + 2
+		for end < len(text) && identByte(text[end]) {
+			end++
+		}
+		return text[i:end]
+	}
+	return ""
+}
+
+func identByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
