@@ -113,8 +113,20 @@ func (s *Server) peerConn(stmt directive.Statement, sessionID, kind, index strin
 		if len(live) > 0 {
 			body += " Live connections: " + strings.Join(live, ", ") + "."
 		}
+		// A NUMBER IS NOT A NAME, AND SAYING SO IS THE FIX.
+		//
+		// `<kind>:<n>` is the number of ONE live connection, minted when it was opened. A
+		// caller that writes the number down as an address keeps it after the connection
+		// behind it is gone, and the reply it gets says "no mcp:2" plus the list — true,
+		// and not what it needs: the next move is to re-open and copy the new number. Left
+		// to guess, a model tries another tool name, then another, against a handle that
+		// can never come back.
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": "not_found",
+			"Hint": "the number belongs to one live connection, not to the thing you named: `ls " +
+				stmt.Target + "` prints the addresses that exist now, and an extension that was closed " +
+				"and opened again comes back under a NEW number (`close ext <name>`, then `open ext <name>`, " +
+				"then copy the address it answers with).",
 		}, Body: body}
 		return nil, &slot
 	}
@@ -133,6 +145,7 @@ func (s *Server) peerConn(stmt directive.Statement, sessionID, kind, index strin
 	case 0:
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": "not_found",
+			"Hint": "`ls ext` prints the address of an installed extension, and `open ext <name>` starts one",
 		}, Body: "this session has no " + kind + " connection, so `" + kind + "` names nothing. " +
 			"Open one first: `open <session> " + kind + " <url>` (a browser's devtools endpoint is http://host:port)."}
 		return nil, &slot
