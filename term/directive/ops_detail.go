@@ -1663,7 +1663,12 @@ installed anywhere without being translated into flags and back:
 The values are this machine's; the template is the package's. Replacing the
 template keeps the values, which is what makes an upgrade safe.
 
---target is the ssh_config the window opens against ("internal" = loopback).
+--target is the connection everything this extension does travels through ("internal" =
+this machine's loopback). For a --url template it is the EGRESS, not a place a process
+runs: --target prod-box makes http://127.0.0.1:8080 mean prod-box's own loopback, dialled
+from inside that SSH connection, so a private 10.x address resolves and no local port is
+bound. Two extensions reaching the same remote service cannot collide, because each dials
+inside its own target.
 --allow is the capability whitelist, comma-separated, e.g. --allow file_read,file_stat.
 --paths is the path whitelist; a path outside it is refused even when the
 capability is allowed. --forwards declares tunnels that come up and go down with

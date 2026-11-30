@@ -27,6 +27,11 @@ CODES
        still in the log, and read/span continues from there.
   400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
        before the bad one, because parsing precedes execution.
+  401  the REQUEST was not authenticated — this instance has a token set, and this is
+       the transport speaking, not a directive. Resend with the credential the operator
+       gave you (Authorization: Bearer, or Basic with the token as password). A separate
+       session can also answer 401 for a missing encrypt header: that one is about
+       writing a sealed profile, and the header it names is the fix.
   403  a capability or a human valve said no.
   404  the object named does not exist; which collection was searched is in Error-Code.
   409  the object exists in the wrong state (already closing, sealed, busy).
