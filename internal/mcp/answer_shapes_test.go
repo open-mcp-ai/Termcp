@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/term/directive"
 )
 
 // TestStructuredOnlyReplyIsStillAValidToolResult pins the marshalled shape, because the
@@ -125,5 +126,46 @@ func TestOpenExtLeadsWithTheHandle(t *testing.T) {
 	// does not depend on one being installed.
 	if strings.Contains(out, "unknown") || out == "" {
 		t.Skip("no extension registry in this test server")
+	}
+}
+
+// TestAToolTableTeachesHowToUseIt: a session measured four identical `tools` listings in
+// 133 seconds and never once asked for a schema — the legend was two lines at the BOTTOM,
+// below 25 tools, and a window that cuts the table cuts the legend with it. So the guidance
+// is a header (rendered above the body, survives the cut), and every row carries its own
+// copyable command.
+func TestAToolTableTeachesHowToUseIt(t *testing.T) {
+	stmt := directive.Statement{Op: "get", Target: "s1", Kind: "mcp", Key: "1", Path: "get s1 mcp:1 tools"}
+	tools := []toolEntry{
+		{Name: "qq_status", Description: "Report whether the endpoint is reachable."},
+		{Name: "qq_recent", Description: "Read the most recent messages of one chat, oldest first, and this description is long enough to be cut by the renderer somewhere near the hundred-rune mark."},
+	}
+	// addr and ref are both the peer ADDRESS (`<session> <kind>:<n>`): a row whose
+	// command dropped the peer would send the caller to a session, not a tool list.
+	slot := renderToolTable(stmt, tools, "s1 mcp:1", "s1 mcp:1", "")
+
+	hint := slot.Headers["Hint"]
+	if hint == "" {
+		t.Fatal("the table carries no Hint header, so the guidance is missing when the body is cut")
+	}
+	for _, want := range []string{"get s1 mcp:1 tools", "call s1 mcp:1", "first line"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("the Hint does not say %q: %s", want, hint)
+		}
+	}
+	body := slot.Body
+	for _, tool := range tools {
+		cmd := "-> get s1 mcp:1 tools " + tool.Name
+		if !strings.Contains(body, cmd) {
+			t.Errorf("the row for %s does not carry its own expand command (%q):\n%s", tool.Name, cmd, body)
+		}
+	}
+	// The old legend must be gone: two lines at the bottom are what the window cut off.
+	if strings.Contains(body, "one tool's full schema:") || strings.HasSuffix(strings.TrimSpace(body), "{…}") {
+		t.Errorf("the legend is still at the end of the body:\n%s", body)
+	}
+	// A cut description says so, once, in the header rather than 25 times in the rows.
+	if !strings.Contains(hint, "…") {
+		t.Errorf("the Hint does not explain the trailing …:\n%s", hint)
 	}
 }

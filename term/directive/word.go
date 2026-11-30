@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 
@@ -652,4 +653,108 @@ func (op Op) payloadSpanMode() SpanMode { return op.PayloadSpan }
 // boundary is a colon or an `@`, not a space.
 func (op Op) keyIsThePayload() bool {
 	return op.Kind == KindPayload || op.Kind == KindInterpreted
+}
+
+// flagsOf renders the flags a verb DOES take as one header line, for the refusal that
+// just named one it does not.
+//
+// A caller that typed `get … --bytes` (a `read` flag) has one question: what does this verb
+// accept? Answering "unknown flag" and stopping sends it to `help get` — a whole page for
+// one line — and a session that measured this spent three 400s in a row guessing instead.
+// The list already exists in the table; printing it costs a line and removes the round trip.
+func flagsOf(op Op) string {
+	if len(op.Flags) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(op.Flags))
+	for _, f := range op.Flags {
+		// The declaration carries a domain (`op:enum=stat,…`, `grace:number`); the caller
+		// needs the flag, not the grammar the parser reads it with.
+		if i := strings.IndexByte(f, ':'); i > 0 {
+			f = f[:i]
+		}
+		names = append(names, "--"+f)
+	}
+	return op.Name + " takes " + strings.Join(names, " ")
+}
+
+// retiredWords names the word a caller most often means, for the spellings that changed or
+// that belong to another command's vocabulary. It is a SHORT list on purpose: a suggestion
+// engine that guesses wrong is worse than none, because the caller tries the guess.
+var retiredWords = map[string]string{
+	"delete": "rm",
+	"remove": "rm",
+	"kill":   "close",
+	"list":   "ls",
+	"show":   "get",
+	"exec":   "run",
+	"pipe":   "connect",
+	"pty":    "connect",
+	"ps":     "ls",
+	"echo":   "run",
+}
+
+// nearestVerb finds the directive an unknown word was probably meant to be: an exact entry
+// in retiredWords, or a name one edit away from a directive that exists (so `conect`,
+// `lsit` and `gset` land somewhere instead of on the whole table).
+func nearestVerb(name string, g *Grammar) (Op, bool) {
+	if g == nil {
+		// A nil grammar means "the one this build ships", which is how Lookup reads it too;
+		// Ops() answers nil for nil, so a typo would silently get no suggestion.
+		g = DefaultGrammar
+	}
+	if target, ok := retiredWords[strings.ToLower(name)]; ok {
+		if op, found := g.Lookup(target); found {
+			return op, true
+		}
+	}
+	lower := strings.ToLower(name)
+	best, bestDist := Op{}, 3 // two edits at most: one insertion/swap is a typo, three is a guess
+	for _, op := range g.Ops() {
+		d := editDistance(lower, strings.ToLower(op.Name))
+		if d < bestDist {
+			best, bestDist = op, d
+		}
+	}
+	return best, bestDist <= 2
+}
+
+// editDistance is Levenshtein, over short words: a verb name is a handful of bytes, so the
+// quadratic table costs nothing and the alternative (a prefix test) misses `rm`/`run`.
+func editDistance(a, b string) int {
+	if a == b {
+		return 0
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}
+
+// firstForm is the first alternative of a usage line (`a   |   b` → `a`).
+//
+// A suggestion is one line in a header; the whole grammar of the verb it suggests belongs
+// to `help <verb>`, and pasting it here turns a typo report into a wall the caller scrolls
+// past. The first form is also the commonest one.
+func firstForm(usage string) string {
+	if i := strings.Index(usage, "   |"); i > 0 {
+		usage = usage[:i]
+	}
+	if utf8.RuneCountInString(usage) > 90 {
+		usage = string([]rune(usage)[:87]) + "…"
+	}
+	return strings.TrimSpace(usage)
 }

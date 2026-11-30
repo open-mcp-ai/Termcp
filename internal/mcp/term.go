@@ -588,6 +588,11 @@ func (s *Server) parseErrorSlot(err error) envelope.Slot {
 	if line, ok := directive.SummaryExample(derr.Op); ok {
 		headers["Example"] = line
 	}
+	// THE PARSER'S OWN "then what", when it has one: the flags this verb does take, or
+	// the name the caller probably meant. A header, for the same reason Example is one.
+	if derr.Hint != "" {
+		headers["Hint"] = derr.Hint
+	}
 	if _, known := directive.Lookup(derr.Op); !known && derr.Op != "" {
 		// An unknown directive is exactly the caller who needs the table, so the
 		// whole listing rides along instead of a second round trip.

@@ -137,9 +137,18 @@ func (s *Server) mcpResultText(ctx context.Context, stmt directive.Statement, h 
 		// A TOOL THAT REPORTED FAILURE DID NOT SUCCEED (issue #159). MCP carries that
 		// in the result rather than in an error object, so a status-only caller read
 		// 200 and concluded the work was done.
-		return envelope.Slot{Code: 500, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "tool_error",
-		}, Body: "ERROR: " + body}
+		//
+		// THE ERROR TEXT COMES FROM THE PEER AND TERMCP DOES NOT CONTROL IT — a QQ session
+		// answered `target "g" is not "group" or "user"` and stopped there, which names the
+		// rule and not the values. What termcp does know is where the answer lives, so the
+		// Hint is the schema of the very tool that just refused: one line, in the header,
+		// before the error text a caller has already read.
+		headers := map[string]string{"Path": stmt.Path, "Error-Code": "tool_error"}
+		if h.kind == "mcp" && h.index != "" && len(stmt.Args) > 0 {
+			headers["Hint"] = "the schema of this tool (types, enums, required): get " +
+				h.sessionID + " mcp:" + h.index + " tools " + stmt.Args[0]
+		}
+		return envelope.Slot{Code: 500, Headers: headers, Body: "ERROR: " + body}
 	}
 	// THE SAME THRESHOLD AS THE OTHER DOOR, and for the same reason (issue #204): this
 	// was a second hardcoded 4096, so `call <peer> mcp:1 <tool> --bytes 32768` and
@@ -363,11 +372,23 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 		if req := requiredKeys(t.InputSchema); len(req) > 0 {
 			b.WriteString("   required: " + strings.Join(req, ", "))
 		}
-		b.WriteString("\n")
+		// THE EXPAND COMMAND BELONGS TO ITS OWN ROW. A caller that has just read a name it
+		// wants must not assemble `get <peer> tools <name>` from a legend at the bottom — it
+		// copies the line under the tool. One extra line per tool is the price, and the
+		// alternative is the loop a real session measured: list, guess, 400, re-list.
+		b.WriteString("\n      -> get " + ref + " tools " + t.Name + "\n")
 	}
-	b.WriteString("\none tool's full schema: get " + ref + " tools <name>")
-	b.WriteString("\ncall one:              call " + ref + " <tool> {…}")
-	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: b.String()}
+	// THE GUIDANCE IS A HEADER, NOT THE LAST TWO LINES OF THE BODY. Headers render above
+	// the body, so they are read first — and, the case that matters here, they survive a
+	// window that cuts the table off: a trailing legend disappears exactly when the list is
+	// long enough to need it.
+	headers := map[string]string{
+		"Path": stmt.Path,
+		"Hint": "schema of one tool: get " + ref + " tools <name> (types, enums, required); " +
+			"call one: call " + ref + " <tool> {…}. Descriptions below are the first line only — " +
+			"a trailing … means it is longer, and the schema has the rest",
+	}
+	return envelope.Slot{Code: 200, Headers: headers, Body: b.String()}
 }
 
 // requiredKeys reads the `required` array out of a tool's input schema, which is the

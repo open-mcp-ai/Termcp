@@ -55,9 +55,11 @@ func TestAGeneratedReplyCutByTheWindowSaysSo(t *testing.T) {
 	if !strings.Contains(got, "bytes_limit 200") {
 		t.Errorf("the header does not name the window that cut it:\n%s", got)
 	}
-	// The remedy has to be the right one: there is no cursor for a generated reply.
-	if !strings.Contains(got, "raise the window") {
-		t.Errorf("the header does not say what to do about it:\n%s", got)
+	// The remedy has to be the right one, and it has to be SPELLED OUT: there is no cursor
+	// for a generated reply, so re-issuing is the only move — "raise the window" is the
+	// reason, not the command.
+	if !strings.Contains(got, "next: re-issue with bytes_limit=") {
+		t.Errorf("the header does not name the call that shows the rest:\n%s", got)
 	}
 
 	// Nothing is announced when nothing was cut.

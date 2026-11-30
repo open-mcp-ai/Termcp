@@ -1082,6 +1082,19 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 		// parsePipeline because the left side is looked up before the pipeline
 		// branch is ever reached.
 		msg := "unknown directive: " + name
+		if near, ok := nearestVerb(name, g); ok {
+			// A NEAR MISS IS THE COMMONEST UNKNOWN VERB, and the table it already carries
+			// answers "what exists" but not "which one did I mean". The candidate goes on
+			// ONE line (`Hint`), not into the body: the body says what happened, and a
+			// caller reading `unknown directive: delete` needs the word it wanted.
+			return Statement{}, false, &Error{
+				Op:    name,
+				Msg:   msg,
+				Usage: "help",
+				Hint:  "did you mean " + near.Name + "? " + firstForm(near.Usage),
+				Rest:  restOfStatement(src, stmt),
+			}
+		}
 		if hasPipeOperator(stmt) {
 			msg += "\n" + pipeRule(g)
 		}
@@ -1323,13 +1336,18 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			key, val := splitFlag(rest[i].text)
 			if !allowedFlag(op, key) {
 				msg := "unknown flag for " + name + ": --" + key
-				if hint, ok := op.RetiredFlags[key]; ok {
-					msg += "\n" + hint
+				hint := flagsOf(op)
+				if retired, ok := op.RetiredFlags[key]; ok {
+					// A retired flag already has a migration sentence, and that beats a
+					// list of everything the verb accepts.
+					msg += "\n" + retired
+					hint = ""
 				}
 				return Statement{}, false, &Error{
 					Op:    name,
 					Msg:   msg,
 					Usage: op.Usage,
+					Hint:  hint,
 				}
 			}
 			if restValueFlag(op, key) {
@@ -1448,13 +1466,16 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			key, val := splitFlag(w.text)
 			if !allowedFlag(op, key) {
 				msg := "unknown flag for " + name + ": --" + key
-				if hint, ok := op.RetiredFlags[key]; ok {
-					msg += "\n" + hint
+				hint := flagsOf(op)
+				if retired, ok := op.RetiredFlags[key]; ok {
+					msg += "\n" + retired
+					hint = ""
 				}
 				return Statement{}, false, &Error{
 					Op:    name,
 					Msg:   msg,
 					Usage: op.Usage,
+					Hint:  hint,
 				}
 			}
 			/* A RestValue flag takes the REST of the line, exactly as it does for

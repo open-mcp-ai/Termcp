@@ -432,6 +432,12 @@ type Error struct {
 	Msg string
 	// Usage is the one-line template for Op, when one is known.
 	Usage string
+	// Hint is ONE line answering "then what", when the failure has an answer the body
+	// cannot hold: the flags this verb does take, or the name the caller probably meant.
+	// It rides as a header because the body is the most specific sentence that can be
+	// said about THIS call, and an action under it competes with that sentence (the same
+	// reason Example is a header — see term.go's parseErrorSlot).
+	Hint string
 	// Rest is the statement after Op, verbatim, so a caller-defined directive can
 	// be re-parsed once its meaning is known.
 	Rest string
