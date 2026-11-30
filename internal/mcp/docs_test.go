@@ -923,3 +923,33 @@ func TestMessageDescriptionDecodesTheStatusLetters(t *testing.T) {
 		t.Errorf("no %q span was recorded for the human's input, so the description's claim is unverifiable; spans: %v", api.LogAPIInput, seen)
 	}
 }
+
+// TestExactlyOneToolIsPublished pins the surface itself: this server is ONE tool.
+//
+// That is the product's whole claim — "一个 MCP 统御所有机器和所有 MCP": a client that
+// loads one tool can reach every host, peer, file and extension, and the tool count does not
+// grow with what is installed. It has been broken once, by a second tool (`guide`) plus a
+// resource namespace that clients turned into six more pseudo-tools (#355, reverted); a
+// count is the only assertion that catches a re-growth of ANY shape, including one nobody
+// has thought of yet.
+//
+// So: exactly one entry, named `term`, and no resource namespace beside it.
+func TestExactlyOneToolIsPublished(t *testing.T) {
+	s := New(nil, nil, nil, nil, "test")
+	tools := listTools(t, s, context.Background())
+	if len(tools) != 1 {
+		names := make([]string, 0, len(tools))
+		for _, tl := range tools {
+			names = append(names, tl.Name)
+		}
+		t.Fatalf("tools/list publishes %d tools (%v); one tool is the product, not a coincidence",
+			len(tools), names)
+	}
+	if tools[0].Name != termToolName {
+		t.Errorf("the one tool is %q, want %q", tools[0].Name, termToolName)
+	}
+	// The name is load-bearing: every document, refusal and page says `term`.
+	if !strings.Contains(tools[0].Description, "term") {
+		t.Error("the tool description does not describe the DSL it takes")
+	}
+}
