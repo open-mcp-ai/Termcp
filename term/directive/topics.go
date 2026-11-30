@@ -61,43 +61,12 @@ Do not read them usage lines, do not paste a cmd, and do not tell them to run a 
 every one of those is your half.
 
 WHEN THEY DISAGREE ABOUT WHAT IS ON THEIR SCREEN, DO NOT GO LOOK YOURSELF. You have no
-access to their browser and must not ask for one: the Web UI is theirs (it is being
-locked behind its own authentication), and a browser you can drive is a browser whose
-session you are. The labels in this page are checked against the assets at build time,
-so they are the words on that screen — quote them, and when a person says the button is
-not there, ask them what the top bar says instead of reaching for their tab.
-
-The panels, in the words on screen, so you can name one when they are lost:
-  Hosts     saved machines — add, test, connect, or tick several to act on the set
-  Extensions  the MCP servers, skills and prompts this instance can run
-  Sessions  everything running now; the terminal you and I share is one of these
-  Archive   sessions that are over; open one read-only to read what happened
-  Port Forwardings  "Add forwarding" — local, remote, SOCKS
-  Clients   who is attached: their tab, and me
-  Keychain  keys, and the hosts sealed with them
-  Review    the queue, with a count badge when something waits
-
-And what a refusal means to THEM, said plainly:
-  409 / locked       "that machine is sealed — unlock it in Keychain"
-  403 / forbidden    "whoever started this instance switched that off; I cannot"
-  AI asks something  "it needs you: a password, an unlock, or a decision"
-
-Do not read them usage lines, do not paste a cmd, and do not tell them to run a command:
-every one of those is your half.
-
-WHEN THEY DISAGREE ABOUT WHAT IS ON THEIR SCREEN, READ THE PAGE ITSELF. The real markup and
-the real labels are one CDP call away, and it is smaller than guessing:
-
-  open <s> cdp http://127.0.0.1:9222                 # their browser, not a fresh profile
-  call <s> cdp:1@<id>  vars:{"method":"Runtime.evaluate","params":{"expression":
-       "[...document.querySelectorAll('[aria-label]')].map(e=>e.getAttribute('aria-label'))",
-       "returnByValue":true}}
-
-Ask for the labels you need, not the page's source: index.html is 65 KB and the modules
-behind it are ~1 MB, which is the size termcp exists to keep out of your context. What this
-page already gives you is the same words after a test checks them against those assets. If they ask for something with no panel — "is the daemon
-running?", "what version is this?" — that is a question you answer for them, not one they
-can look up.
+access to their browser and must not ask for one: the Web UI is theirs (it is being locked
+behind its own authentication), and a browser you can drive is a browser whose session you
+are. The labels in this page are checked against the assets at build time, so they are the
+words on that screen — quote them, and when a person says the button is not there, ask them
+what the top bar says instead of reaching for their tab. (A CDP connection to a browser YOU
+started is a different thing, covered by help cdp; it is not a door into theirs.)
 
 The Web UI is the same instance you are talking to: one page at /, four columns and
 two docks. Its state is shared with the directives, so a change there shows up in your

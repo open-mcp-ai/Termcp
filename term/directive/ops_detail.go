@@ -1761,6 +1761,11 @@ An MCP peer mounts an endpoint through the session's network namespace (HTTP,
 WebSocket, or stdio process). Termcp performs the handshake and tool discovery
 automatically upon opening.
 
+THE URL NAMES A NETWORK, NOT A MACHINE. It is resolved inside the session, so
+http://localhost:8080 opened through prod-box is prod-box's own loopback: a server
+running there needs no tunnel and no published port. The same URL on two sessions
+reaches two different servers, and neither is the machine you are typing on.
+
 MOUNTING AN MCP PEER:
   open <session> mcp http://host:port/mcp      mount an HTTP SSE endpoint
   open <session> mcp ws://host:port/mcp        mount a WebSocket endpoint
