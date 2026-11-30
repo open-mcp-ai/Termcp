@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-mcp-ai/termcp/internal/jrpc"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 )
@@ -391,10 +392,14 @@ func frameFilePath(frame string) (string, bool) {
 
 // maxFrameFileBytes bounds a frame read through `@<path>`.
 //
-// The path is the caller's and the bytes land in this process before they are sent, so
-// the read is bounded the way a peer's own frame buffer is (8 MiB). A file over the limit
-// is refused rather than truncated: half a JSON document is not a smaller frame.
-const maxFrameFileBytes = 8 << 20
+// THE PATH IS THE CALLER'S AND THE BYTES LAND IN THIS PROCESS, so the read is bounded —
+// but by the SAME number the transport uses for a peer's own frame, not by a second
+// constant of its own. It was 8 MiB while the transport took 32, which meant termcp would
+// deliver a 20 MiB frame and refuse to read one: one question (how much will this process
+// hold for a frame?), two answers, and the caller discovers the disagreement only when
+// the frame is already on disk. A file over the limit is refused rather than truncated:
+// half a JSON document is not a smaller frame.
+func maxFrameFileBytes() int64 { return jrpc.FrameCap() }
 
 // readFrameFile reads one frame from disk, bounded and trimmed.
 //
@@ -409,12 +414,17 @@ func readFrameFile(path string) (string, error) {
 	if info, err := f.Stat(); err == nil && info.IsDir() {
 		return "", fmt.Errorf("it is a directory, and a frame is one file's bytes")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxFrameFileBytes+1))
+	var reader io.Reader = f
+	limit := maxFrameFileBytes()
+	if limit > 0 {
+		reader = io.LimitReader(f, limit+1)
+	}
+	raw, err := io.ReadAll(reader)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) > maxFrameFileBytes {
-		return "", fmt.Errorf("it is larger than the %d MiB limit for a frame read from a file", maxFrameFileBytes>>20)
+	if limit > 0 && int64(len(raw)) > limit {
+		return "", fmt.Errorf("it is larger than the %d-byte limit for one frame (set %s to raise it, 0 = no ceiling)", limit, jrpc.FrameCapEnv())
 	}
 	return strings.TrimSpace(string(raw)), nil
 }

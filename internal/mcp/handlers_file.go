@@ -203,18 +203,19 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 	return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent(b.String())}}, true
 }
 
-// dirLimit and dirDepth read the two caps a directory listing takes.
+// dirLimit and dirDepth read the two sizes a directory listing takes.
 //
-// THEY ARE THE CALLER'S, WITH A CEILING. `--limit` bounds how many rows come back and
-// `--depth` how many levels are walked; both are clamped so a caller cannot ask for a
-// listing that floods its own context, and the reply says what was withheld.
+// THEY ARE THE CALLER'S, WITH A DEFAULT AND NO CEILING. `--limit` bounds how many rows
+// come back and `--depth` how many levels are walked; a caller that names a number gets
+// that number. The clamps that used to be here (2000 rows, 5 levels) were this server
+// deciding how much of a tree a caller could look at, and the collision they prevented is
+// already handled twice over: the reply says what was withheld (`truncated`,
+// `directories_not_walked`), and the slot's byte window bounds what lands in a context.
+// A ceiling on top of a report is a second opinion the caller cannot argue with.
 func dirLimit(args map[string]any) int {
 	n := int(getFloat64(args, "limit", 0))
 	if n <= 0 {
 		return 200
-	}
-	if n > 2000 {
-		return 2000
 	}
 	return n
 }
@@ -223,9 +224,6 @@ func dirDepth(args map[string]any) int {
 	n := int(getFloat64(args, "depth", 0))
 	if n <= 0 {
 		return 1
-	}
-	if n > 5 {
-		return 5
 	}
 	return n
 }

@@ -54,9 +54,11 @@ type completionValues struct {
 	HasMore bool     `json:"hasMore,omitempty"`
 }
 
-// maxCompletions bounds one answer. A picker with a thousand rows is not a picker; the
-// prefix is what narrows it, and a caller that typed one letter gets the first slice.
-const maxCompletions = 100
+// NOTHING HERE IS BOUNDED. A cap on this answer was a limit on the caller's vocabulary
+// (directive names, of all things), and the number was this file's opinion: a picker
+// narrows by prefix, and when it does not the caller can read all of it — the grammar's
+// names are a few hundred bytes, and a refusal or a silent cut would hide a directive the
+// caller was typing at.
 
 // handleCompletion answers completion/complete.
 func (s *Server) handleCompletion(_ context.Context, params json.RawMessage) (any, *mcp.RPCError) {
@@ -94,15 +96,12 @@ func (s *Server) completeValues(req completionRequest) []string {
 	if strings.ContainsAny(prefix, " \t;|&") {
 		return nil
 	}
-	out := make([]string, 0, maxCompletions)
+	var out []string
 	for _, name := range directive.DefaultGrammar.Names() {
 		if prefix != "" && !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		out = append(out, name)
-		if len(out) >= maxCompletions {
-			break
-		}
 	}
 	sort.Strings(out)
 	return out

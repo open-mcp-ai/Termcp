@@ -29,6 +29,8 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,9 +63,28 @@ func (t Transport) String() string {
 }
 
 const (
-	// maxFrameBytes caps one reply body, so a peer that never closes its stream
+	// defaultFrameCap bounds one reply body, so a peer that never closes its stream
 	// cannot spend the process's memory to answer one call.
-	maxFrameBytes = 1 << 20
+	//
+	// IT IS A CEILING FOR THIS PROCESS, NOT A RULE ABOUT WHAT A PEER MAY SEND. It was
+	// 1 MiB, which is smaller than a single real answer: a full-page screenshot is
+	// routinely 1–5 MiB of base64, and a large DOM dump or a tool returning an image
+	// is not far behind. Every such reply was refused by the transport — as
+	// `an event exceeded 1048576 bytes` on the SSE path, and as a body cut in half
+	// ("the frame is not JSON: unexpected end of JSON input") on the POST path — with
+	// no way to raise it. A limit nobody can move is not protection, it is a missing
+	// feature reported as a peer's mistake; the number a caller could not change was
+	// the one thing standing between termcp and the upstream tool it was asked to drive.
+	//
+	// 32 MiB clears every real frame with room, keeps the OOM guard the original line
+	// existed for, and %s moves it for a caller that needs more. The knob is read once
+	// per channel (see frameCap), so the value cannot change under a reader.
+	defaultFrameCap = 32 << 20
+
+	// frameCapEnv names the environment variable that moves defaultFrameCap, in
+	// bytes. Read when a channel opens: the daemon's environment is the scope, which
+	// is what "this process may hold this much for one frame" means.
+	frameCapEnv = "TERMCP_FRAME_CAP"
 
 	// maxEvents is how many unmatched frames a channel holds for Recv before the
 	// oldest is dropped.
@@ -104,8 +125,12 @@ var ErrClosed = errors.New("the channel is closed")
 //     searched rather than popped: "the first frame with no id" is a filter, and a
 //     channel can only be drained.
 type Channel struct {
-	url          string
-	transport    Transport
+	url       string
+	transport Transport
+	// cap is the most this process holds for one reply body, fixed when the channel
+	// opens (see frameCap). Immutable after Open for the same reason every other
+	// field here is not locked: this type's operations WAIT.
+	cap          int64
 	client       *http.Client
 	extraHeaders http.Header
 
@@ -271,6 +296,7 @@ func OpenWithHeaders(ctx context.Context, rawURL string, dial DialFunc, headers 
 	c := &Channel{
 		url:          rawURL,
 		transport:    WS,
+		cap:          frameCap(),
 		extraHeaders: extra,
 		callGate:     make(chan struct{}, 1),
 		done:         make(chan struct{}),
@@ -307,6 +333,82 @@ func OpenWithHeaders(ctx context.Context, rawURL string, dial DialFunc, headers 
 		return nil, fmt.Errorf("unsupported scheme %q: http(s) posts a frame per request, ws(s) opens a socket", u.Scheme)
 	}
 	return c, nil
+}
+
+// frameCap is the ceiling this process uses for one frame body: the environment's
+// number when it names a usable one, defaultFrameCap otherwise.
+//
+// A NONSENSE VALUE FALLS BACK RATHER THAN FAILING THE OPEN, because the environment is
+// not the caller: a daemon started with a typo in it would answer every later call
+// with a refusal about a limit the caller never set and cannot see.
+func frameCap() int64 {
+	if v := strings.TrimSpace(os.Getenv(frameCapEnv)); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			// ZERO IS A REQUEST, NOT A TYPO: it says "no ceiling at all", which is the
+			// answer for a caller whose peer legitimately answers with hundreds of
+			// megabytes and who would rather have that than a refusal they cannot
+			// explain. It is opt-in, never a default: without the variable the process
+			// keeps the OOM guard.
+			if n == 0 {
+				return -1
+			}
+			if n > 0 {
+				return n
+			}
+		}
+	}
+	return defaultFrameCap
+}
+
+// FrameCapEnv names the environment variable that moves the ceiling; exported with
+// FrameCap so the other door that bounds a frame (a file read before it is sent) can
+// name the same variable rather than a constant of its own.
+func FrameCapEnv() string { return frameCapEnv }
+
+// FrameCap reports the ceiling this process uses for one frame body, negative meaning
+// none. It is exported for the one other door that answers the same question — a frame
+// read from a file before it is sent (see readFrameFile) — so the two cannot disagree
+// about how much a frame may be.
+func FrameCap() int64 { return frameCap() }
+
+// frameLimit is the ceiling for one reply body on this channel, negative meaning none.
+func (c *Channel) frameLimit() int64 {
+	if c.cap != 0 {
+		return c.cap
+	}
+	return defaultFrameCap
+}
+
+// limited wraps body with the ceiling, or leaves it alone when there is none.
+func limited(body io.Reader, limit int64) io.Reader {
+	if limit <= 0 {
+		return body
+	}
+	return io.LimitReader(body, limit)
+}
+
+// readReplyBody reads one reply, and says so when it does not fit.
+//
+// THE CEILING USED TO TRUNCATE SILENTLY: io.LimitReader cut the body at the cap and the
+// caller was handed half a JSON document, so a reply that was merely too large arrived
+// as `the frame is not JSON: unexpected end of JSON input` — a syntax complaint about a
+// peer that had answered perfectly. Reading ONE byte past the ceiling is the only way
+// to tell "fits" from "does not", and the refusal names the two things that make the
+// fix obvious: the limit, and the variable that moves it.
+func (c *Channel) readReplyBody(body io.Reader) (string, error) {
+	limit := c.frameLimit()
+	if limit <= 0 {
+		raw, err := io.ReadAll(body)
+		return string(raw), err
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(raw)) > limit {
+		return "", fmt.Errorf("the reply is larger than this process will hold for one frame (%d bytes); set %s to raise it (0 = no ceiling)", limit, frameCapEnv)
+	}
+	return string(raw), nil
 }
 
 // Transport reports how this channel moves frames.
@@ -570,13 +672,13 @@ func (c *Channel) Send(ctx context.Context, frame map[string]any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes))
+	body, err := c.readReplyBody(resp.Body)
 	if err != nil {
 		return err
 	}
 	// A notification is owed no answer, but a peer that answers anyway must not have
 	// its frame dropped on the floor: Send is "do not wait", not "do not look".
-	if body := strings.TrimSpace(string(raw)); body != "" {
+	if body := strings.TrimSpace(body); body != "" {
 		rec := c.record(body)
 		c.buffer(rec)
 	}
@@ -872,7 +974,7 @@ func (c *Channel) readSSEStream(ctx context.Context, sessionID string) {
 
 		br := bufio.NewReader(resp.Body)
 		for {
-			payload, err := readEvent(br, maxFrameBytes)
+			payload, err := readEvent(br, c.frameLimit())
 			if err != nil {
 				_ = resp.Body.Close()
 				break
@@ -903,21 +1005,22 @@ func (c *Channel) httpCall(ctx context.Context, frame map[string]any, id any) (s
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes))
+		raw, _ := io.ReadAll(limited(resp.Body, c.frameLimit()))
 		return string(raw), fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	if !isEventStream(resp.Header.Get("Content-Type")) {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes))
+		raw, err := c.readReplyBody(resp.Body)
 		if err != nil {
 			return "", err
 		}
-		body := strings.TrimSpace(string(raw))
+		body := strings.TrimSpace(raw)
 		c.record(body)
 		return body, nil
 	}
-	br := bufio.NewReader(io.LimitReader(resp.Body, maxFrameBytes))
+	limit := c.frameLimit()
+	br := bufio.NewReader(limited(resp.Body, limit))
 	for {
-		payload, err := readEvent(br, maxFrameBytes)
+		payload, err := readEvent(br, limit)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return "", fmt.Errorf("the event stream ended before the reply to id %v arrived", id)
@@ -1093,7 +1196,7 @@ func isEventStream(ct string) bool {
 // limit wrapped around the body would end the stream once the total passed it —
 // silently turning "the peer has been chatty for an hour" into "the peer stopped
 // talking" (issue #213). Bounding each frame is the thing the limit was for.
-func readEvent(br *bufio.Reader, max int) (string, error) {
+func readEvent(br *bufio.Reader, max int64) (string, error) {
 	var data strings.Builder
 	for {
 		line, err := br.ReadString('\n')
@@ -1104,8 +1207,8 @@ func readEvent(br *bufio.Reader, max int) (string, error) {
 					data.WriteByte('\n')
 				}
 				data.WriteString(payload)
-				if max > 0 && data.Len() > max {
-					return "", fmt.Errorf("an event exceeded %d bytes", max)
+				if max > 0 && int64(data.Len()) > max {
+					return "", fmt.Errorf("an event is larger than this process will hold for one frame (%d bytes); set %s to raise it", max, frameCapEnv)
 				}
 			}
 		} else if data.Len() > 0 {

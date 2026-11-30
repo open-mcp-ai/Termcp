@@ -623,8 +623,18 @@ func parseJRPCFrame(stmt directive.Statement, rest []string) (map[string]any, *e
 	if payload == "" {
 		return nil, ptrSlot(badRequest(stmt, "needs a JSON-RPC frame, e.g. call <channel> '{\"method\":\"…\"}'"))
 	}
+	// NUMBERS ARE CARRIED, NOT CONVERTED. A frame is forwarded to the peer, so decoding it
+	// into `map[string]any` and encoding it again is a rewriting step — and the default
+	// decoder makes every number a float64 on the way through, which loses digits past
+	// the 53 bits a float64 holds exactly. The ids real peers take are 18–19 digits
+	// (QQ, Discord, Telegram), so `1234567890123456789` went out as
+	// `1234567890123456800`: valid JSON, wrong value, and a peer that answers "no such
+	// user" while the caller's frame was correct. UseNumber keeps the literal the caller
+	// wrote; `json.Marshal` writes a json.Number back as that same literal.
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
 	var frame map[string]any
-	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
+	if err := dec.Decode(&frame); err != nil {
 		return nil, ptrSlot(badRequest(stmt, "the frame is not JSON: "+err.Error()+"\n"+frameSpelling+frameJSONHint(err)))
 	}
 	return frame, nil

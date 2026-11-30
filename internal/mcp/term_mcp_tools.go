@@ -89,7 +89,13 @@ func splitToolCallAt(stmt directive.Statement, payload, shape string) (string, m
 	}
 	args := map[string]any{}
 	if rest != "" {
-		if err := json.Unmarshal([]byte(unquoteWord(rest)), &args); err != nil {
+		// UseNumber for the same reason the frame path does (see parseJRPCFrame): these
+		// arguments are forwarded to the peer, and a float64 round-trip rewrites an
+		// 18-digit id into a different number. The `args`/`vars` route is decoded by the
+		// MCP server before this code sees it, so an object passed there still loses digits.
+		dec := json.NewDecoder(strings.NewReader(unquoteWord(rest)))
+		dec.UseNumber()
+		if err := dec.Decode(&args); err != nil {
 			return "", nil, ptrSlot(badRequest(stmt, "the arguments are not a JSON object: "+err.Error()+
 				"\nA tool's arguments are one object, bare or in single quotes:\n"+
 				"  "+shape))
