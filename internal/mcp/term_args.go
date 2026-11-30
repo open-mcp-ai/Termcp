@@ -50,6 +50,13 @@ const (
 	// spells the named half. The object exists because a caller passing a protocol frame
 	// would otherwise have to write that JSON as a quoted string INSIDE cmd.
 	argValues
+	// argNamedValues is the NAMED half of argValues on its own: an object whose values
+	// are untyped, for `vars`. It exists because the alternative — string-only `vars`
+	// beside an `args` that takes objects — made the same substitution table accept a
+	// frame in one spelling and refuse it in the other, which is a rule a caller can only
+	// learn by hitting it (issue #319's shape, one table later). `secrets` stays argMap:
+	// a credential is text, and accepting an object there would invite one.
+	argNamedValues
 )
 
 // termArgDecl is one argument of the term tool.
@@ -315,9 +322,9 @@ var termArgDecls = []termArgDecl{
 	},
 	{
 		Name:    "vars",
-		Kind:    argMap,
+		Kind:    argNamedValues,
 		Desc:    "Named $NAME values (logged).",
-		DocNote: "Named values for `$NAME` in `cmd`. The same mechanism as `args` under another spelling — the position decides the insertion, never which table named the value — so a `$NAME` that is the whole payload and a `$1` that is the whole payload behave identically. Every name must be referenced by cmd: an unused entry is refused before anything runs, and so is a `$NAME` this table does not define. **These values ARE recorded in the server log**, which is what makes the log a faithful record of the call: a value that must not be written down belongs in `secrets` instead",
+		DocNote: "Named values for `$NAME` in `cmd`. The same mechanism as `args` under another spelling — the position decides the insertion, never which table named the value — so a `$NAME` that is the whole payload and a `$1` that is the whole payload behave identically, INCLUDING the value rule: **a string is sent verbatim, every other JSON value as its compact JSON text**, so a frame can be `vars: {\"F\": {\"jsonrpc\":\"2.0\"}}` as well as `args: {\"F\": {…}}`. Prefer `args` for a frame when the call is a peer call: that is the spelling the pages and the practice list use, and one shape for one job is easier to get right than two. Every name must be referenced by cmd: an unused entry is refused before anything runs, and so is a `$NAME` this table does not define. **These values ARE recorded in the server log**, which is what makes the log a faithful record of the call: a value that must not be written down belongs in `secrets` instead",
 		Def:     nil,
 		DefText: "",
 	},
@@ -486,11 +493,11 @@ func parseTermArgs(args map[string]any) (termArgs, *directive.Error) {
 		return termArgs{}, &directive.Error{Msg: "content:false with structured_content:false asks for a reply that carries no bytes at all: both projections are declined. Send `structured_content:true` for the JSON form alone, or leave `content` on"}
 	}
 	w.NoText = !content
-	vars, derr := readNamedArg(args, "vars")
+	vars, derr := readNamedArg(args, "vars", true)
 	if derr != nil {
 		return termArgs{}, derr
 	}
-	secrets, derr := readNamedArg(args, "secrets")
+	secrets, derr := readNamedArg(args, "secrets", false)
 	if derr != nil {
 		return termArgs{}, derr
 	}
@@ -613,11 +620,17 @@ func isPositionalName(name string) bool {
 // they accept: a rule added for one would otherwise have to be remembered for the
 // other (issue #161 P0-1).
 //
-// Keys and values must both be strings: a caller that sent `{"N": 3}` meant the
-// string "3", but guessing that here would mean the substitution and the caller
-// disagree about what was sent. An empty or absent table is nil, which
-// ParseWithSubst reads as "substitute nothing".
-func readNamedArg(args map[string]any, name string) (map[string]string, *directive.Error) {
+// Keys must be strings, and the value rule is the argument's:
+//
+//   - `vars` takes the same values `args` does (allowValues): a string verbatim,
+//     anything else as its compact JSON. A frame is one object either way, and
+//     refusing it in this spelling only taught the caller to hand-escape JSON.
+//   - `secrets` stays string-only. A credential is text; accepting an object there
+//     would be accepting a shape nothing needs and inviting a log line that says
+//     "<map>" where a value was meant.
+//
+// An empty or absent table is nil, which ParseWithSubst reads as "substitute nothing".
+func readNamedArg(args map[string]any, name string, allowValues bool) (map[string]string, *directive.Error) {
 	raw, present := args[name]
 	if !present || raw == nil {
 		return nil, nil
@@ -631,9 +644,17 @@ func readNamedArg(args map[string]any, name string) (map[string]string, *directi
 		if k == "" {
 			return nil, &directive.Error{Msg: name + " has an entry with an empty name; every key must name the variable it fills"}
 		}
-		s, isString := v.(string)
-		if !isString {
-			return nil, &directive.Error{Msg: name + "[" + k + "] must be a string, got " + typeNameOf(v)}
+		if !allowValues {
+			s, isString := v.(string)
+			if !isString {
+				return nil, &directive.Error{Msg: name + "[" + k + "] must be a string, got " + typeNameOf(v)}
+			}
+			out[k] = s
+			continue
+		}
+		s, derr := valueText(v)
+		if derr != nil {
+			return nil, &directive.Error{Msg: name + "[" + k + "]: " + derr.Msg}
 		}
 		out[k] = s
 	}

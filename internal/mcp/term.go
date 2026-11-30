@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -422,8 +423,82 @@ func applySlotWindows(slots []envelope.Slot, win termArgs) []envelope.Slot {
 	return slots
 }
 
+// framesFromTheBag lets `call` take its frame from `args`/`vars` WITHOUT a name.
+//
+// THE PROBLEM IT SOLVES IS ESCAPING, not typing. A peer frame is JSON: nested braces,
+// quotes inside strings, and — for `Runtime.evaluate` — a JavaScript expression full of
+// both. Writing it into `cmd` means writing it into a shell line, so every quote has to be
+// escaped against a grammar that also treats `$` and `|` specially; naming it (`call s1:0
+// $FRAME` with args{"FRAME":{…}}) works and is what `help cdp` teaches, but the caller has
+// to invent a name for a value it uses once, and inventing a name is the step where a
+// forgetful caller gets "cmd never references FRAME".
+//
+// So: a `call` whose cmd references NOTHING and whose table holds exactly ONE value that is
+// already an object has no ambiguity to resolve — that value IS the frame. It is appended
+// as the last argument, which is the slot the json-args form already occupies for
+// `call <session> mcp:<n> <tool> [<json-args>]`, so both shapes land in the same place.
+//
+// NOTHING ELSE IS GUESSED. Two values, or a value that is not an object, keep the existing
+// refusal: there the caller may have meant a name, and picking for it would be the silent
+// drop that rule exists to prevent. A `$` anywhere in cmd means the caller already
+// decided.
+func framesFromTheBag(cmd string, win termArgs) (string, termArgs) {
+	if strings.Contains(cmd, "$") || len(win.Vars)+len(win.Args) == 0 {
+		return cmd, win
+	}
+	if fields := strings.Fields(cmd); len(fields) == 0 || fields[0] != "call" {
+		return cmd, win
+	}
+	// ONE POSITIONAL VALUE THAT IS ALREADY AN OBJECT is the frame, unchanged: that is the
+	// `[<json-args>]` argument of `call <session> mcp:<n> <tool>`.
+	if len(win.Args) == 1 && isJSONObject(win.Args[0]) {
+		return strings.TrimRight(cmd, " \t") + " $1", win
+	}
+	// OTHERWISE THE WHOLE TABLE IS THE FRAME, key for key. This is the shape a client sends
+	// without thinking: the DevTools call it wants to make, written as the arguments it
+	// would pass. Nothing is interpreted — a value that is JSON stays JSON, anything else
+	// arrives as the string it is — because the frame is the caller's, and this function's
+	// only job is to stop it from having to be escaped into a command line.
+	if len(win.Vars) == 0 {
+		return cmd, win
+	}
+	frame := make(map[string]any, len(win.Vars))
+	for name, value := range win.Vars {
+		// UseNumber: the value is text the caller wrote, and re-encoding it through a
+		// float64 would rewrite an 18-digit id (see parseJRPCFrame). A json.Number
+		// marshals back as the literal it quoted.
+		dec := json.NewDecoder(strings.NewReader(value))
+		dec.UseNumber()
+		var parsed any
+		if dec.Decode(&parsed) == nil {
+			frame[name] = parsed
+		} else {
+			frame[name] = value
+		}
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		return cmd, win
+	}
+	win.Vars = map[string]string{frameSlotName: string(encoded)}
+	return strings.TrimRight(cmd, " \t") + " $" + frameSlotName, win
+}
+
+// frameSlotName is the reference framesFromTheBag appends when the table itself is the
+// frame. A caller that wrote `$__frame` already sent a `$`, so the two cannot collide.
+const frameSlotName = "__frame"
+
+// isJSONObject reports whether a value's text is an object, not a bare string or number:
+// the rule above only fires when there is nothing to interpret, and a `call` whose only
+// value is `"yes"` is a caller who forgot the name, not one who sent a frame.
+func isJSONObject(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed))
+}
+
 // executeTerm parses cmd and runs it, accumulating the reply.
 func (s *Server) executeTerm(ctx context.Context, cmd string, win termArgs) termReply {
+	cmd, win = framesFromTheBag(cmd, win)
 	sub := directive.Subst{Named: win.Vars, Pos: win.Args}
 	file, err := directive.ParseWithSubst(cmd, sub)
 	if err != nil {
@@ -745,7 +820,7 @@ func statusFor(code string) int {
 		CodeSSHConfigNotFound, CodeRuleNotFound, CodeHistoryNotFound,
 		CodeReaderNotRegistered, CodeFileNotFound:
 		return 404
-	case CodeConflict, CodeSessionNotRunning:
+	case CodeConflict, CodeSessionNotRunning, CodeHostLocked:
 		return 409
 	case CodeInvalidArgument:
 		return 400

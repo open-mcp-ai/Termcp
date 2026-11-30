@@ -153,6 +153,20 @@ func (s *Server) requireSession(sessionID string) (*session.Session, *mcp.CallTo
 			return sess, nil
 		}
 	}
+	// `use:<host>` ADDRESSES THE SESSION ON THAT HOST. The locator is the spelling every
+	// other verb accepts (`run use:prod $1`, `read use:prod file /x`), so a caller that
+	// types it at `open`/`get`/`read` means "the session I have on that machine" — and it
+	// used to be answered with `session "use:internal" is not running`, a sentence about a
+	// name that never existed. The name a session carries defaults to its profile name,
+	// which is what makes this the same lookup as `sessionByName`.
+	if host, ok := s.parseUseHost(sessionID); ok && host != sessionID {
+		if sess, bad := s.sessionByName(host); bad != nil || sess != nil {
+			return sess, bad
+		}
+		return nil, toolError(CodeSessionNotFound,
+			"no session is running for host %q, so there is nothing to address yet: `connect %s` starts one, "+
+				"and `ls` shows what is already live", host, host)
+	}
 	// A NAME ADDRESSES A SESSION (issue #247), and an ambiguous name is refused
 	// rather than guessed: Name defaults to the profile name, so "internal" names
 	// every loopback session nobody labelled. Picking one would let `close internal`
@@ -327,7 +341,9 @@ func (s *Server) dialerForSession(name string) (jrpc.DialFunc, *mcp.CallToolResu
 	cli := sess.SSHClient()
 	if cli == nil {
 		return nil, toolError(CodeSessionNotRunning, "%s", fmt.Sprintf(
-			"session %s has no live SSH connection, so there is no tunnel", sess.ID))
+			"session %s has no live SSH connection, so there is no tunnel: it is a record of a link that "+
+				"closed (a restart with a session on disk looks like this). `connect %s` starts one.",
+			sess.ID, sess.Name))
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		// Wrapped because an SSH channel has no deadlines: see jrpc's
@@ -354,6 +370,12 @@ func (s *Server) dialerForSession(name string) (jrpc.DialFunc, *mcp.CallToolResu
 // host, proxy or user — and answering with either would silently pick a network the
 // caller did not choose. That case names both ids and lets the caller say which.
 func (s *Server) resolveTunnelSession(name string) (*session.Session, *mcp.CallToolResult) {
+	// THE LOCATOR COMES OFF FIRST, because everything below compares against the profile
+	// name a session records — `info.SSHConfig` is "internal", never "use:internal", so a
+	// caller that typed the locator every other verb accepts found no match at all.
+	if host, ok := s.parseUseHost(name); ok && host != name {
+		name = host
+	}
 	if sess, bad := s.requireSession(name); bad == nil {
 		return sess, nil
 	}
@@ -372,7 +394,7 @@ func (s *Server) resolveTunnelSession(name string) (*session.Session, *mcp.CallT
 		return matches[0], nil
 	case 0:
 		return nil, toolError(CodeSessionNotRunning, "%s", fmt.Sprintf(
-			"no running session for %q. A gateway tunnels through a session, so open one first: `pty %s`. `ps` lists what exists.",
+			"no running session for %q. A gateway tunnels through a session, so open one first: `connect %s`. `ls` lists what exists.",
 			name, name))
 	default:
 		ids := make([]string, 0, len(matches))

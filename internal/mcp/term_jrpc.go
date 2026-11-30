@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync/atomic"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/mcp"
@@ -167,6 +167,14 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 	}
 	dial, bad := s.dialerForSession(sessionID)
 	if bad != nil {
+		// THE DIALER ALREADY EXPLAINED IT, and its answer is better than a generic one:
+		// resolveTunnelSession distinguishes "nothing running for that host" from "two
+		// running links, so the target is ambiguous", and it names what to type next.
+		// Discarding that to say "session %q is not running" threw away the only part a
+		// caller can act on, and called the host name a session.
+		if f := failureFromResult(bad); f != nil {
+			return s.slotFromFailure(ctx, stmt, f)
+		}
 		return envelope.Slot{Code: 400, Headers: map[string]string{"Path": stmt.Path, "Error-Code": CodeSessionNotRunning},
 			Body: fmt.Sprintf("session %q is not running, so there is no tunnel to reach %s through", sessionID, rawURL)}
 	}
@@ -623,6 +631,25 @@ func parseJRPCFrame(stmt directive.Statement, rest []string) (map[string]any, *e
 	if payload == "" {
 		return nil, ptrSlot(badRequest(stmt, "needs a JSON-RPC frame, e.g. call <channel> '{\"method\":\"…\"}'"))
 	}
+	// A FRAME IS DATA, SO NOTHING IS SPLICED INTO IT — and a `$` here is the shape that
+	// looks like splicing. The payload region is not read by the grammar (a JSON body is
+	// not a shell word), so `$1` inside it is never substituted: without args it reaches
+	// the peer as the literal text "$1" and the call "succeeds", with args the caller is
+	// told a value "nothing names" was dropped. Both are the same mistake — mixing the
+	// DSL's substitution into JSON — and 53 of the counted failures in the audit were it.
+	//
+	// The escape hatch is the same one the shape has always had, so refusing costs
+	// nothing: pass the frame as ONE value (args/vars). A `$` that is part of the
+	// JavaScript being sent (jQuery's `$(`, a `$var` in the expression) travels inside
+	// that object unchanged, because the object form has no escaping step at all.
+	if ref := firstSpliceShape(payload); ref != "" {
+		return nil, ptrSlot(badRequest(stmt,
+			"a frame is ONE value, and "+ref+" is spliced into this one: the payload is sent to the peer "+
+				"byte for byte, so nothing here is substituted and it would arrive as that literal text. "+
+				"Pass the frame as data instead — the short form this interface has: cmd \"call <peer>\" with "+
+				"vars:{\"method\":…,\"params\":{…}}, or args:[{…}] for an MCP tool. A $ that belongs to the "+
+				"JavaScript itself travels inside that object unchanged."))
+	}
 	// NUMBERS ARE CARRIED, NOT CONVERTED. A frame is forwarded to the peer, so decoding it
 	// into `map[string]any` and encoding it again is a rewriting step — and the default
 	// decoder makes every number a float64 on the way through, which loses digits past
@@ -683,4 +710,35 @@ func jrpcError(stmt directive.Statement, err error) envelope.Slot {
 	return envelope.Slot{Code: 500,
 		Headers: map[string]string{"Path": stmt.Path, "Error-Code": CodeConnectionFailed},
 		Body:    err.Error()}
+}
+
+// firstSpliceShape reports the first `$1`/`$NAME`/`${…}` in a frame, or "".
+//
+// ONLY REFERENCE-SHAPED `$` COUNTS. A `$` alone is a character — jQuery, a regex, a price
+// — and refusing it would break frames that are doing nothing wrong. `$(...)` is not a
+// reference either: the brace is what the grammar reads, so `${` is the shape.
+func firstSpliceShape(payload string) string {
+	for i := 0; i < len(payload); i++ {
+		if payload[i] != '$' || i+1 >= len(payload) {
+			continue
+		}
+		next := payload[i+1]
+		switch {
+		case next == '{':
+			return "${…}"
+		case next >= '0' && next <= '9', next == '_',
+			next >= 'a' && next <= 'z', next >= 'A' && next <= 'Z':
+			end := i + 2
+			for end < len(payload) {
+				c := payload[end]
+				if c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+					end++
+					continue
+				}
+				break
+			}
+			return payload[i:end]
+		}
+	}
+	return ""
 }

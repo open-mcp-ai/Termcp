@@ -119,6 +119,15 @@ func (s *Server) handleExtensionGet(ctx context.Context, request mcp.CallToolReq
 			b, _ := json.Marshal(map[string]any{"name": name, "needs": missing, "holes": holes})
 			return mcp.NewToolResultText(string(b)), nil
 		}
+		// A TEMPLATE THAT EXISTS BUT DOES NOT LOAD IS NOT A MISSING ONE. Both used to
+		// answer `rule_not_found` ("extension %q not found"), so a file that was listed
+		// by `ls ext` — with a status like "disabled" — answered "not found" from `get`,
+		// and the reason (a template that does not parse, or one that declares nothing)
+		// lived only in the reconciler's log. A caller can act on a reason; it cannot act
+		// on "not found" about a name its own listing printed.
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, extensions.ErrNotFound) {
+			return toolError(CodeInvalidArgument, "extension %q exists but does not load: %s", name, err), nil
+		}
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
 	entry := extensionConfigMap(ext)
@@ -517,7 +526,20 @@ func extensionConfigMap(ext *extensions.Extension) map[string]any {
 		entry["url"] = ext.URL
 	}
 	if len(ext.Headers) > 0 {
-		entry["headers"] = ext.Headers
+		// HEADER VALUES ARE THE CREDENTIAL SLOT, so they are masked by NAME here.
+		//
+		// `headers` exists to carry what a remote MCP endpoint wants outside the URL
+		// (config.go: "e.g. a credential"), and this reply is read by an agent and
+		// recorded in a transcript. Echoing `Authorization: Bearer …` verbatim put a
+		// secret into a context and a log — the same mistake the host side already
+		// refuses, where `ls host` prints `••••••@••••••:••••` and `has_password`
+		// instead of the value. The NAME stays: a caller needs to know the template
+		// authenticates and how, not what the secret is.
+		headers := make(map[string]string, len(ext.Headers))
+		for k := range ext.Headers {
+			headers[k] = maskFixedWidth
+		}
+		entry["headers"] = headers
 	}
 	if len(ext.Args) > 0 {
 		entry["args"] = ext.Args

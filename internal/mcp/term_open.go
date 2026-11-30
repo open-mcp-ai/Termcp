@@ -130,7 +130,16 @@ func (s *Server) directiveOpen(ctx context.Context, stmt directive.Statement, wi
 	var res *mcp.CallToolResult
 	var fail *toolFailure
 	if capID == capability.SessionStart {
-		args["ssh_config"] = stmt.Target
+		// `connect use:<host>` IS THE SAME HOST AS `<host>`, and it used to be a 500:
+		// every other verb resolves the locator through parseUseHost, and this one handed
+		// the raw string to the profile store, which rejected the colon in a name. A
+		// caller that learned `use:` in `run use:<host>` types it here too, and the
+		// interface's job is to accept the spelling it taught.
+		name := stmt.Target
+		if host, ok := s.parseUseHost(name); ok && host != name {
+			name = host
+		}
+		args["ssh_config"] = name
 		res, fail = s.callTool(ctx, "session_start", args)
 	} else {
 		args["session_id"] = stmt.Target

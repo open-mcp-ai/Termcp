@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/open-mcp-ai/termcp/mcp"
 
@@ -34,6 +35,13 @@ func sshConfigErrCode(err error) string {
 	// outage and invites a retry that cannot succeed.
 	if errors.Is(err, sshconfig.ErrInvalid) {
 		return CodeInvalidArgument
+	}
+	// A LOCKED PROFILE IS THE SAME STATE WHICHEVER VERB MEETS IT. `get host` answers
+	// 409 host_locked; `connect` used to answer 500 for the same entry, because the
+	// seal's error is neither "not found" nor "invalid". One state, one code: the
+	// caller's move is the same (notify a person), and a 500 tells it to retry.
+	if msg := strings.ToLower(err.Error()); strings.Contains(msg, "encrypted at rest") {
+		return CodeHostLocked
 	}
 	return CodeOperationFailed
 }
@@ -67,6 +75,11 @@ const (
 	CodeConflict          = "conflict"
 	CodeNotConfigured     = "not_configured"
 	CodeConnectionFailed  = "connection_failed"
+	// CodeHostLocked is a saved profile that exists and cannot be opened until a person
+	// activates its key. It is not operation_failed (nothing broke, and a retry is the
+	// wrong move) and not forbidden (the caller's template may allow everything): it is
+	// a state only a human can leave.
+	CodeHostLocked = "host_locked"
 	// CodeForbidden is what a restricted (extension) session returns when a tool
 	// or path is outside the whitelist its template defined. It is a policy
 	// refusal, not a missing object: the session exists and is running, the call

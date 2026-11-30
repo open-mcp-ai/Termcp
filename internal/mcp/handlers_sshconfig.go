@@ -367,6 +367,17 @@ func (s *Server) handleGetSSHConfig(ctx context.Context, request mcp.CallToolReq
 			// already existed and is what sshConfigErrCode answers for the same store.
 			return toolError(CodeSSHConfigNotFound, "%s", "ssh config \""+name+"\" not found"), nil
 		}
+		// A SEALED ENTRY IS NOT A FAILURE OF THIS SERVER. `get host` on a profile that is
+		// encrypted at rest answered 500 operation_failed — the code an outage uses —
+		// while `ls host` had already said "broken: … is not activated; activate it in the
+		// keychain panel". The state is a VALVE, not an error: a person has to turn it, and
+		// the caller's move is to ask them. 409 + host_locked says that; 500 says "retry".
+		if msg := brokenReason(err); strings.Contains(msg, "encrypted at rest") {
+			return toolError(CodeHostLocked, "%s", msg+
+				"\nThis is not a fault and retrying will not change it: activation is a human-only "+
+				"step in the keychain panel. Ask for it with `notify --level warn \"activate host "+name+"\" \"…\"`, "+
+				"and use another host meanwhile."), nil
+		}
 		return toolError(CodeOperationFailed, "%s", err.Error()), nil
 	}
 

@@ -89,6 +89,14 @@ func termArgToolOptions() []mcp.ToolOption {
 				mcp.Description(d.Desc),
 				mcp.AdditionalProperties(map[string]any{"type": "string"}),
 			))
+		case argNamedValues:
+			// AN OBJECT WITH UNTYPED VALUES: the named half of argValues, for `vars`. The
+			// schema says `{ "type": "object" }` with no value type so a client does not
+			// refuse the frame the reader accepts; readNamedArg applies the value rule.
+			out = append(out, mcp.WithObject(d.Name,
+				mcp.Description(d.Desc),
+				mcp.AdditionalProperties(map[string]any{}),
+			))
 		case argValues:
 			// EITHER SHAPE, so the schema says both: a client validating `type: array`
 			// would refuse the object form the reader accepts, and one validating

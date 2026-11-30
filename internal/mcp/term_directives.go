@@ -215,7 +215,19 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			action, ok := fileGroupForOp(op)
 			if !ok {
 				return []envelope.Slot{badRequest(stmt, "get --op does not know "+quoteOrDash(op)+
-					". It takes stat, realpath, readlink, getwd, urls, sha256, or one of: chmod, chown, chtimes, truncate, statvfs.")}
+					". It takes stat, realpath, readlink, getwd, urls, sha256 (a describe verb reads, so the "+
+					"mode/owner/time/truncate operations are not here): use `write <session> file <path> --op "+
+					"chmod|chown|chtimes|truncate|statvfs` for those.")}
+			}
+			// THE MUTATING WORDS ARE NOT THIS VERB'S, even though the table that groups
+			// them is shared. `get --op chmod` used to pass validation and reach the file
+			// handler: a verb documented as describe, taking a word that changes a file,
+			// refused only if a mode happened to be missing. A describe verb that can
+			// mutate is the kind of surprise a caller cannot recover from.
+			switch op {
+			case "chmod", "chown", "chtimes", "truncate", "statvfs":
+				return []envelope.Slot{badRequest(stmt, "`get --op "+op+"` is a write: `get` describes. "+
+					"Use `write <session> file <path> --op "+op+"`, which is the same word on the verb that changes it.")}
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, map[string]string{
 				"action": action, "op": op, "remote-path": stmt.Key,
@@ -531,7 +543,13 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				// a permission change.
 				group, known := fileGroupForOp(op)
 				if !known {
-					return []envelope.Slot{badRequest(stmt, "write --op does not know "+quoteOrDash(op))}
+					// THE LIST IS THE ANSWER, as it is on `get --op`: a caller that chose
+					// the wrong verb's word learns both what exists here and where the one it
+					// wanted lives.
+					return []envelope.Slot{badRequest(stmt, "write --op does not know "+quoteOrDash(op)+
+						". It takes chmod, chown, chtimes, truncate, statvfs, or (through the read verbs) "+
+						"stat, realpath, readlink, getwd, urls, sha256 — the same vocabulary `get --op` uses. "+
+						"Content writes take no --op: --data, --old-text/--new-text or --recursive.")}
 				}
 				action, extra["op"] = group, op
 			} else if _, ok := stmt.Flag("mode"); ok {

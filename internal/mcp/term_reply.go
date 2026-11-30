@@ -21,7 +21,14 @@ func toolResult(reply envelope.Reply) *mcp.CallToolResult {
 		// A structured-only caller gets NO text content. `content` is allowed to be
 		// empty in the tool-result schema, and leaving the rendering in would bill the
 		// duplicate the caller explicitly declined.
-		result.Content = nil
+		//
+		// AN EMPTY LIST, NOT nil. The schema says `content` is an array, and a nil slice
+		// marshals to `null`: a client validating the result against the schema refuses
+		// the whole call with "expected array, received null", so the combination this
+		// server documents as legal (content:false + structured_content:true) answered
+		// nothing a client would accept. Empty is the shape that says "no text" instead
+		// of "no result".
+		result.Content = []mcp.Content{}
 	}
 	// AN IMAGE IS NOT A DUPLICATE OF THE TEXT, so it survives `content:false` too: the
 	// rendered body folded it into one line, which is the only thing the caller declined.

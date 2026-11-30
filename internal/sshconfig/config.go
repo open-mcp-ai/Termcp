@@ -63,7 +63,11 @@ type JumpSpec struct {
 func ValidateName(name string) error {
 	name = strings.TrimSpace(name)
 	if !nameRe.MatchString(name) {
-		return fmt.Errorf("invalid ssh config name %q (letters, digits, _, -; max 64)", name)
+		// ErrInvalid, because a badly spelled name is the caller's argument: it answered
+		// 500 operation_failed, which reads as an outage and invites a retry that cannot
+		// succeed (a `connect use:<host>` with the locator prefix still on it was the
+		// ordinary way to hit this).
+		return fmt.Errorf("%w: invalid ssh config name %q (letters, digits, _, -; max 64)", ErrInvalid, name)
 	}
 	return nil
 }
