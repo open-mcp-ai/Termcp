@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.10-rc.2 — 2026-11-30
+
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
   for an agent; it did not give it the translation, so an agent asked to teach a human had
   to invent the click order, the panel names and what only a person can do — differently
