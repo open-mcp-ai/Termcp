@@ -144,9 +144,8 @@ func (s *Server) mcpResultText(ctx context.Context, stmt directive.Statement, h 
 		// Hint is the schema of the very tool that just refused: one line, in the header,
 		// before the error text a caller has already read.
 		headers := map[string]string{"Path": stmt.Path, "Error-Code": "tool_error"}
-		if h.kind == "mcp" && h.index != "" && len(stmt.Args) > 0 {
-			headers["Hint"] = "the schema of this tool (types, enums, required): get " +
-				h.sessionID + " mcp:" + h.index + " tools " + stmt.Args[0]
+		if hint := schemaHint(h.kind, h.sessionID, h.index, stmt.Args); hint != "" {
+			headers["Hint"] = hint
 		}
 		return envelope.Slot{Code: 500, Headers: headers, Body: "ERROR: " + body}
 	}
@@ -436,4 +435,18 @@ func orDash(s string) string {
 		return "?"
 	}
 	return s
+}
+
+// schemaHint is the "then what" for a tool that refused: the command that prints the schema
+// of that tool, spelled out so it can be pasted.
+//
+// It is a function of the ADDRESS and the call's words, not of the failure: the peer's error
+// text is not ours to parse (it may be prose in any language), while the address and the
+// tool name are exactly what termcp assembled to make the call.
+func schemaHint(kind, sessionID, index string, args []string) string {
+	if kind != "mcp" || sessionID == "" || index == "" || len(args) == 0 || args[0] == "" {
+		return ""
+	}
+	return "the schema of this tool (types, enums, required): get " +
+		sessionID + " mcp:" + index + " tools " + args[0]
 }

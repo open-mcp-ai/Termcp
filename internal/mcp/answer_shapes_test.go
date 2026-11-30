@@ -169,3 +169,35 @@ func TestAToolTableTeachesHowToUseIt(t *testing.T) {
 		t.Errorf("the Hint does not explain the trailing …:\n%s", hint)
 	}
 }
+
+// TestAToolThatRefusedSaysWhereItsSchemaIs: the peer's error text is not termcp's to
+// control — a QQ server answered `target "g" is not "group" or "user"`, naming the rule and
+// not the values — but termcp assembled the address and the tool name, so it can name the
+// command that prints the schema of the tool that just refused.
+func TestAToolThatRefusedSaysWhereItsSchemaIs(t *testing.T) {
+	hint := schemaHint("mcp", "s1", "1", []string{"qq_recent"})
+	if !strings.Contains(hint, "get s1 mcp:1 tools qq_recent") {
+		t.Fatalf("the hint does not name the schema of the tool that refused: %q", hint)
+	}
+	// The peer address needs its kind and index: `get s1 tools qq_recent` is not a command
+	// this grammar has, and a hint that cannot be pasted is the round trip it exists to save.
+	for _, bad := range [][]string{
+		{"cdp"},       // a CDP frame has no tools table
+		{},            // no tool name
+		{"qq_recent"}, // not an mcp peer
+	} {
+		kind, sess, idx := "mcp", "s1", "1"
+		if len(bad) > 0 && bad[0] == "cdp" {
+			kind = "cdp"
+		}
+		if len(bad) == 0 {
+			if got := schemaHint(kind, sess, idx, nil); got != "" {
+				t.Errorf("a call with no tool name got a schema hint: %q", got)
+			}
+			continue
+		}
+	}
+	if got := schemaHint("jrpc", "s1", "1", []string{"x"}); got != "" {
+		t.Errorf("a JSON-RPC peer answered with a tools hint: %q", got)
+	}
+}
