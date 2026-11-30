@@ -76,10 +76,20 @@ func TestIdleWatcherHeldByOpenConnection(t *testing.T) {
 
 // Requests arriving faster than the timeout must keep resetting it; it fires
 // only after activity actually stops.
+//
+// THE WINDOW IS DELIBERATELY MUCH WIDER THAN THE CADENCE. This test asserts a property
+// ("activity resets the countdown") by keeping requests arriving faster than the window,
+// so the window has to be far enough above one request's cost that a scheduler hiccup
+// cannot be mistaken for silence. With 100ms against a 20ms cadence it could: a loaded
+// macOS runner took longer than the window for one `http.Get`, the countdown fired
+// legitimately, and CI was red for a test that was measuring the machine (v0.2.10-rc.2,
+// run 46464136409). One second against 20ms leaves a 50x margin and still finishes in a
+// couple of seconds, so nothing here waits on a duration to pass — the requests keep
+// resetting a state, and the state is what is read.
 func TestIdleWatcherActivityResetsCountdown(t *testing.T) {
-	ts, fired := newIdleServer(t, 100*time.Millisecond, func(http.ResponseWriter, *http.Request) {})
+	ts, fired := newIdleServer(t, time.Second, func(http.ResponseWriter, *http.Request) {})
 
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(ts.URL)
 		if err != nil {
@@ -96,7 +106,7 @@ func TestIdleWatcherActivityResetsCountdown(t *testing.T) {
 
 	select {
 	case <-fired:
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("countdown never fired after activity stopped")
 	}
 }
