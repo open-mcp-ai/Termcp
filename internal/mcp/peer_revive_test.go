@@ -50,6 +50,12 @@ func TestAnAddressWhoseConnectionDiedComesBackWithTheSameNumber(t *testing.T) {
 	if !strings.Contains(got, addr) {
 		t.Errorf("the answer should name the address the caller used (%s):\n%s", addr, got)
 	}
+	// AND IT SAYS IT HAPPENED. A process that was not running started answering; silence
+	// reads as "nothing happened", and a caller that is not told trusts state a new
+	// process does not have.
+	if !strings.Contains(got, "Revived:") || !strings.Contains(got, "same number") {
+		t.Errorf("a brought-back peer must say so in the reply that caused it:\n%s", got)
+	}
 }
 
 // TestCloseForgetsTheAddress is the other half, and it is not an accident: `close` is the

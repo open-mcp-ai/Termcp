@@ -186,11 +186,15 @@ func (h *capabilityHandler) Handle(ctx context.Context, st directive.Statement) 
 	if cycle != nil {
 		return []envelope.Slot{aliasCycleSlot(st, cycle)}
 	}
+	// A PEER BROUGHT BACK BY THIS STATEMENT SAYS SO IN THIS STATEMENT'S SLOT
+	// (peer_revive.go): the revive happens several layers down, and this is the one
+	// place that knows which reply it belongs to.
+	ctx, revived := withReviveNote(ctx)
 	slots := make([]envelope.Slot, 0, len(expanded))
 	for _, single := range expanded {
 		slots = append(slots, h.s.runDirective(ctx, single, h.win)...)
 	}
-	return slots
+	return revived.apply(slots)
 }
 
 // withDefaultEncoding stamps the call's charset onto every statement that did not name one.

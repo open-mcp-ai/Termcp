@@ -22,6 +22,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/open-mcp-ai/termcp/internal/jrpc"
@@ -88,6 +89,44 @@ func forgetPeersOfExtension(name string) {
 	})
 }
 
+// A REVIVE THE CALLER DID NOT ASK FOR IS REPORTED IN THE REPLY THAT CAUSED IT.
+//
+// The caller wrote `get internal mcp:2 tools` and a process that was not running started
+// answering. Silence here reads as "nothing happened", which is its own confusion: a
+// revived extension is a NEW process, so anything it held in memory is gone, and a
+// caller that is not told will trust state that no longer exists. The line is the
+// `Path-Adapted` shape — one sentence appended to the reply, only when it happened.
+//
+// It travels in the CONTEXT because the revive happens deep inside peerConn while the
+// reply is assembled per statement in capabilityHandler.Handle; one place writes, one
+// place reads.
+type reviveNoteKey struct{}
+
+type reviveNote struct{ lines []string }
+
+func withReviveNote(ctx context.Context) (context.Context, *reviveNote) {
+	n := &reviveNote{}
+	return context.WithValue(ctx, reviveNoteKey{}, n), n
+}
+
+func noteRevived(ctx context.Context, line string) {
+	if n, ok := ctx.Value(reviveNoteKey{}).(*reviveNote); ok {
+		n.lines = append(n.lines, line)
+	}
+}
+
+// apply hangs the account on the first slot: a statement has one subject, so a comma
+// batch of revived peers would repeat the sentence per row.
+func (n *reviveNote) apply(slots []envelope.Slot) []envelope.Slot {
+	if n == nil || len(n.lines) == 0 || len(slots) == 0 {
+		return slots
+	}
+	for _, line := range n.lines {
+		slots[0].Body = strings.TrimRight(slots[0].Body, "\n") + "\nRevived: " + line
+	}
+	return slots
+}
+
 // revivePeer re-establishes a remembered address under the same number, or explains why
 // it cannot. A nil slot with a nil handle means "nothing is remembered" — the caller then
 // answers with the ordinary not-found page.
@@ -123,8 +162,10 @@ func (s *Server) revivePeer(ctx context.Context, stmt directive.Statement, sessi
 				"` lists what is live now, and re-opening by hand costs one command",
 		}, Body: "cannot bring back " + addr + " (" + spec.url + "): " + err.Error()}
 	}
-	h := &jrpcHandle{ch: ch, kind: kind, sessionID: sessionID, index: index, dial: dial, revived: true}
+	h := &jrpcHandle{ch: ch, kind: kind, sessionID: sessionID, index: index, dial: dial}
 	jrpcChannels.Store(peerKey(sessionID, kind, index), h)
+	noteRevived(ctx, peerAddress(sessionID, kind, index)+" was not connected; reopened to "+spec.url+
+		" under the same number.")
 	return h, nil
 }
 
@@ -150,7 +191,9 @@ func (s *Server) reviveExtPeer(ctx context.Context, stmt directive.Statement, sp
 	}
 	// THE OLD NUMBER POINTS AT THE NEW MOUNT. The mount allocated its own number, and
 	// that one is in `ls` too; what the caller holds is this alias.
-	h.revived = true
 	jrpcChannels.Store(peerKey(spec.sessionID, spec.kind, spec.index), h)
+	noteRevived(ctx, peerAddress(spec.sessionID, spec.kind, spec.index)+" was not connected; the "+spec.extName+
+		" template was started again as a NEW process and re-mounted under the same number, so anything it "+
+		"held in memory is gone.")
 	return h, nil
 }

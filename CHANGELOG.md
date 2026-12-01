@@ -9,6 +9,10 @@
   paragraph nobody wrote). Both surfaces now write only what the edit changed: the `edit ext`
   directive and the panel's own enable toggle. A template with holes is still refused, and
   the reason is stated in `help ext`.
+- **An address that comes back says so.** `mcp:N` is a handle, not a pointer into a live
+  table: a use after the connection died re-establishes it under the same number, and the
+  reply now carries one `Revived:` line. A revived extension is a new process, and a caller
+  that is not told will trust state it no longer has.
 
 ## v0.2.10-rc.2 — 2026-11-30
 

@@ -115,10 +115,6 @@ type jrpcHandle struct {
 	// browser's live signature over it, which is the difference between a URL that
 	// works and one that only works from here.
 	dial jrpc.DialFunc
-	// revived says this handle was re-established by a USE of a dead address rather than
-	// by an `open`. Nothing branches on it yet; it is here so the reply layer can say
-	// "this was brought back" in one place when that lands.
-	revived bool
 	// httpBase is the http:// endpoint the peer was opened through, when it was.
 	// A browser publishes /json/protocol there; a bare ws:// URL has no such
 	// address, and `get <peer> protocol` says so rather than guessing.
