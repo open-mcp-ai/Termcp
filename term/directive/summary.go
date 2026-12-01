@@ -62,30 +62,94 @@ var flagSummaries = map[string]map[string]string{
 		"frame":    "read one JSON-RPC frame; advances only when the frame was complete (valueless)",
 		"since":    "on a peer: the frame history after N — does not consume",
 		"at":       "page inside one frame, named by its number",
-		"offset":   "byte offset inside the frame named by --at",
-		"bytes":    "page size for --at (4 KB default)",
+		"offset":   "where to start: a file read's bytes, or the frame named by --at",
+		"bytes":    "how many bytes this call reads: the frame paged by --at (4 KB default), a file read, or a pipe source",
 		"reader":   "registered reader id to consume from; keeps its own cursor independent of the default reader",
 		"mode":     "on a file read: text (default), hex for bytes, or file to download to --local-path",
 		"local-path": "on a download: where the bytes land, on THIS machine; only with --mode file. `write` refuses it — " +
 			"bytes going in come from --data or a pipeline",
 		"wait":    "spend the whole timeout on an empty window instead of ending it when the stream goes quiet (valueless)",
 		"verify":  "read the bytes back and compare their sha256 to what was written",
-		"depth":   "on a directory read: levels to walk, 1 by default and 5 at most; a SEARCH defaults to 5",
-		"limit":   "on a directory read: entries to return, 200 by default and 2000 at most",
+		"depth":   "on a directory read: levels to walk, 1 by default; a SEARCH walks 5 and stops at 10",
+		"limit":   "on a directory read: entries to return, 200 by default",
 		"name":    "search FILE NAMES: a glob matched against the base name at any depth (`*.log`)",
 		"glob":    "limit which files --grep searches (`*.go`); a pattern with `/` matches the full path",
 		"context": "lines kept around each match, like grep -C: 0 by default and 5 at most",
 	},
+	// THE PROFILE FIELDS ARE SHARED BETWEEN create AND edit, so their tables are empty on
+	// purpose: every flag is answered from sharedFlagSummaries below, and marking the verb
+	// as migrated is what makes `help create` print a table instead of a bare name list.
+	"create": {},
+	"edit":   {},
 }
 
 // FlagSummary returns the one-line summary for one flag of one verb, if it has one.
 func FlagSummary(op, flag string) (string, bool) {
-	byFlag, ok := flagSummaries[op]
-	if !ok {
-		return "", false
+	if byFlag, ok := flagSummaries[op]; ok {
+		if line, ok := byFlag[flag]; ok {
+			return line, true
+		}
 	}
-	line, ok := byFlag[flag]
+	line, ok := sharedFlagSummaries[flag]
 	return line, ok
+}
+
+// sharedFlagSummaries is the table for flags that mean the same thing on more than one
+// verb. `create` and `edit` take the same forty profile fields — a host's `--jump-host`
+// does not change meaning because the entry already existed — and two copies of forty
+// lines is the kind of duplication that ends with one of them being wrong.
+//
+// A VERB'S OWN TABLE STILL WINS, so a verb that means something else by a shared name
+// (`read --grep`, `open --target`) keeps its own line. A verb renders this table only
+// after it has been marked as migrated (an entry in flagSummaries), which is why `create`
+// and `edit` have empty ones.
+var sharedFlagSummaries = map[string]string{
+	// a host profile
+	"name":                 "what it is called: letters, digits, `_` and `-`, up to 64 bytes",
+	"host":                 "address or name of the machine to dial",
+	"user":                 "login user on that machine",
+	"port":                 "SSH port (22 when unset)",
+	"password":             "login password; write-only, never echoed back by ls or get",
+	"private-key":          "key file on THIS machine to authenticate with",
+	"key-passphrase":       "passphrase for --private-key; write-only",
+	"trust-unknown-host":   "accept a host key on first sight (valueless). Without it an unknown key is refused",
+	"known-hosts":          "a known_hosts file to verify the host key against",
+	"dial-timeout-seconds": "how long to wait for the connection and handshake",
+	"proxy":                "SOCKS5 proxy URL to dial the SSH connection through",
+	"description":          "free text for the person reading the host list",
+	"default-shell":        "shell to assume for channels on this host",
+	"default-mode":         "pty or pipe for channels on this host",
+	"default-approval":     "start sessions here with Review on (valueless)",
+	"source":               "copy an existing profile: --source prod --name staging",
+	// a bastion
+	"jump-host":            "a bastion in front of the target; deeper hops exist only in the file shape",
+	"jump-user":            "login user on the bastion",
+	"jump-port":            "SSH port on the bastion",
+	"jump-password":        "password on the bastion; write-only",
+	"jump-private-key":     "key file for the bastion",
+	"jump-key-passphrase":  "passphrase for --jump-private-key; write-only",
+	// an extension
+	"target":               "the connection everything it does travels through; internal = this machine",
+	"targets":              "JSON list of {host} entries — the multi-host form of --target",
+	"command":              "the program it runs, with --mode pipe (a stdio MCP server)",
+	"args":                 "arguments for --command; takes the rest of the line",
+	"url":                  "an HTTP MCP endpoint termcp relays; no process runs here",
+	"headers":              "HTTP headers for --url, as a JSON object",
+	"mode":                 "pipe (a program), pty (a terminal), or a template's own shape",
+	"allow":                "capability whitelist, comma-separated; `help capability` is the vocabulary",
+	"paths":                "path whitelist: a read-only window onto these paths, and nothing outside them",
+	"forwards":             "tunnels that come up with the session, JSON array of {kind, local_port, remote_host, remote_port, via}",
+	"termcp-tool":          "an MCP tool of this server that speaks TERM/1, making the extension routable",
+	"template":             "the TOML a repository ships, holes and all; --values fills them",
+	"values":               "JSON that fills the template's holes; replacing the template keeps them",
+	"resident":             "keep it warm instead of reaping it when idle (valueless)",
+	"idle-timeout":         "seconds idle before reaping. NO DEFAULT: no window means it is never collected",
+	"enabled":              "whether the reconciler starts it at all (valueless)",
+	"notes":                "free text shown in the extension list",
+	"restart":              "edit ext: tear the session down so the new script runs (valueless)",
+	// the file shapes
+	"op":         "`create <session> file`: link, and nothing else (mkdir is the default action)",
+	"link-path":  "create <session> file --op link: the link being made",
 }
 
 // HasSummaries reports whether a verb has a summary table at all, which is the

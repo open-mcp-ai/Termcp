@@ -113,7 +113,9 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 		// question that was asked — with the entry cap and depth the caller passed, so
 		// a repository with a checked-in dependency tree does not arrive whole.
 		if errors.Is(err, filesftp.ErrIsDirectory) {
-			listing, lerr := sftpCli.ListDir(remotePath, dirLimit(args), searchDepth(args))
+			// ONE LEVEL BY DEFAULT, because "what is in this directory" is the question a
+			// listing answers; a SEARCH is the one that walks (see searchDepth).
+			listing, lerr := sftpCli.ListDir(remotePath, dirLimit(args), dirDepth(args))
 			if lerr != nil {
 				return fileErr(lerr, remotePath), nil
 			}
@@ -203,7 +205,7 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 	return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent(b.String())}}, true
 }
 
-// dirLimit and dirDepth read the two sizes a directory listing takes.
+// dirLimit and dirDepth read the two sizes a directory LISTING takes.
 //
 // THEY ARE THE CALLER'S, WITH A DEFAULT AND NO CEILING. `--limit` bounds how many rows
 // come back and `--depth` how many levels are walked; a caller that names a number gets
@@ -212,6 +214,11 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 // already handled twice over: the reply says what was withheld (`truncated`,
 // `directories_not_walked`), and the slot's byte window bounds what lands in a context.
 // A ceiling on top of a report is a second opinion the caller cannot argue with.
+//
+// A SEARCH IS THE OTHER SHAPE and keeps its own default and ceiling (searchDepth): it is
+// asked to find something, so stopping at one level would answer "0 matches" about a tree
+// that has them. Two shapes, two functions — passing one of them for both is what made
+// `read <dir>` walk five levels while the help page promised one.
 func dirLimit(args map[string]any) int {
 	n := int(getFloat64(args, "limit", 0))
 	if n <= 0 {

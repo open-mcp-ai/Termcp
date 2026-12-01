@@ -270,6 +270,10 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 	// driving a browser. Both pages are written as a choice ("use this one when …").
 	case "file", "files", "sftp", "transfer", "download", "upload", "copy":
 		return filePage, true
+	// THE NUMBERS A CALLER HITS ARE A PAGE TOO: they were scattered across a dozen help
+	// entries, and the caller that needs one is the one that just ran into it.
+	case "limits", "limit", "ceiling", "ceilings", "quota", "quotas", "budget", "budgets":
+		return limitsPage, true
 	case "cdp", "browser", "chrome", "devtools":
 		return cdpPage, true
 	// `examples` IS THE WORD PEOPLE AND MODELS REACH FOR, and "practice" in English reads
@@ -331,6 +335,7 @@ var topicLines = []struct{ name, what string }{
 	{"review", "the gate that can hold your call until a person decides"},
 	{"events", "extension events — what a term-only surface cannot subscribe to"},
 	{"reply", "what a status code or a header means for your next move"},
+	{"limits", "the numbers this server enforces — which are walls, which are defaults"},
 	{"best-practices", "the shapes that work, measured, + three whole jobs (aka practice, examples)"},
 	{"capability", "the names an extension's gate is written in — the --allow vocabulary"},
 }

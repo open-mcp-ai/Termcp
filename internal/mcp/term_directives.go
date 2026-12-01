@@ -455,6 +455,14 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			if mode, ok := stmt.Flag("mode"); ok {
 				flags["mode"] = mode
 			}
+			// `--bytes N` BOUNDS THE READ. It already means exactly this one shape over —
+			// `read … file … --bytes 5 | write …` moves 5 bytes — so accepting it here and
+			// returning the whole file answered a different question than the one asked,
+			// and the caller had no way to tell: 5 was asked for, everything came back.
+			// `read` has no `--length`, so there is no second spelling to disambiguate.
+			if n, ok := stmt.Flag("bytes"); ok {
+				flags["length"] = n
+			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		}
 		// A REGISTRY HANDLE IS ALWAYS A FRAME SOURCE; A SHELL IS BYTES UNLESS ASKED.
@@ -592,11 +600,18 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// Only create reaches here: a file is made with mkdir, or as a symlink when
 			// --target names what it points at.
 			//
-			// THE LINK GROUP NEEDS AN --op AS WELL AS THE ACTION, and the caller should not
-			// have to supply one: --target already says this is a symlink, so requiring
-			// `--op symlink` too would be a second way to say the same thing. Note the
-			// argument order flips going in: the node's key is the LINK path and --target
-			// is what it points at, while the handler calls those link_path and target.
+			// `--op` NAMES EXACTLY ONE WORD HERE (link), and saying so is what stops the
+			// other words from being accepted: `--op mkdir` happened to work because
+			// mkdir IS the default action, while `--op rename` or `--op delete` — the
+			// words a caller guesses from what it wants — were accepted and then made a
+			// directory instead. The answer lists where each of them actually lives.
+			if op, ok := stmt.Flag("op"); ok && op != "link" {
+				return []envelope.Slot{badRequest(stmt, "`create <session> file` takes one --op: link "+
+					"(a hard link, with --target naming the file that already exists). Without --op it makes a "+
+					"directory; --target alone makes a SYMLINK. Everything else that changes a file is `write "+
+					"<session> file <path> --op chmod|chown|chtimes|truncate|statvfs`, and removing one is `rm "+
+					"<session> file <path>`. Got --op "+quoteOrDash(op)+".")}
+			}
 			action := "mkdir"
 			flags := map[string]string{"action": action, "remote-path": stmt.Key}
 			if target, ok := stmt.Flag("target"); ok {

@@ -214,3 +214,38 @@ func TestGrepLimitCapsTheMatches(t *testing.T) {
 // grepMatch is a real match: the marker followed by a digit, which the echoed command
 // line (marker-line-$i) is not.
 var grepMatch = regexp.MustCompile(`marker-line-[0-9]`)
+
+// `create <session> file --op` NAMES ONE WORD, AND THE OTHERS ARE REFUSED BY NAME.
+//
+// `--op mkdir` happened to work because mkdir IS the default action, so the flag
+// looked general; `--op rename` and `--op delete` — the words a caller guesses from
+// what it wants — were accepted and then made a DIRECTORY. A wrong action that
+// reports success is the one failure a caller cannot recover from, because the path
+// it named now exists and the thing it asked for does not.
+func TestCreateFileTakesOnlyTheLinkOp(t *testing.T) {
+	s := newTestServer(t)
+	h := openPty(t, s)
+	defer termText(t, s, map[string]any{"cmd": "close " + h})
+	sid := strings.SplitN(h, ":", 2)[0]
+	dir := t.TempDir()
+
+	for _, op := range []string{"rename", "delete", "mkdir"} {
+		got := termText(t, s, map[string]any{"cmd": "create " + sid + " file " + filepath.Join(dir, op) + " --op " + op})
+		if !strings.HasPrefix(got, "TERM/1 400") || !strings.Contains(got, "takes one --op: link") {
+			t.Errorf("`--op %s` was not refused by name:\n%s", op, got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, op)); err == nil {
+			t.Errorf("`--op %s` created something anyway", op)
+		}
+	}
+
+	// THE WORDS THAT DO EXIST STILL WORK: no --op makes a directory, --target makes a
+	// symlink, and both are what the refusal points at.
+	plain := filepath.Join(dir, "made")
+	if got := termText(t, s, map[string]any{"cmd": "create " + sid + " file " + plain}); !strings.HasPrefix(got, "TERM/1 2") {
+		t.Fatalf("a plain create was refused:\n%s", got)
+	}
+	if fi, err := os.Stat(plain); err != nil || !fi.IsDir() {
+		t.Errorf("a plain create did not make a directory: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -1710,7 +1711,20 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// concludes opposite things about the same missing verb depending on
 			// whether it asked for help first. Nothing is a resource here; the caller
 			// named a directive this build does not have, which is a bad request.
-			return envelope.Slot{Code: 400, Headers: map[string]string{"Path": stmt.Path, "Error-Code": "unknown_directive"},
+			//
+			// THE SUGGESTION COMES FROM THE SAME PLACE, which is the point: `conect`
+			// answered "Hint: did you mean connect?" while `help conect` — the line a
+			// caller types exactly BECAUSE it is unsure of the spelling — answered
+			// nothing but the word back. Asking the parser rather than growing a second
+			// matcher here is what keeps the two answers from disagreeing later.
+			headers := map[string]string{"Path": stmt.Path, "Error-Code": "unknown_directive"}
+			if _, perr := directive.Parse(stmt.Args[0]); perr != nil {
+				var derr *directive.Error
+				if errors.As(perr, &derr) && derr.Hint != "" {
+					headers["Hint"] = derr.Hint
+				}
+			}
+			return envelope.Slot{Code: 400, Headers: headers,
 				Body: "unknown directive: " + stmt.Args[0]}
 		}
 		body := op.Usage + "\n"

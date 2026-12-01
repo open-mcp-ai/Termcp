@@ -463,13 +463,14 @@ parsing terminal output from a run ls. It is the same call either way: a caller 
 does not know whether its path is a file or a directory does not have to find out.
 
   read a1f3 file /srv/app                 the entries of one directory
-  read a1f3 file /srv/app --depth 2       two levels, cap 5
-  read a1f3 file /srv/app --limit 500     more rows, cap 2000
+  read a1f3 file /srv/app --depth 2       two levels down
+  read a1f3 file /srv/app --limit 500     more rows
   read a1f3 file /C:/tc/a.txt             Windows absolute path (POSIX wire form)
 
---limit (default 200) bounds the rows and --depth (default 1) the levels walked.
-Whatever the caps withheld is COUNTED in the reply, because "nothing is there" and
-"you are not being shown" have to read differently.
+--limit (default 200) bounds the rows and --depth (default 1) the levels walked. Neither
+has a ceiling: a caller that names a number gets that number. Whatever the sizes
+withheld is COUNTED in the reply, because "nothing is there" and "you are not being
+shown" have to read differently.
 
 SEARCHING A TREE IS THE SAME CALL (#357). --grep searches FILE CONTENTS and --name
 searches FILE NAMES, on one file or on a directory:
@@ -484,7 +485,9 @@ The match happens HERE, over the bytes SFTP hands back: there is no remote grep 
 no rg, so a POSIX host and a Windows one answer in the same shape — path:line:text
 for a hit and path-line-text for context, the delimiters grep has always used — and
 a host that has rg behaves exactly like one that does not. A directory search walks
---depth levels (default 5, cap 10) and --limit entries (default 200); a file bigger
+--depth levels (default 5, cap 10 — deeper than a listing's 1, because stopping where a
+listing stops would answer "0 matches" about a tree that has them) and --limit entries
+(default 200); a file bigger
 than 1 MiB, a binary file, and a file your session's paths rule refuses are each
 NAMED in the closing line rather than silently skipped, because "no match" and "did
 not look" must never arrive in the same shape.
@@ -1177,17 +1180,40 @@ THE NOUN IS PART OF THE ADDRESS, not a separate flag: what hangs off a session i
 addressed <session> <kind> <key>. Omitting the kind means channels, whose key is the
 index — so a1f3:1 and a1f3 1 are the same node.
 
-` + "`ls <peer>` asks the peer, not a cache: a tab list one navigation stale would\nhand out target ids that no longer attach." + lsChannelsNote
+` + "`ls <peer>` asks the peer, not a cache: a tab list one navigation stale would\nhand out target ids that no longer attach." + lsChannelsNote + lsColumnsNote
+
+// lsColumnsNote says what a column is and what `--all` means, because both are read as
+// data: a dash in the address column is the difference between "copy this" and "open it
+// first", and `--all` is four different questions on four different verbs.
+const lsColumnsNote = `
+
+THE COLUMNS ARE NAME, STATE, ADDRESS, NOTES, and a dash is a fact rather than a blank:
+it means there is nothing of that kind to report. On ` + "`ls ext`" + ` an extension that is not
+mounted has no address, so its column is a dash and its next call is ` + "`open ext <name>`" + ` —
+the row that does carry an address is the one ` + "`call`" + `, ` + "`get … tools`" + ` and the extension's
+own tool form accept verbatim.
+
+--all MEANS "THE WHOLE COLLECTION, OR THE WHOLE PAGE", and which one it is belongs to the
+verb:
+  ls, ls <session>   include what has EXITED (a channel or session that ended is still
+                     on disk and still readable — that is the archive; a plain listing
+                     folds it away and reports the count so the rows you use stay visible)
+  ls ext             lift the ten-row view; the cap is a view, not a limit on what is
+                     addressable by name
+  get host|ext       the full manual for one entry instead of the summary
+  help <node>        the reference page, flag by flag, instead of the verbs
+A VERB WITH NO --all REFUSES THE WORD rather than accepting one that changes nothing:
+` + "`read --all`" + ` is "unknown flag for read", because a flag that parses and does nothing
+answers a different question than the one asked.`
 
 const lsChannelsNote = `
 
 FINISHED CHANNELS ARE FOLDED, and the listing says how many. open --argv per
 command is an ordinary way to work and each one leaves a channel behind that stays
 readable, so a plain listing grows into a wall the caller has to read past to find the
-one it is using. They are not gone: ls --all lists them, their addresses still read,
-and the last line of a folded listing names the count — a listing that dropped them in
-silence would read as "those channels are gone" and the caller would stop looking for
-output it still has.`
+one it is using. They are not gone: their addresses still read, and the last line of a
+folded listing names the count — a listing that dropped them in silence would read as
+"those channels are gone" and the caller would stop looking for output it still has.`
 
 const getDetail = `Describe one node: a session, one of its channels, or a peer.
 
@@ -1231,6 +1257,13 @@ WHY THE PROTOCOL IS ASKED FOR rather than remembered: a hardcoded method table i
 second truth, and it drifts silently the moment the browser updates — a caller fills
 in parameters that no longer exist and reads the resulting error as their own fault.
 The browser publishes its own signature; this reads it.
+
+A BASTION IS PART OF THE ENTRY AND IS PRINTED WITH IT. get host <name> answers the
+profile's connection fields plus jump: {host, port, user, …} when one is configured, and
+the jump block nests for a chain. A deeper chain is not expressible as --jump-* flags
+(a second bastion exists only in the imported file shape), which is exactly why it is
+printed: an entry that reaches its target through two hops and reports one looks
+complete, and the next diagnosis starts from the wrong machine.
 
 get task <id> TAKES NO SESSION: a transfer belongs to the process, not to a session
 handle, and the caller may have no handle left by the time it asks. The wait is the
@@ -1495,6 +1528,16 @@ and a name that works only while exactly one template happens to define it is st
 the caller cannot see. "ls alias" lists all three sources under their own headings.
 An alias may not take a directive's name, and a dot name belongs to an extension.
 
+create <session> file <path> IS THREE THINGS, and the flag says which:
+
+  create a1f3 file /srv/app          a DIRECTORY (mkdir, the default)
+  create a1f3 file /srv/app --target /srv/releases/1.2   a SYMLINK to it
+  create a1f3 file /srv/1.2 --target /srv/releases/1.2 --op link   a HARD LINK
+
+--op has exactly one word here, link. Everything else that changes a file is on
+write <session> file <path> --op chmod|chown|chtimes|truncate|statvfs, and removing one
+is rm <session> file <path>.
+
 WRITES ARE GATED. Host writes depend on startup configuration: an instance started
 without --mcp-manage-ssh-configs answers 403 and names that flag, because only the
 operator can enable it. Read-only host operations stay available either way.`
@@ -1640,6 +1683,20 @@ fields are all editable afterwards.
   --forwards                tunnels that come up and go down with the session
 A template that declares none of these is refused: an empty container can never do
 anything, so it is not worth storing.
+
+A "SKILLS TREE" IS NOT A KIND, it is --paths onto a directory of files: the extension
+is a read-only SFTP window, and the skills are the files in it. Nothing else has to be
+declared, and a read of one of its files is how a caller reads one.
+
+A FIELD THIS BUILD DOES NOT KNOW IS LEFT ALONE. config.toml is a document, not a dump
+of this struct: an edit writes only what the edit changed, so a table another consumer
+keeps there — [dsh] and its plugin list, a field a newer termcp wrote — survives a
+create and an edit alike. Two things it does NOT survive: a template
+replaced with --template replaces the whole document (re-apply your table after an
+upgrade), and a comment or a key order goes on the first write, because the file is
+rewritten from its values. A template with holes is refused by an edit for the same
+reason a hole cannot be written: the value belongs in config.local.toml, which is what
+--values is for.
 
 The action can be written either way: ext --action list, or ext list. The bare
 word is the same thing and is what the usage line shows; --action is the

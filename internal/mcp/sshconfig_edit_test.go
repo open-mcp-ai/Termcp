@@ -225,8 +225,12 @@ func TestProfileHelpAdvertisesTheFormatTheStoreAccepts(t *testing.T) {
 	// and the tool description that used to carry it is gone with the specialised
 	// surface. It now lives in `help profile`, reached on request: it is a page of
 	// text, not a rule the model needs before every call.
+	//
+	// THE PAGE IS OPT-IN: `help create` answers the flag table now (which flag takes
+	// what), and the detail — the file shape below — is `--all`. The assertion follows
+	// the text to where it moved instead of pinning it to the shorter answer.
 	s := newTestServer(t)
-	help := termText(t, s, map[string]any{"cmd": "help create"})
+	help := termText(t, s, map[string]any{"cmd": "help create --all"})
 	for _, want := range []string{
 		"[[connections]]",
 		`kind = "remote"`,

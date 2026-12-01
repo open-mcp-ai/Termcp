@@ -13,6 +13,16 @@
   table: a use after the connection died re-establishes it under the same number, and the
   reply now carries one `Revived:` line. A revived extension is a new process, and a caller
   that is not told will trust state it no longer has.
+- **The sizes a read takes are the sizes the code has.** A directory listing walks one level
+  and a search walks five and stops at ten — the page said one number for both. The listing's
+  own trailer no longer promises ceilings that were removed, and `--bytes` bounds a file read
+  instead of being accepted and ignored. `help limits` is new: the numbers in one page, each
+  pinned against the constant that enforces it.
+- **`help <misspelt word>` suggests the one meant**, with the same hint the bare word gets;
+  `help create` prints one line per flag instead of a bare name list (41 names had no meaning
+  anywhere); `help ls` says what a dash in a column means and what `--all` is on each verb;
+  `create <session> file --op` names the one word it takes instead of accepting any word and
+  making a directory.
 
 ## v0.2.10-rc.2 — 2026-11-30
 
