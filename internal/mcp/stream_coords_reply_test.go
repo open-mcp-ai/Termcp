@@ -9,12 +9,25 @@ import (
 // streamOnlyScript prints stdout only, then stderr only, with a pause between so the
 // two land in separate write spans — a pipe command that exits immediately can lose
 // its last frame to the transport's drain race.
+// AN EMPTY `err` WRITES NOTHING TO STDERR, and that is what makes a test able to assert
+// about an empty stderr at all. With the write in place, "read stderr now and expect
+// zero" was a race against the script's own 300ms sleep: on a loaded runner the sleep
+// expired before the read arrived and the assertion measured the machine (windows leg,
+// run 46566081320). A property about an empty stream does not need a non-empty one to
+// exist somewhere else in the script.
 func streamOnlyScript(out, err string, tailMs int) string {
-	if runtime.GOOS == "windows" {
-		return `[Console]::Out.WriteLine('` + out + `'); Start-Sleep -m 300; ` +
-			`[Console]::Error.WriteLine('` + err + `'); Start-Sleep -m ` + itoa(tailMs)
+	errPart := ""
+	if err != "" {
+		if runtime.GOOS == "windows" {
+			errPart = `Start-Sleep -m 300; [Console]::Error.WriteLine('` + err + `'); `
+		} else {
+			errPart = `sleep 0.3; echo ` + err + ` >&2; `
+		}
 	}
-	return `echo ` + out + `; sleep 0.3; echo ` + err + ` >&2; sleep 0.` + itoa(tailMs/100)
+	if runtime.GOOS == "windows" {
+		return `[Console]::Out.WriteLine('` + out + `'); ` + errPart + `Start-Sleep -m ` + itoa(tailMs)
+	}
+	return `echo ` + out + `; ` + errPart + `sleep 0.` + itoa(tailMs/100)
 }
 
 func itoa(n int) string {
@@ -100,7 +113,7 @@ func TestAFilteredReadAddressesItsOwnStream(t *testing.T) {
 // here" beside an empty body and could not tell that from "you have already read all
 // the stderr there is". `*/0` says the one thing that is true.
 func TestAnEmptyStreamReportsZeroBytes(t *testing.T) {
-	s, _, shellID := startPipeStdioSession(t, streamOnlyScript("ONLY-OUT", "unused", 300))
+	s, _, shellID := startPipeStdioSession(t, streamOnlyScript("ONLY-OUT", "", 300))
 	waitForOutput(t, s, shellID, "ONLY-OUT")
 
 	got := termText(t, s, map[string]any{
