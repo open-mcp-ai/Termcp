@@ -249,6 +249,39 @@ func TestExtensionUpdatePatchSemantics(t *testing.T) {
 	}
 }
 
+// THE REAL ENTRANCE: an author's document carries a table this build does not model
+// — dsh keeps its plugin list in `[dsh]`, a newer termcp may keep a field this build
+// has never heard of — and an edit must not delete it.
+//
+// The store's own tests pin the mechanism; this one pins the path an author actually
+// takes, because the bug was never in the store alone: the update handler loaded the
+// extension, changed one field, and wrote the whole struct back.
+func TestAnUpdateKeepsAForeignTableInTheDocument(t *testing.T) {
+	s := newExtensionTestServer(t)
+	src := "target = \"internal\"\nenabled = false\npaths = [\"/tmp\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	if err := s.extensions.Store().SaveTemplate("demo", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+
+	callExtension(t, s, map[string]any{"action": "update", "name": "demo", "enabled": true})
+
+	raw, err := s.extensions.Store().Template("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"[dsh]", `plugins = ["a"]`, "enabled = true"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("the update lost %q:\n%s", want, raw)
+		}
+	}
+	// AND IT INVENTED NOTHING: no rows/cols, no notes paragraph.
+	for _, unwanted := range []string{"rows", "cols", "notes"} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Errorf("the update invented %q:\n%s", unwanted, raw)
+		}
+	}
+}
+
 // TestExtensionDelete pins that a deleted extension is gone from get.
 func TestExtensionDelete(t *testing.T) {
 	s := newExtensionTestServer(t)

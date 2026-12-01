@@ -505,6 +505,44 @@ func TestExtensionUpdate(t *testing.T) {
 	}
 }
 
+// TestExtensionToggleKeepsTheAuthorsDocument is the reported bug, at the entrance that
+// reported it: the panel's enable switch sends `{"enabled":true}` and nothing else.
+//
+// The document may carry a table this build does not model (`[dsh]` is dsh's plugin
+// list) and a field a newer termcp wrote. Writing the struct back deleted them, and
+// added `rows = 0` plus a preset notes paragraph the author never wrote — silently, on
+// one click.
+func TestExtensionToggleKeepsTheAuthorsDocument(t *testing.T) {
+	h := extensionTestHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	src := "target = \"internal\"\nenabled = false\npaths = [\"/srv/\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	if err := h.Extensions.Store().SaveTemplate("demo", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := callExtension(t, mux, http.MethodPut, "/api/extensions/demo", `{"enabled":true}`); code != http.StatusOK {
+		t.Fatalf("toggling the extension = %d, want 200", code)
+	}
+
+	raw, err := h.Extensions.Store().Template("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := string(raw)
+	for _, want := range []string{"[dsh]", `plugins = ["a"]`, "enabled = true"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("the toggle lost %q:\n%s", want, after)
+		}
+	}
+	for _, unwanted := range []string{"rows", "cols", "notes"} {
+		if strings.Contains(after, unwanted) {
+			t.Errorf("the toggle invented %q:\n%s", unwanted, after)
+		}
+	}
+}
+
 // TestExtensionDelete pins that a delete reaches the store the reconciler reads,
 // so the card the author removed is gone from the panel's own list.
 func TestExtensionDelete(t *testing.T) {

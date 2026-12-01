@@ -476,11 +476,14 @@ func (h *Handler) handleUpdateExtension(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
+	before := extensions.DocMap(ext)
 	if err := extensions.ApplyArgs(ext, args, true); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := extensions.SaveStruct(h.Extensions.Store(), ext); err != nil {
+	// A DIFFERENCE, NOT THE WHOLE STRUCT: an update must not delete the keys this build
+	// does not model (extensions.SaveUpdate).
+	if err := extensions.SaveUpdate(h.Extensions.Store(), ext, before); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

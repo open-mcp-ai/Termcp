@@ -212,10 +212,13 @@ func (s *Server) handleExtensionUpdate(ctx context.Context, request mcp.CallTool
 		}
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
+	before := extensions.DocMap(ext)
 	if err := extensions.ApplyArgs(ext, args, true); err != nil {
 		return extensionSaveError(err), nil
 	}
-	if err := extensions.SaveStruct(s.extensions.Store(), ext); err != nil {
+	// A DIFFERENCE, NOT THE WHOLE STRUCT: a template may carry keys this build does not
+	// model (extensions.SaveUpdate).
+	if err := extensions.SaveUpdate(s.extensions.Store(), ext, before); err != nil {
 		return extensionSaveError(err), nil
 	}
 	return extensionSaved(s, ext)

@@ -2,9 +2,12 @@ package extensions
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 // This file is the single authoring layer. Both callers that write an
@@ -154,25 +157,90 @@ func ApplyArgs(ext *Extension, args map[string]any, update bool) error {
 	// recipe before the URL is known, so a create that names an endpoint described a
 	// program it does not run. ApplyDefaults asks isPresetNotes as well, and this
 	// line covers the update path, where defaults are deliberately not re-merged.
-	if update && !hasOpt(args, "notes") && isPresetNotes(ext.Notes) {
+	if update && !hasOpt(args, "notes") && strings.TrimSpace(ext.Notes) != "" && isPresetNotes(ext.Notes) {
 		ext.Notes = PresetNotes(ext)
 	}
 	ext.Normalize()
 	return nil
 }
 
-// SaveStruct validates and persists an extension as a struct, for a template with
-// no holes. It is the one write path both authoring surfaces use, so a template the
-// WebUI accepts is a template the MCP tool accepts, and vice versa.
+// SaveStruct validates and persists an extension as a struct. It is the CREATE path:
+// a new extension has no document to preserve, so the struct IS the document.
 //
-// A TEMPLATE WITH HOLES DOES NOT COME THROUGH HERE. Its document carries the holes,
-// which a struct cannot represent; those are written by Store.SaveTemplate and
-// filled by Store.SetValues.
+// AN UPDATE GOES THROUGH SaveUpdate BELOW, because there IS a document — one that may
+// carry holes (written by SaveTemplate plus SetValues) and keys this build does not
+// model. Overwriting it with the struct deletes both.
 func SaveStruct(store *Store, ext *Extension) error {
 	if err := ext.Validate(); err != nil {
 		return err
 	}
 	return store.Save(ext)
+}
+
+// DocMap renders an extension the way the document stores it, as a map, or nil when it
+// cannot be rendered.
+//
+// IT IS A SNAPSHOT TO TAKE BEFORE THE CALLER'S ARGUMENTS ARE APPLIED. Normalize
+// rewrites slices and maps in place, so keeping a copy of the struct and comparing
+// afterwards would compare an object with itself; the map is decoded from the
+// marshalled form, so nothing is shared.
+//
+// NIL IS NOT AN EMPTY DOCUMENT, and SaveUpdate refuses on it: a snapshot that failed
+// would make every key look new, which is the whole-struct write this exists to
+// replace.
+func DocMap(e *Extension) map[string]any {
+	data, err := toml.Marshal(e)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	return doc
+}
+
+// SaveUpdate persists what an update ACTUALLY CHANGED: the difference between the
+// document as it was loaded (before) and the extension as it now stands.
+//
+// WRITING THE WHOLE STRUCT INSTEAD IS THE BUG THIS REPLACES. It deleted every key this
+// build does not model — `[dsh]`, a field a newer termcp wrote — and added every zero
+// value the struct happened to hold: `rows = 0`, `cols = 0`, and a preset `notes`
+// paragraph the author never wrote. All of it silently, on the one write an author
+// reaches for most (a UI toggle).
+//
+// A DIFF IS ALSO MORE CORRECT ABOUT DERIVED CHANGES. `--url` on a stored stdio
+// template drops the command it no longer runs (ApplyArgs), and that clear is not one
+// of the keys the caller named — a "named keys only" write would leave `command`
+// beside `url` and the extension would stop validating on the next load. A diff carries
+// it because it is a real difference.
+func SaveUpdate(store *Store, ext *Extension, before map[string]any) error {
+	if err := ext.Validate(); err != nil {
+		return err
+	}
+	if before == nil {
+		// Refused rather than approximated: with no snapshot every key would look new
+		// and this would write the whole struct, deleting what it cannot see.
+		return fmt.Errorf("extension %q: the stored template could not be read back, so an edit cannot be written as a difference", ext.Name)
+	}
+	now := DocMap(ext)
+	if now == nil {
+		return fmt.Errorf("extension %q: encoding the edit failed", ext.Name)
+	}
+	changed := make(map[string]any, len(now))
+	for k, v := range now {
+		if old, ok := before[k]; !ok || !reflect.DeepEqual(old, v) {
+			changed[k] = v
+		}
+	}
+	// A KEY THAT LEFT THE DOCUMENT WAS CLEARED, and a nil in the patch is how the
+	// store spells "remove this line" — an empty string would be a value.
+	for k := range before {
+		if _, ok := now[k]; !ok {
+			changed[k] = nil
+		}
+	}
+	return store.Patch(ext.Name, changed)
 }
 
 // targetEntryKeys is the whole vocabulary of a targets object, in the order the

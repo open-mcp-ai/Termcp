@@ -461,23 +461,20 @@ func (s *Store) List() ([]string, error) {
 	return names, nil
 }
 
-// Save writes an extension as a struct — the path for a template that has no holes,
-// where the struct IS the document.
+// Save writes an extension as a struct — the path for a NEW extension, where the
+// struct IS the whole document because there was no document before it.
 //
-// A TEMPLATE WITH HOLES IS NOT SAVED THIS WAY. Marshalling a struct would write the
-// filled values into the template and delete the holes, so the next template update
-// could not change them and the installation's values would be baked in. That path is
-// SaveTemplate (the document) plus SetValues (the values); asking for this one is a
-// programming error, and saying so is cheaper than losing a template.
+// AN EXISTING DOCUMENT IS NOT WRITTEN THIS WAY: it can carry what a struct cannot
+// represent, and marshalling would delete it. Store.Patch is that path and carries the
+// reasoning; the hole half of it is refused by the helper below.
 func (s *Store) Save(e *Extension) error {
 	e.Normalize()
 	if err := e.Validate(); err != nil {
 		return err
 	}
 	if existing, err := s.Template(e.Name); err == nil {
-		if _, written, err := TemplateOf(existing); err == nil && len(written) > 0 {
-			return fmt.Errorf("extension %q is a template with values (%s): edit it as a document and set its values",
-				e.Name, strings.Join(braceAll(written), ", "))
+		if err := refuseHoledTemplate(e.Name, existing); err != nil {
+			return err
 		}
 	}
 	if err := s.save(e); err != nil {
@@ -486,6 +483,90 @@ func (s *Store) Save(e *Extension) error {
 	// ANNOUNCED WITHOUT ANY LOCK HELD: the subscriber reads the template back through
 	// this same store, and a callback under a lock is what this file must never do.
 	s.notifyChange(e.Name)
+	return nil
+}
+
+// refuseHoledTemplate is the one rule both struct-shaped writes share: a hole is a
+// value THIS installation supplies, so a write that marshals a struct into the recipe
+// would bake it in — and the next template update could not change it.
+func refuseHoledTemplate(name string, document []byte) error {
+	_, written, err := TemplateOf(document)
+	if err != nil || len(written) == 0 {
+		return nil
+	}
+	return fmt.Errorf("extension %q is a template with values (%s): edit it as a document and set its values",
+		name, strings.Join(braceAll(written), ", "))
+}
+
+// Patch writes the keys a caller NAMED onto the document that is already there.
+//
+// THE DOCUMENT IS NOT THE STRUCT, and this is the third place that says so. Parse
+// leaves an unknown top-level key alone on purpose ("the file may be one a newer
+// termcp wrote, and 'this build is older than the file' must not be reported as 'the
+// file is broken'"), and Save refuses a template with holes because a struct cannot
+// represent one. A struct cannot represent an unknown key either — so a write that
+// re-marshals the struct deletes what it cannot see, which is the same file saying one
+// thing and the extension doing another.
+//
+// THE CHANGE IS A MAP, NOT A STRUCT, for the same reason: only the keys the caller's
+// edit produced are touched, so nothing this build does not model is rewritten and no
+// zero value it happens to hold is invented (rows = 0, a preset notes nobody asked
+// for). A nil value means the caller cleared that key, which is how the document
+// spells "remove this line".
+//
+// WHAT THIS COSTS: comments and key order, because the document is read into a map.
+// They already went on the path this replaces, and a TOML writer that keeps them is a
+// dependency decision rather than a line of code.
+func (s *Store) Patch(name string, changed map[string]any) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	p, err := s.configPath(name)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("extension %q %w", name, ErrNotFound)
+		}
+		return err
+	}
+	// THE SAME REFUSAL Save MAKES, for the same reason (refuseHoledTemplate).
+	if err := refuseHoledTemplate(name, data); err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("extension %q: %w", name, err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	for k, v := range changed {
+		if v == nil {
+			delete(doc, k)
+			continue
+		}
+		doc[k] = v
+	}
+	out, err := toml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("marshal extension: %w", err)
+	}
+	// THE FILE IS THE ONLY COPY, so the result is parsed before it replaces it: a
+	// value the encoder accepted and the decoder does not would leave an extension
+	// that cannot be read at all.
+	if _, err := Parse(out); err != nil {
+		return fmt.Errorf("extension %q: this edit would not read back: %w", name, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(p, out); err != nil {
+		return err
+	}
+	s.notifyChange(name)
 	return nil
 }
 

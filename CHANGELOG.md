@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **An edit to an extension no longer deletes what this build does not model.** `config.toml`
+  is a document and the extension is a projection of it, so writing the whole struct back
+  dropped every key the struct cannot see — another consumer's `[dsh]` table, a field a newer
+  termcp wrote — and added every zero value it happened to hold (`rows = 0`, a preset `notes`
+  paragraph nobody wrote). Both surfaces now write only what the edit changed: the `edit ext`
+  directive and the panel's own enable toggle. A template with holes is still refused, and
+  the reason is stated in `help ext`.
+
 ## v0.2.10-rc.2 — 2026-11-30
 
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
