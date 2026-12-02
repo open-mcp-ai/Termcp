@@ -39,7 +39,12 @@ func TestAnAddressWhoseConnectionDiedComesBackWithTheSameNumber(t *testing.T) {
 	dieTheConnection(addr)
 
 	got := termText(t, s, map[string]any{"cmd": "get " + addr + " tools"})
-	if strings.Contains(got, "404") || strings.Contains(got, "names nothing") {
+	// THE STATUS, NOT A SUBSTRING OF THE BODY. `404` also appears inside a port number in
+	// the Revived line (ws://127.0.0.1:1404), so a body search reported "the address was
+	// not brought back" for a reply that brought it back perfectly — the test failed on
+	// which port the fixture happened to get. `names nothing` stays as a body check
+	// because it is a phrase this refusal owns.
+	if strings.HasPrefix(got, "TERM/1 404") || strings.Contains(got, "names nothing") {
 		t.Fatalf("the remembered address was not brought back:\n%s", got)
 	}
 	if !strings.Contains(got, "read_file") {
