@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A picture the byte budget took says so, and says what to raise.** An image block over
+  `total_bytes_limit` was dropped in silence, so the reply was byte-for-byte what a client
+  that cannot render image blocks receives — a folded line naming the frame. `call <peer>
+  <tool>` returning an image therefore looked like a client limitation, and the line's own
+  advice (`read … --raw`) answers with base64 text, which is not a picture. The drop now
+  carries a `Media:` header naming the media, its size, the limit it missed and the
+  `total_bytes_limit` that would deliver it, and the folded line stops pointing at the text
+  door. Under the default 32768 this was every real photograph, not an edge case.
 - **The pool keeps one session per host even when two calls arrive together.** The front page
   promised it and `ls` showed two: `run use:<host> $1` and the `{"run": …, "session":
   "use:<host>"}` shortcut are two doors to one intent, and a lookup followed by a create with
