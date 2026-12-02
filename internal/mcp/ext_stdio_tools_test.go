@@ -51,9 +51,16 @@ done
 
 // stdioMCPExtension creates and opens an extension whose channel runs the stub, and
 // returns the channel handle a caller holds.
-func stdioMCPExtension(t *testing.T, s *Server, name string) string {
+//
+// THE STUB IS A PARAMETER with a default, because a second stub is how a test says what
+// its server publishes: a shared one would make every case that needs `prompts/list`
+// depend on the tool-table test's fixture.
+func stdioMCPExtension(t *testing.T, s *Server, name string, body ...string) string {
 	t.Helper()
 	script := writeScript(t, stdioMCPStub)
+	if len(body) > 0 {
+		script = writeScript(t, body[0])
+	}
 	callExtension(t, s, map[string]any{
 		"action": "create", "name": name, "target": "internal",
 		"command": "sh", "args": []any{script}, "enabled": true,

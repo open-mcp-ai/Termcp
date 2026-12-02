@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A prompt is readable, and the frame a server sends you is yours to answer.** MCP had one
+  word here: `get <addr> tools` / `call <addr> <tool> {…}`. The other half — `prompts/list`,
+  `prompts/get`, a template the server expands into messages — could only be reached by
+  hand-writing the JSON-RPC envelope, so it was reached by nobody. `get <addr> prompts`
+  lists them and `get <addr> prompts <name> '{"arg":"v"}'` reads one, on both addresses
+  that can have them (a mounted `mcp:N` peer and an extension's stdio MCP channel); roles
+  are kept and the envelope is not.
+- **`read <channel> --frame` works on a channel that is an MCP server**, and that is where
+  a server's own request arrives: `sampling/createMessage`, `roots/list`,
+  `elicitation/create` are frames like any other, and `call <channel> --send '{…}'` writes
+  the answer back. The tool branch used to claim a read with no tool in hand and refuse it
+  with "needs a tool name", so the one frame a caller never asked for was the one it could
+  not get. A read that finds nothing now says 204 rather than that. The code that claimed
+  termcp answered those requests itself is gone — it never did.
+- **A word an MCP address does not have is refused by name on both doors.** `get <handle>
+  resources` on an extension's stdio channel answered 200 with the ordinary channel
+  description — a correct answer to a different question, delivered as success. The peer
+  door already refused by name; the handle door now says which words do exist, one line
+  each, aligned. A bare object after the prompt name is refused with the single-quoted
+  spelling that survives `get`'s word splitting, and a prompt the server does not have
+  comes back as that server's own error (its code in `Peer-Error` on a mounted peer),
+  not as a 404 from termcp pretending it looked the name up.
+
 - **An edit to an extension no longer deletes what this build does not model.** `config.toml`
   is a document and the extension is a projection of it, so writing the whole struct back
   dropped every key the struct cannot see — another consumer's `[dsh]` table, a field a newer

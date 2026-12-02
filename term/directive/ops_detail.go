@@ -1233,8 +1233,11 @@ truncate a file must not be able to recognise its contents by hash.
   get a1f3 cdp:1 protocol Page   one domain's commands and their parameters
   get a1f3 mcp:1 tools        list tools offered by a mounted MCP peer
   get a1f3 mcp:1 tools search inspect input schema for one tool
+  get a1f3 mcp:1 prompts      list prompts offered by that peer
+  get a1f3 mcp:1 prompts greet  one prompt, expanded into messages
   get a1f3:2 tools          list tools offered by an extension's stdio MCP channel
   get a1f3:2 tools search   inspect input schema for one tool there
+  get a1f3:2 prompts greet  one prompt on that channel, expanded
   get task task_9f2c11ab    one background transfer, waiting up to the window
   get use:<host> file /p   metadata for one path on a host, no session needed
 
@@ -1243,9 +1246,22 @@ For the list of what exists, use ls.
 "tools" MEANS THE SAME THING ON BOTH KINDS OF MCP ADDRESS. A mounted peer answers it
 (get a1f3 mcp:1 tools); so does an extension channel whose template declares a stdio
 MCP server (get a1f3:2 tools) — the reconciler owns that channel and the template says
-what runs on it, so the table exists rather than being guessed. On any other channel the
-word is not an address this layer answers, and the reply is the ordinary channel
-description: that channel is a byte pipe, and a pipe has no tool table.
+what runs on it, so the table exists rather than being guessed.
+
+"prompts" IS THE PEER'S OTHER PUBLISHED TABLE, and it sits on the same verb and in the
+same two positions. A tool is something the caller DRIVES; a prompt is content the server
+offers to be READ — a template with arguments that expands into messages — so the verb is
+get and not call. A prompt that declares arguments takes them as one object:
+
+  get a1f3 mcp:1 prompts greet '{"who":"world"}'
+
+The name is required and the arguments are optional: without them the peer answers with
+what it has, which for a prompt with required arguments is its own error naming them.
+Required arguments are marked * in the listing.
+
+A WORD NEITHER ADDRESS ANSWERS IS REFUSED BY NAME, with the words that do exist. On an
+ordinary channel (a command's output) there are none of these words at all: a byte pipe
+has no tool table and no prompts, and the reply is the ordinary channel description.
 
 A HOST CAN BE THE TARGET, with 'get use:<host> file <path>' (or the bare profile
 name). That reads the path's metadata over the host's pooled transport; the reply
@@ -1310,6 +1326,15 @@ STANDARD USAGE:
   call internal mcp:1 search {"query":"error"}  invoke a tool and get its text (args optional)
   call a1f3:2 search {"query":"error"}      the same on an extension's stdio MCP channel
 
+  # The peer's other published table, on either address:
+  get  internal mcp:1 prompts               what this peer offers to be READ
+  get  internal mcp:1 prompts greet         that prompt, expanded into messages
+  get  internal mcp:1 prompts greet '{"who":"world"}'  with its arguments
+
+  A PROMPT IS READ, NOT CALLED. call means "invoke this and give me the text it
+  produced"; a prompt is content the server hands back. Both tables are per-server
+  and both are listed with get, two words apart.
+
   A FRAME IS DATA, NEVER A QUOTED STRING — and the name is optional. Three spellings,
   all without escaping:
     {"cmd":"call internal mcp:1 search", "args":[{"query":"error"}]}          one object
@@ -1371,6 +1396,13 @@ string value is inserted verbatim, so a frame that IS a string stays exactly as 
 FLAGS:
   --send       fire-and-forget: does not wait for a reply (answers arrive on read <peer>).
   --json       returns the raw MCP response envelope instead of unpacking text.
+
+A FRAME WITH NO "method" IS A REPLY, and --send is how it goes back. A server may ask its
+client something mid-session (sampling/createMessage, roots/list, elicitation/create); on
+an extension's stdio MCP channel that frame arrives from 'read <handle> --frame', and the
+answer is one --send. termcp does not answer it on the caller's behalf: a caller is present,
+so the caller decides. (An extension ENDPOINT answers such a frame with an error instead —
+there nobody is present to ask.)
 
 ADDRESSING:
   <session> <peer:index> names the connection (e.g. internal mcp:1, a1f3 cdp:1).
@@ -1903,13 +1935,33 @@ Stdio servers opened with --argv use the channel handle instead of mcp:1:
   call <channel> '{"jsonrpc":"2.0","id":1,"method":"ping"}'
   read <channel> --frame                       read frames from stdio stdout
 
-A CHANNEL IS NOT A PEER. It carries raw frames only — no handshake, no tool
-name form, no session or id bookkeeping: the caller writes the whole JSON-RPC
-frame and reads the whole reply. An MCP peer mounted with 'open <session> mcp
-<url>' is what gives 'call <session> mcp:1 <tool> {args}', and a 'create ext
---url ...' relay speaks the same raw frames its channel carries. A tool-name
-form on a channel is refused with "the frame is not JSON", because the first
-word of a frame must be the JSON object itself.`
+A PLAIN CHANNEL CARRIES RAW FRAMES ONLY — no handshake, no tool name form, no session
+or id bookkeeping: the caller writes the whole JSON-RPC frame and reads the whole reply.
+An MCP peer mounted with 'open <session> mcp <url>' is what gives 'call <session> mcp:1
+<tool> {args}', and a 'create ext --url ...' relay speaks the same raw frames its channel
+carries.
+
+AN EXTENSION'S STDIO CHANNEL IS THE ONE EXCEPTION, AND IT IS A DECLARATION, NOT A GUESS.
+A template whose channel runs an MCP server says so in the file, so that handle answers
+the same two tables and the same call form as a mounted peer — the handshake happens by
+itself:
+
+  get  <channel> tools                 the tool table (get <channel> tools <name> for one schema)
+  call <channel> <tool> {"arg":"val"}  invoke it and get the text back
+  get  <channel> prompts               what it offers to be READ
+  get  <channel> prompts <name>        that prompt, expanded into messages
+  read <channel> --frame               the frames themselves, parked or arriving
+
+READING FRAMES IS HOW A SERVER ASKS YOU SOMETHING. A notification, and a request the
+server addressed to its client (sampling/createMessage, roots/list, elicitation/create),
+both arrive as frames. termcp answers neither: the caller is present, so the caller
+answers.
+
+  read <channel> --frame                                       what it sent
+  call <channel> --send '{"jsonrpc":"2.0","id":"srv-1","result":{…}}'   the answer
+
+--send writes it and returns: a frame with no "method" is a REPLY, and waiting for an
+answer to it would spend the whole window on something nobody sends.`
 
 // forwardDetail is the flag set per direction, which the one-line usage cannot show:
 // `open <session> forward …` does not say which of --remote-host / --local-port belong

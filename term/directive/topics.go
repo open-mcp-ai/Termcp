@@ -151,10 +151,9 @@ THIS PAGE IS ONE SUBJECT IN THREE PARTS — a caller arrives with one of these q
                                         they are kept behind the flag because they cost
                                         bytes and the default reply has to stay short.
 
-Measured over 4625 calls on one installation (654 failed), the shapes below are the
-ones worth knowing in advance. Each pair is: what a caller meant, and the spelling
-that does it. The failures themselves are not on this page — they are behind ` + "`--errors`" + `,
-so this half stays what to do.
+The shapes below are measured over 4625 calls (654 failed): each pair is what a caller
+meant, and the spelling that does it. The failures themselves are behind ` + "`--errors`" + `, so
+this half stays what to do.
 
 ONE SHELL LINE, NO DSL — the shortest path, and the one that never needs quoting:
   {"run": "df -h", "session": "<session>"}                 one-shot pipe: exit_code + stdout
@@ -177,6 +176,7 @@ CALL A PEER — the frame is ONE value, never spliced into cmd:
 FIND A NAME BEFORE USING IT — guessing is the most expensive habit:
   get a1f3:1 mcp:1 tools              every tool the server declares
   get a1f3:1 mcp:1 tools <name>       one input schema
+  get a1f3:1 mcp:1 prompts <name>     its prompts, or one expanded into messages
   help <verb> | help <noun> | help args          the local grammar
   ls | ls host | ls ext | ls <session> file <dir>   live state
 

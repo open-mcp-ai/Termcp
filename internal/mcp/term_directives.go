@@ -138,6 +138,19 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				}
 				return []envelope.Slot{s.mcpToolList(ctx, stmt, h, win, tool)}
 			}
+			// `prompts` IS THE PEER'S OTHER NAMED TABLE. It sits on the same verb and in
+			// the same positions, because the question is the same one (`what does this
+			// peer publish, by name`) and only the answer's shape differs.
+			if stmt.Kind == "mcp" && (stmt.Key == "prompts" || (len(stmt.Args) > 0 && stmt.Args[0] == "prompts")) {
+				rest := stmt.Args
+				if stmt.Key != "prompts" {
+					rest = stmt.Args[1:]
+				}
+				if len(rest) == 0 {
+					return []envelope.Slot{s.mcpPromptList(ctx, stmt, h, win)}
+				}
+				return []envelope.Slot{s.mcpPromptGet(ctx, stmt, h, win, rest)}
+			}
 			// A WORD THE PEER DOES NOT HAVE IS REFUSED, not ignored. `get a1f3 mcp:1
 			// bogus` used to answer 200 with the generic description: the reply looked
 			// like success and said nothing about the word, so the caller read it as
@@ -161,13 +174,17 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				// NOT badRequest: that helper appends the verb's generic example, and the
 				// generic `get` example reads a file. Two lines below a peer refusal, a
 				// file example is one more address to reconcile (the failure #356 counts).
+				//
+				// ONE PAIR OF LINES PER WORD, built from the table, and both columns aligned
+				// against the WIDEST spelling (a word plus ` <name>`): a refusal that printed
+				// the first word twice ("the list" / "one entry's full detail") stopped being
+				// true the moment a second word existed, and a ragged column is where a
+				// caller concludes it is reading two different grammars.
 				return []envelope.Slot{{Code: 400, Headers: map[string]string{
 					"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
 					Body: "`" + stmt.Args[0] + "` is not something `" + stmt.Target + " " + stmt.Kind +
 						":` answers. The words that follow the address are: " + strings.Join(words, ", ") +
-						", and each takes an optional name after it:\n" +
-						"  " + addr + " " + words[0] + "          the list\n" +
-						"  " + addr + " " + words[0] + " <name>   one entry's full detail"}}
+						", and each takes an optional name after it:\n" + wordLines(addr, wordForms(words))}}
 			}
 			return []envelope.Slot{s.cdpDescribe(stmt, h, index)}
 		}
@@ -177,17 +194,38 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		// holds — the handle `open ext` printed. On any other channel `tools` is not a
 		// word this address answers, and the ordinary channel description is the reply
 		// (that is the unchanged path below).
-		if stmt.Kind == "" && (stmt.Key == "tools" || (len(stmt.Args) > 0 && stmt.Args[0] == "tools")) &&
-			s.stdioMCPChannel(stmt.Target) != "" {
-			tool := ""
-			if stmt.Key == "tools" {
-				if len(stmt.Args) > 0 {
-					tool = stmt.Args[0]
-				}
-			} else if len(stmt.Args) > 1 {
-				tool = stmt.Args[1]
+		//
+		// A WORD IT DOES NOT HAVE IS REFUSED BY NAME on such a channel, the same rule the
+		// `mcp:` branch above applies. Without it `get <handle> resources` answered the
+		// ORDINARY CHANNEL DESCRIPTION with 200 — the same "success that answers a
+		// different question" the peer branch exists to remove, on the address whose
+		// whole point is being a real MCP server.
+		if stmt.Kind == "" && s.stdioMCPChannel(stmt.Target) != "" {
+			word, rest := stmt.Key, stmt.Args
+			if word == "" && len(rest) > 0 {
+				word, rest = rest[0], rest[1:]
 			}
-			return []envelope.Slot{s.extStdioToolList(ctx, stmt, stmt.Target, win, tool)}
+			switch word {
+			case "":
+				// No word: the ordinary channel description, below.
+			case "tools":
+				tool := ""
+				if len(rest) > 0 {
+					tool = rest[0]
+				}
+				return []envelope.Slot{s.extStdioToolList(ctx, stmt, stmt.Target, win, tool)}
+			case "prompts":
+				if len(rest) == 0 {
+					return []envelope.Slot{s.extStdioPromptList(ctx, stmt, stmt.Target, win)}
+				}
+				return []envelope.Slot{s.extStdioPromptGet(ctx, stmt, stmt.Target, win, rest)}
+			default:
+				return []envelope.Slot{{Code: 400, Headers: map[string]string{
+					"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
+					Body: "`" + word + "` is not something `" + stmt.Target + "` answers. The words that follow " +
+						"this address are: " + strings.Join(stdioMCPWords, ", ") + ", and each takes an optional " +
+						"name after it:\n" + wordLines(stmt.Target, wordForms(stdioMCPWords))}}
+			}
 		}
 		// `--offset`/`--length` ON `get` BELONG TO `--op sha256` ONLY: accepting them on
 		// `get <session>` or `--op stat` and dropping them would answer a different
@@ -1059,3 +1097,58 @@ func fileGroupForOp(op string) (string, bool) {
 // shorter than the default; an explicit 0 means "do not wait", which is not a deadline a
 // request/response call can use, so it falls back to the peer default.
 const defaultPeerWindow = 15 * time.Second
+
+// wordForm is one word an address answers, and what a refusal has to say about it: the
+// spelling, what its bare form gives back, and what naming one gives back.
+//
+// ONE TABLE FOR BOTH DOORS. The peer refusal and the stdio-channel refusal name the same
+// two words, and describing `tools` as "the list" on one address and "list the tools" on
+// the other is how a caller concludes it is reading two grammars. The words themselves
+// come from whoever enforces them (peerSubcommands, stdioMCPWords); this only says what
+// each one does.
+var mcpWordForms = map[string][2]string{
+	"tools":   {"list the tools", "one tool's input schema"},
+	"prompts": {"list the prompts", "one prompt's messages"},
+}
+
+// wordForms fills in the description of each word, in the order given.
+//
+// A WORD WITH NO ENTRY IS STILL LISTED, with the generic pair: a word that exists must
+// appear in a refusal that exists to name the words that exist, and inventing a specific
+// description for one nobody has described yet would be worse than saying less.
+func wordForms(words []string) []wordForm {
+	forms := make([]wordForm, 0, len(words))
+	for _, w := range words {
+		d, ok := mcpWordForms[w]
+		if !ok {
+			d = [2]string{"the list", "one entry's full detail"}
+		}
+		forms = append(forms, wordForm{w, d[0], d[1]})
+	}
+	return forms
+}
+
+type wordForm struct{ word, list, one string }
+
+// wordLines renders both forms of every word, aligned against the widest spelling (a word
+// plus ` <name>`). Alignment is not decoration: a ragged column is where a caller
+// concludes it is reading two different grammars.
+func wordLines(addr string, forms []wordForm) string {
+	widest := 0
+	for _, f := range forms {
+		if n := len(f.word) + len(" <name>"); n > widest {
+			widest = n
+		}
+	}
+	var b strings.Builder
+	for _, f := range forms {
+		list := addr + " " + f.word
+		b.WriteString("  " + list + strings.Repeat(" ", widest-len(f.word)) + "  " + f.list + "\n")
+		b.WriteString("  " + list + " <name>" + strings.Repeat(" ", widest-len(f.word)-len(" <name>")) + "  " + f.one + "\n")
+	}
+	return b.String()
+}
+
+// stdioMCPWords is the grammar of an extension's stdio MCP channel, for the refusal that
+// prints it. The switch in directiveGet is what enforces the same two words.
+var stdioMCPWords = []string{"tools", "prompts"}

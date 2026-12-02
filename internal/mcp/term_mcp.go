@@ -186,24 +186,27 @@ func (s *Server) mcpRecvFrame(ctx context.Context, stmt directive.Statement, han
 	if slot, ok := s.popPendingFrame(handle); ok {
 		return slot
 	}
-	// ONE BUDGET FOR THE WHOLE READ, not one per attempt: the deadline is set once
-	// here and carried into every poll, including those mcpAwaitReply repeats.
+	// ONE BUDGET FOR THE WHOLE READ. The deadline is set once here and carried into the
+	// poll loop below, so a slow peer costs extra iterations and nothing else.
 	deadline := time.Now().Add(recvWindow(win))
-	for {
-		slot, readAgain := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
-		if !readAgain {
-			return slot
-		}
-		// The sub-MCP sampling request was answered underneath and the caller still
-		// has no frame, so another one is taken — INSIDE the lock, because this
-		// reader is still the one reading.
-	}
+	return s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
 }
 
 // mcpRecvFrameOnce is one frame, with the caller holding this handle's reader lock.
-// readAgain asks for another read because the frame it took was answered on the
-// caller's behalf (a sub-MCP's sampling request) rather than delivered.
-func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement, handle string, win termArgs, deadline time.Time) (envelope.Slot, bool) {
+//
+// EVERY FRAME IS DELIVERED, INCLUDING ONE THE PEER ADDRESSED TO US. A server-initiated
+// request (sampling/createMessage, roots/list, elicitation/create) arrives here as an
+// ordinary frame with an id, and the caller is the one who answers it — `call <addr>
+// --send {"jsonrpc":"2.0","id":…,"result":…}` writes the answer back down the same
+// channel. That is the difference between this surface and an extension ENDPOINT, which
+// has no caller present to ask and therefore answers such a request with an error
+// (ext_pump.go route); both are honest, and they are different audiences.
+//
+// IT USED TO RETURN A readAgain FLAG that no path ever set, with a comment saying a
+// sub-MCP's sampling request had been "answered underneath". Nothing answered it, so
+// the flag was always false and the loop that read it always stopped after one frame —
+// the same behaviour this has now, described by a mechanism that did not exist.
+func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement, handle string, win termArgs, deadline time.Time) envelope.Slot {
 	from := s.recvCursor(handle)
 	// A whole frame has to fit the window, or a single large reply could never be
 	// delivered: the window is a cap on what one recv will consider, not a
@@ -256,12 +259,12 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 			"shell_id", handle, "offset", float64(from),
 			"max_bytes", float64(window), "timeout", float64(0), "strip_ansi", false))
 		if fail != nil {
-			return s.slotFromFailure(ctx, stmt, fail), false
+			return s.slotFromFailure(ctx, stmt, fail)
 		}
 		var ok bool
 		doc, ok = toolResultMap(res)
 		if !ok {
-			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)}), false
+			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)})
 		}
 		body = getString(doc, "output", "")
 		if _, complete := firstMCPMessage(body); complete {
@@ -272,7 +275,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		}
 		select {
 		case <-ctx.Done():
-			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: ctx.Err().Error()}), false
+			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: ctx.Err().Error()})
 		case <-time.After(recvPollInterval):
 		}
 	}
@@ -295,7 +298,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 				"for.\nThe default window is %d bytes (the transport's own frame limit), so a frame above it "+
 				"has to be requested: pass a larger `bytes_limit` on the call — there is no cursor that can page "+
 				"inside one frame, and MCP has no chunking to retry with.",
-				from, window, minRecvWindow)}, false
+				from, window, minRecvWindow)}
 		}
 		// THE EXPLANATION IS A HEADER, NOT A BODY (see noContentSaying). "no complete
 		// frame yet" is true of a slow peer and of a peer whose bytes will never parse,
@@ -306,7 +309,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		return noContentSaying(map[string]string{
 			"Path":          stmt.Path,
 			"Content-Range": envelope.ContentRange(from, from+rawLen-1, total),
-		}, "no complete frame yet"+recvHint(win)+notAFrame(body)), false
+		}, "no complete frame yet"+recvHint(win)+notAFrame(body))
 	}
 	start := from + int64(strings.Index(body, frame))
 	end := start + int64(len(frame))
@@ -322,7 +325,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		Code:    200,
 		Headers: map[string]string{"Path": stmt.Path, "Content-Range": envelope.ContentRange(start, end-1, end)},
 		Body:    frame,
-	}, false
+	}
 }
 
 // mcpAwaitReply waits for the frame that answers ONE id, and parks what it passes.
@@ -357,12 +360,7 @@ func (s *Server) mcpAwaitReply(ctx context.Context, stmt directive.Statement, ha
 	deadline := time.Now().Add(recvWindow(win))
 	skipped := 0
 	for {
-		slot, readAgain := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
-		if readAgain {
-			// A sub-MCP sampling request was answered underneath: the frame went to
-			// that answer, so it is neither this caller's reply nor parked for later.
-			continue
-		}
+		slot := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
 		if slot.Code >= 400 || slot.Code == 204 {
 			if skipped > 0 {
 				// The recv's own reason (a banner, say) describes bytes the caller will

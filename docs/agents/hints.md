@@ -44,7 +44,13 @@ MCP peer 暴露一组可发现、可调用的工具。普通工具调用由 Term
 get <session> mcp:<n> tools
 get <session> mcp:<n> tools <tool-name>
 call <session> mcp:<n> <tool-name> {"query":"error"}
+get <session> mcp:<n> prompts
+get <session> mcp:<n> prompts <prompt-name> '{"arg":"value"}'
 ```
+
+工具是**要驱动**的东西，用 `call`；prompt 是**要读回来**的内容（服务器把它展开成一组消息），所以用
+`get`，和 `tools` 同一张表的位置。prompt 的参数是**一个对象**，在 `get` 后面必须写成单引号形式：
+`get` 按自己的语法切词，双引号是切词用的（`{"a":1}` 会被切成 `{a:1}`）。
 
 `<n>` 是连接号。`ls ext` 给已挂载扩展打印的就是完整地址（`mcp:1` 这类），照抄即可；
 `<session> mcp tools`（不带编号）只在会话里恰好有一个 MCP peer 时成立，挂上第二个就会被

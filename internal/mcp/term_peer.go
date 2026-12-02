@@ -76,15 +76,22 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 		} else if idx, isIndex := directive.ChannelIndex(stmt.Key); isIndex {
 			connIndex = idx
 		} else if !peerSubcommand(stmt.Kind, stmt.Key) {
-			// THE WORD AFTER THE ADDRESS MAY BE A SUBCOMMAND (`protocol`, `tools`), and
-			// it is accepted only where one exists: `@targetId` belongs to a browser, so
-			// `cdp:1@x` is an address while `mcp:1@x` is a mistake (refused below).
-			slot := badRequest(stmt, "`"+stmt.Target+" "+stmt.Kind+" "+stmt.Key+"` names nothing. "+
-				"An address is `<session> "+stmt.Kind+":<n>` (a connection)"+pageSuffix(stmt.Kind)+
-				", and the words that may follow it are: "+strings.Join(peerSubcommands(stmt.Kind), ", ")+
-				".\n"+
-				"Write `"+stmt.Target+" "+stmt.Kind+":<n> "+stmt.Key+"` — the address comes first, and "+
-				"`"+stmt.Kind+":` with no number is the address too when there is exactly one connection.")
+			// THE WORD AFTER THE ADDRESS MAY BE A SUBCOMMAND (`protocol`, `tools`,
+			// `prompts`), and it is accepted only where one exists: `@targetId` belongs
+			// to a browser, so `cdp:1@x` is an address while `mcp:1@x` is a mistake
+			// (refused below).
+			//
+			// NOT badRequest: that helper appends the verb's generic example, and the
+			// generic `get` example reads a FILE — one more address to reconcile, two
+			// lines below a refusal that is about an MCP peer's words.
+			slot := envelope.Slot{Code: 400, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
+				Body: "`" + stmt.Target + " " + stmt.Kind + " " + stmt.Key + "` names nothing. " +
+					"An address is `<session> " + stmt.Kind + ":<n>` (a connection)" + pageSuffix(stmt.Kind) +
+					", and the words that may follow it are: " + strings.Join(peerSubcommands(stmt.Kind), ", ") +
+					".\n" +
+					"Write `" + stmt.Target + " " + stmt.Kind + ":<n> " + stmt.Key + "` — the address comes first, and " +
+					"`" + stmt.Kind + ":` with no number is the address too when there is exactly one connection."}
 			return nil, "", &slot
 		}
 	}
@@ -283,7 +290,15 @@ func (s *Server) peerChannel(ctx context.Context, stmt directive.Statement, win 
 			// the HTTP peer accepts, on the address `open ext` handed back. Any other
 			// channel keeps the raw-frame-only rule (#271): `call <channel> <tool> {…}`
 			// there would be this layer deciding what runs on someone's pipe.
-			if !strings.HasPrefix(unquoteWord(strings.TrimSpace(frame)), "{") &&
+			//
+			// THE SUB IS PART OF THE TEST, and `call`/`send` are the only two that name a
+			// tool. Without it every OTHER sub reached this branch with an empty payload
+			// — `read <handle> --frame` did, since it carries no frame — and was answered
+			// "needs a tool name: call <handle> <tool>" while it was asking to read. A
+			// parked frame was therefore unreachable on exactly the address whose whole
+			// point is being a real MCP server.
+			if (sub == "call" || sub == "send") && strings.TrimSpace(frame) != "" &&
+				!strings.HasPrefix(unquoteWord(strings.TrimSpace(frame)), "{") &&
 				s.stdioMCPChannel(stmt.Target) != "" {
 				return []envelope.Slot{s.extStdioToolCall(ctx, stmt, stmt.Target, frame, win, sub == "send" || boolFlag(stmt, "send"))}
 			}
@@ -496,7 +511,11 @@ func namePeerTimeout(ctx context.Context, slot envelope.Slot) envelope.Slot {
 func peerSubcommands(kind string) []string {
 	switch kind {
 	case "mcp":
-		return []string{"tools"}
+		// `prompts` IS THE PEER'S OTHER PUBLISHED TABLE (the sibling of `tools`): both
+		// are named entries that belong to the server, both are read with `get`, and
+		// listing only one of them sends a caller that typed the other to an address
+		// refusal that blames the address.
+		return []string{"tools", "prompts"}
 	case "cdp":
 		return []string{"protocol"}
 	default:
