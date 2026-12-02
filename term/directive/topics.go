@@ -276,6 +276,13 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 		return limitsPage, true
 	case "cdp", "browser", "chrome", "devtools":
 		return cdpPage, true
+	// `prompts` IS A WORD THE INTERFACE USES AND A CALLER ASKS ABOUT BY NAME, and it has no
+	// page of its own because it is not a surface: it is the third thing an MCP address
+	// answers, next to `tools`, and the page that explains an MCP address explains it.
+	// `help prompt` used to be a 400, so the caller holding "this extension offers two
+	// prompts" had to guess that the answer lived under a different word.
+	case "prompt", "prompts":
+		return mcpDetail, true
 	// `examples` IS THE WORD PEOPLE AND MODELS REACH FOR, and "practice" in English reads
 	// as rehearsal before it reads as "practices" — so the page answers to both, plus the
 	// names a caller would try on the way (usage, cookbook, patterns). An alias costs one

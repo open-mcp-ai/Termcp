@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **The pool keeps one session per host even when two calls arrive together.** The front page
+  promised it and `ls` showed two: `run use:<host> $1` and the `{"run": …, "session":
+  "use:<host>"}` shortcut are two doors to one intent, and a lookup followed by a create with
+  nothing between them let both dial. The first caller now dials and the rest wait on the same
+  container, each with its own window — the wait is the caller's, so an unrelated host never
+  queues behind it.
+- **`ls ext` invites the call the address actually takes.** Every row prints the one call its
+  handle accepts, and the handle of a stdio MCP extension is a bare `<session>:<idx>` — the
+  same spelling as an ordinary pipe, whose next call is a raw JSON-RPC frame. The row guessed
+  from the string and told the extension's own handle to "handshake first", contradicting the
+  notes beside it. The kind is now asked of the registry, which already answers it for `get`
+  and `call`.
+- **`help prompts` answers.** The word is in `ls ext`, in `help ui` and in three other pages,
+  and `help prompt` was a 400: the caller holding "this extension offers two prompts" had to
+  guess that the answer lived under `mcp`. The first screen now also names the tool's own
+  argument pages (`help run`, `help session`, `help shell`, `help args`), and the capability
+  hub says an extension's events are MCP-endpoint-only.
 - **A prompt is readable, and the frame a server sends you is yours to answer.** MCP had one
   word here: `get <addr> tools` / `call <addr> <tool> {…}`. The other half — `prompts/list`,
   `prompts/get`, a template the server expands into messages — could only be reached by

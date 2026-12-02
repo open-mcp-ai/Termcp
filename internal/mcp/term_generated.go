@@ -1852,6 +1852,11 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("  long-running command you want to watch between calls.\n")
 	b.WriteString("  connect when the job is interactive or long; `run use:<host>` when it is one command.\n\n")
 	b.WriteString("cmd = the DSL.  run = one shell line, verbatim (the {\"run\": \"...\"} shortcut)." + "\n")
+	// THE TOOL'S OWN ARGUMENTS ARE A SURFACE TOO, AND NOTHING NAMED THE WAY IN. Each one
+	// has a page — `help run`, `help session`, `help shell`, `help args` all answer — but a
+	// caller that has only ever seen `cmd` in an example does not know to ask, and the
+	// difference between `cmd` and `run` is the one mistake this tool costs a turn on.
+	b.WriteString("Each argument has a page of its own: help run | session | shell | cmd | args." + "\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")
@@ -1920,6 +1925,12 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		b.WriteString("  ls ext  CAPABILITY HUB — start here. Lists resident, capability-trimmed\n")
 		b.WriteString("          extensions: mcp servers, skills (read-only SFTP), prompts.\n")
 		b.WriteString("          Notes inside an extension are its operating manual.\n")
+		// AN EXTENSION'S EVENTS ARE NOT ON THIS SURFACE, and the one place that said so was
+		// `help events` — a page a caller only opens after it has already gone looking for
+		// `subscribe` and found nothing. The row is where the capability hub is described,
+		// so the boundary belongs here, next to the thing that has it.
+		b.WriteString("          Its EVENTS are MCP-endpoint-only: `term` cannot subscribe, that is\n")
+		b.WriteString("          a property of this client, not of the server (`help events`).\n")
 		b.WriteString("          Need something repeated? `create ext` or `open <session> mcp <url>` adds it.\n")
 		b.WriteString("  ls      SSH STATE & LIFECYCLE — every link, channel, forward and peer.\n")
 		b.WriteString("          Pass learn_mode:true and it expands the verbs that take the\n")

@@ -52,6 +52,11 @@ get <session> mcp:<n> prompts <prompt-name> '{"arg":"value"}'
 `get`，和 `tools` 同一张表的位置。prompt 的参数是**一个对象**，在 `get` 后面必须写成单引号形式：
 `get` 按自己的语法切词，双引号是切词用的（`{"a":1}` 会被切成 `{a:1}`）。
 
+`ls ext` 每行下面的 `→` 是**那个地址真正接受的下一步**，照抄即可。同一行里的地址有两种形状：
+带 `mcp:`/`jrpc:`/`cdp:` 后缀的是 peer，裸 `<session>:<idx>` 是 channel——而 channel 里还有一类
+例外：扩展的 stdio channel 如果跑的是 MCP 服务，它接受的是 `get … tools` / `call … <tool>`，
+不是裸 JSON-RPC 帧。以行内提示为准，别按形状猜。
+
 `<n>` 是连接号。`ls ext` 给已挂载扩展打印的就是完整地址（`mcp:1` 这类），照抄即可；
 `<session> mcp tools`（不带编号）只在会话里恰好有一个 MCP peer 时成立，挂上第二个就会被
 拒并要求点名——所以示例一律带编号。

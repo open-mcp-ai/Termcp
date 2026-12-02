@@ -298,7 +298,7 @@ func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
 		// rule the line exists for is "this address is live, take it from here", and a
 		// dash is not an address.
 		if isLiveHandle(handle) {
-			if next := extNextCall(handle); next != "" {
+			if next := s.extNextCall(handle); next != "" {
 				b.WriteString("    → " + next + "\n")
 			}
 		}
@@ -337,11 +337,11 @@ func (s *Server) lsExtSummary(items []any) string {
 		if !isLiveHandle(handle) {
 			continue
 		}
-		next := "call " + handle + " '<frame>'"
-		if strings.Contains(handle, " mcp:") {
-			next = "get " + handle + " tools"
-		}
-		return "\nnext: " + next + "   (an address is live: re-run `ls ext` after opening or closing one)\n"
+		// THE SAME FUNCTION THE ROW ABOVE USES, so the two cannot disagree. This line
+		// repeated the guess — `mcp:` meant the tool table, everything else meant a raw
+		// frame — and a stdio MCP extension's handle carries no suffix, so the trailer
+		// invited the frame its own row had just stopped inviting.
+		return "\nnext: " + s.extNextCall(handle) + "   (an address is live: re-run `ls ext` after opening or closing one)\n"
 	}
 	return ""
 }
@@ -613,11 +613,19 @@ func isLiveHandle(handle string) bool {
 // extNextCall derives the call a handle invites, from the handle alone.
 //
 // MECHANICAL, NOT CONFIGURED: every extension already reports what it is — a peer
-// address, a channel index, or a session — and the three shapes have three different
-// next calls. Asking each template to describe itself would be a second source of
-// truth for a fact the state already holds, and the one template that forgot to answer
-// would be the one a caller is stuck on.
-func extNextCall(handle string) string {
+// address, a channel index, or a session — and the shapes have different next calls.
+// Asking each template to describe itself would be a second source of truth for a fact
+// the state already holds, and the one template that forgot to answer would be the one
+// a caller is stuck on.
+//
+// A BARE `<session>:<idx>` IS NOT ONE KIND. It is every channel that has no `mcp:`/`jrpc:`/
+// `cdp:` suffix, and the two things living there want opposite instructions: an ordinary
+// pipe takes a raw frame, while an extension process speaking MCP over a pipe is reached
+// with `get … tools` / `call … <tool>`. The first version guessed from the string alone
+// and told every bare channel to "handshake first", so a stdio MCP extension's own row
+// invited the one call its notes say not to make. The kind is asked of the registry, which
+// already answers this question for `call` and `get`.
+func (s *Server) extNextCall(handle string) string {
 	switch {
 	case strings.Contains(handle, " mcp:") || strings.Contains(handle, " jrpc:") || strings.Contains(handle, " cdp:"):
 		kind := "mcp"
@@ -634,6 +642,9 @@ func extNextCall(handle string) string {
 		}
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: it answers only after the peer handshakes)"
 	case strings.Contains(handle, ":"):
+		if s.stdioMCPChannel(handle) != "" {
+			return "get " + handle + " tools   ·   call " + handle + " <tool> {…}"
+		}
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: handshake first; idle closes it and the index can drift)"
 	default:
 		return "run " + handle + " <idx> $1   ·   read " + handle + " <idx> --tail 40"

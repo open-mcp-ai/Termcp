@@ -184,3 +184,45 @@ func TestTheStdioHandshakeHappensOncePerChannel(t *testing.T) {
 		t.Errorf("the handshake answered %d times on the channel, want 1:\n%s", n, raw)
 	}
 }
+
+// THE LIST ROW MUST INVITE THE CALL THIS CHANNEL ACCEPTS.
+//
+// `ls ext` prints, under every live handle, the one call that handle takes. The handle of
+// a stdio MCP extension is a bare `<session>:<idx>`, which is also the handle of an
+// ordinary pipe — and an ordinary pipe's next call is a raw JSON-RPC frame. Guessing the
+// kind from the string therefore told this extension's own row to "handshake first", the
+// exact instruction `get` and `call` contradict on the same address and the one the
+// extension's notes say not to follow. The row has to agree with the door.
+func TestTheListRowForAStdioMCPExtensionInvitesItsOwnDoor(t *testing.T) {
+	s := newExtensionTestServer(t)
+	stdioMCPExtension(t, s, "stubrow")
+
+	listed := termText(t, s, map[string]any{"cmd": "ls ext"})
+	var row string
+	for _, line := range strings.Split(listed, "\n") {
+		if strings.HasPrefix(line, "stubrow\t") {
+			row = line
+		}
+		if strings.HasPrefix(line, "    → ") && row != "" {
+			row += "\n" + line
+			break
+		}
+	}
+	if row == "" {
+		t.Fatalf("no row for the extension in `ls ext`:\n%s", listed)
+	}
+	// THE HINT IS RUN, NOT READ. A row that prints a plausible call earns its space only
+	// if the call works, so the address is taken back out of the row the way a caller
+	// copies it and typed into the verb the row names.
+	arrow := row[strings.Index(row, "    → "):]
+	fields := strings.Fields(arrow)
+	if len(fields) < 4 || fields[1] != "get" || fields[3] != "tools" {
+		t.Fatalf("the hint is not a `get <address> tools` call:\n%s", row)
+	}
+	if strings.Contains(row, "handshake first") {
+		t.Errorf("the row still invites a raw frame on an MCP channel:\n%s", row)
+	}
+	if got := termText(t, s, map[string]any{"cmd": "get " + fields[2] + " tools", "timeout": 20}); !strings.HasPrefix(got, "TERM/1 200") {
+		t.Errorf("the advertised call `get %s tools` failed:\n%s", fields[2], got)
+	}
+}

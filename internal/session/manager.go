@@ -59,6 +59,23 @@ type Manager struct {
 	// each other.
 	persistTokens sync.Map // sessionID string -> chan struct{}
 
+	// useHostFlights is SINGLE-FLIGHT PER HOST, and it closes a check-then-create
+	// race in FindUseHost.
+	//
+	// THE BUG IT FIXES WAS A DUPLICATE CONTAINER. `run use:<host> $1` and the
+	// `{"run": …, "session": "use:<host>"}` shortcut are two entry points to one
+	// intent; fired together against a host with no container yet, both called
+	// LiveUseHost, both got nil, and both created one — so `ls` showed two
+	// `use:internal` records and the "one session per host" the front page promises
+	// was false. Measured: two concurrent calls, two containers, every time.
+	//
+	// A BROADCAST, NOT A MUTEX OR A TOKEN (AGENTS.md rule 5). The critical section
+	// contains a DIAL — the wait that must never be held under a lock — so the first
+	// caller dials and everyone else waits on `done` with their own context: they
+	// exit when the dial finishes or when their own window closes, whichever is
+	// first, and none of them queues behind an unrelated host.
+	useHostFlights sync.Map // host string -> *useHostFlight
+
 	// persistHook, when set, runs inside persistOne between taking the snapshot and
 	// writing it — the window the lock above closes. Nil in production; a test uses it to
 	// hold that window open and prove a second persist cannot enter it, which a
@@ -421,6 +438,14 @@ func (m *Manager) FindActiveBySSHConfig(sshConfig string) *Session {
 	return found
 }
 
+// useHostFlight is one in-progress creation of a `use:<host>` container: the first
+// caller owns it, everyone else waits on done and reads the result from it.
+type useHostFlight struct {
+	done chan struct{}
+	sess *Session
+	err  error
+}
+
 // FindUseHost returns the live `use:<host>` container for a host, creating it when
 // there is none (issue #255).
 //
@@ -433,8 +458,48 @@ func (m *Manager) FindActiveBySSHConfig(sshConfig string) *Session {
 // starts a real connection (no primary shell, so nothing runs on the target), which is
 // more than the old short-circuit did - so the MCP layer only calls this after it has
 // taken every refusal path it can.
-func (m *Manager) FindUseHost(host string, cfg Config) (*Session, error) {
+//
+// ONE CONTAINER PER HOST EVEN WHEN THE CALLS ARRIVE TOGETHER. The lookup and the
+// create used to be two steps with nothing between them, so two callers that asked at
+// the same instant both saw "none" and both dialed: the front page says "the pool
+// keeps ONE session per host" and `ls` showed two. The flight below is what makes
+// that sentence true — the winner dials, the others wait for the SAME session.
+//
+// THE WAIT IS THE CALLER'S OWN, and that is why this is a broadcast rather than a
+// lock: `run use:prod` taking fifteen seconds must not make an unrelated `run
+// use:staging` queue behind it, and a waiter whose window closes leaves instead of
+// waiting for a container it can no longer use.
+func (m *Manager) FindUseHost(ctx context.Context, host string, cfg Config) (*Session, error) {
 	if found := m.LiveUseHost(host); found != nil {
+		return found, nil
+	}
+	me := &useHostFlight{done: make(chan struct{})}
+	// LoadOrStore's second result is "someone was already there", so the WAITER is
+	// the `loaded` case and the LEADER is the other one. Naming it `leader` inverts
+	// the branch: the leader waits on its own done channel forever, and every
+	// waiter goes on to dial its own container.
+	if actual, loaded := m.useHostFlights.LoadOrStore(host, me); loaded {
+		theirs := actual.(*useHostFlight)
+		select {
+		case <-theirs.done:
+			if theirs.err != nil {
+				return nil, theirs.err
+			}
+			return theirs.sess, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	// THE LEADER RE-CHECKS, because the map is not the only way a container appears: an
+	// earlier flight may have finished and been deleted between this caller's first
+	// LiveUseHost and its LoadOrStore, and the container that flight created is the answer.
+	// Creating a second one here would reintroduce exactly the duplicate this prevents.
+	defer func() {
+		m.useHostFlights.Delete(host)
+		close(me.done)
+	}()
+	if found := m.LiveUseHost(host); found != nil {
+		me.sess = found
 		return found, nil
 	}
 	cfg.Name = UseHostSessionName(host)
@@ -442,7 +507,12 @@ func (m *Manager) FindUseHost(host string, cfg Config) (*Session, error) {
 	cfg.NoShell = true
 	cfg.UseHost = true
 	cfg.Mode = api.ModePipe
-	return m.Create(cfg)
+	// THE LEADER'S OWN WINDOW BOUNDS THE DIAL, the same way AcquireTransport's does: the
+	// caller that owns the flight is the one that can cancel it, and a container nobody is
+	// waiting for any more must not keep dialling on their behalf.
+	cfg.Ctx = ctx
+	me.sess, me.err = m.Create(cfg)
+	return me.sess, me.err
 }
 
 // LiveUseHost returns the live `use:<host>` container without creating one, or nil.
