@@ -100,10 +100,11 @@ func TestAPromptIsReadOnBothKindsOfMCPAddress(t *testing.T) {
 			}
 
 			// THE ARGUMENTS ARE ONE OBJECT, and the peer receives them under `arguments`.
-			// Single-quoted, because in `get` the words after the address are the shell's
-			// — a bare {"who":"world"} arrives with its quotes eaten.
+			// They arrive as a VALUE: `get` splits the words after the address, so an
+			// object typed into the line loses its quotes on the way in — the refusal the
+			// other test pins. Nothing here quotes anything.
 			withArgs := termText(t, s, map[string]any{
-				"cmd":     `get ` + door.addr + ` prompts greet '{"who":"world"}'`,
+				"cmd":     `get ` + door.addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
 				"timeout": 20,
 			})
 			if !strings.HasPrefix(withArgs, "TERM/1 200") {
@@ -246,34 +247,41 @@ func newPromptHTTPPeer(t *testing.T, s *Server) promptPeer {
 	return promptPeer{addr: sid + " mcp:1", last: func() string { return *params }}
 }
 
-// TestTheBareArgumentFormIsRefusedWithTheOneThatWorks pins the refusal every caller meets
-// first: `get … prompts greet {"who":"world"}`.
+// TestAPromptArgumentMustArriveAsAValue pins the refusal every caller meets first:
+// `get … prompts greet {"who":"world"}`.
 //
 // `get` SPLITS ITS WORDS, so the double quotes that make the object valid JSON are the
-// ones the splitter eats. The refusal has to say that, and show the single-quoted form,
-// because the caller's next attempt is otherwise a guess in the same shape. Teaching the
-// bare form — which is what `call` accepts, and what a caller who has used `call` reaches
-// for — would be teaching the spelling that just failed.
-func TestTheBareArgumentFormIsRefusedWithTheOneThatWorks(t *testing.T) {
+// ones the splitter eats — and the same is true one verb over, which is why `call` refuses
+// a frame typed into the line as well. Both doors now name one spelling instead of two:
+// the object goes in `args`, where nothing is split and nothing is quoted.
+func TestAPromptArgumentMustArriveAsAValue(t *testing.T) {
 	s := newExtensionTestServer(t)
 	channel := stdioMCPExtension(t, s, "quotestub", promptStdioStub)
 	peer := newPromptHTTPPeer(t, s).addr
 
 	for _, addr := range []string{channel, peer} {
 		got := termText(t, s, map[string]any{
-			"cmd":     `get ` + addr + ` prompts greet {"who":"world"}`,
+			"cmd":     `get ` + addr + ` prompts greet '{"who":"world"}'`,
 			"timeout": 20,
 		})
 		if !strings.Contains(got, "400") {
-			t.Fatalf("the bare argument form was not refused:\n%s", got)
+			t.Fatalf("an object typed into the line was accepted:\n%s", got)
 		}
-		if !strings.Contains(got, "lost their quotes") || !strings.Contains(got, `'{"arg":"value"}'`) {
+		if !strings.Contains(got, "args: [") {
 			t.Errorf("the refusal does not name the spelling that works:\n%s", got)
 		}
-		// THE FILE EXAMPLE IS THE VERB'S, NOT THIS CALL'S: `get a1f3:1 file app.log` reads a
-		// file, and printing it under a prompt refusal is a second address to reconcile.
+		// THE FILE EXAMPLE BELONGS TO `get <session> file`, and printing it under a prompt
+		// refusal is a second address to reconcile.
 		if strings.Contains(got, "file app.log") {
-			t.Errorf("the refusal appended the file example:\n%s", got)
+			t.Errorf("the refusal appended the verb's file example:\n%s", got)
+		}
+		// AND THE VALUE FORM WORKS, which is what makes the refusal a door.
+		ok := termText(t, s, map[string]any{
+			"cmd":     `get ` + addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
+			"timeout": 20,
+		})
+		if strings.Contains(ok, "400") || !strings.Contains(ok, "world") {
+			t.Errorf("the value form did not answer:\n%s", ok)
 		}
 	}
 }

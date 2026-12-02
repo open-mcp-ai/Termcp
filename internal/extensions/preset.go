@@ -41,13 +41,14 @@ already done — do not write JSON-RPC frames.
 
 1. List the tools the server offers: get <session>:<n> tools. One tool's full
    input schema: get <session>:<n> tools <name>.
-2. Call one: call <session>:<n> <tool> {<json-args>}. The reply is the tool's own
-   text, not the envelope; --json returns the raw frame instead.
+2. Call one: call <session>:<n> <tool>, with the arguments in args:[{<json-args>}]. The
+   reply is the tool's own text, not the envelope; --json returns the raw frame.
 3. The first call performs initialize and notifications/initialized by itself,
    once per channel, and later calls reuse that handshake.
 
-The raw form is still there when you need it: call <session>:<n> '{"jsonrpc":…}'
-sends one line as-is, and read <session>:<n> --frame hands out frames that a
+The raw form is still there when you need it, and its frame is a VALUE: call
+<session>:<n> $F with vars:{"F":{…}}, or --file when it is too large to write
+down. read <session>:<n> --frame hands out frames that a
 waiting call parked. The server's own logs arrive on stderr, separately from the
 protocol: read <session>:<n> --stderr shows them so they stay out of the frame
 stream.

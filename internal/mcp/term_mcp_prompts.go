@@ -98,12 +98,12 @@ func renderPromptTable(stmt directive.Statement, prompts []promptEntry, addr, re
 	}
 	headers := map[string]string{
 		"Path": stmt.Path,
-		// THE HINT SHOWS SINGLE QUOTES, because that is the spelling that survives `get`'s
-		// word splitting: a bare {"arg":"value"} arrives as {arg:value}. A hint that taught
-		// the form which fails would be teaching a refusal.
+		// THE HINT NAMES `$1` BECAUSE THE LINE IS SPLIT INTO WORDS FIRST: an object written
+		// into the line arrives as {arg:value}, with the quotes eaten on the way. A hint that
+		// taught a spelling the parser refuses would be teaching a refusal.
 		"Hint": "read one prompt: get " + ref + " prompts <name> — the peer expands it into " +
-			"messages. A prompt that declares arguments takes them as one object in single quotes: get " +
-			ref + " prompts <name> '{\"arg\":\"value\"}' (required ones are marked *)",
+			"messages. Arguments are DATA, like a frame: get " + ref + " prompts <name> $1 " +
+			"with args: [{\"arg\":\"value\"}] (required ones are marked *)",
 	}
 	return envelope.Slot{Code: 200, Headers: headers, Body: b.String()}
 }
@@ -132,15 +132,14 @@ func promptGetRequest(name string, args map[string]any) map[string]any {
 }
 
 // splitPromptGet reads the prompt name and its arguments off the words that followed
-// the `prompts` subcommand, which is the same "first word, then one object" rule a tool
-// call uses — the parsing is splitToolCallAt's, and only the refusal's noun differs.
+// the `prompts` subcommand, which is the same "first word, then the arguments as DATA"
+// rule a tool call uses — the parsing is splitToolCallAt's, and only the refusal's noun
+// differs.
 //
-// THE OBJECT NEEDS SINGLE QUOTES HERE, AND `call` DOES NOT. `call`'s payload is the
-// verbatim rest of the line, so `call <peer> <tool> {"a":1}` arrives as written. `get`
-// splits its words, and the word splitter treats `"` as grouping: a bare object arrives
-// as `{a:1}`, which is not JSON. That is not a defect of the parser — the parser's job is
-// to read the DSL, and the DSL's quotes are the DSL's — so the refusal names the spelling
-// instead of leaving the caller to discover it.
+// NEITHER VERB ACCEPTS THE OBJECT IN THE LINE ANY MORE, so the two used to differ here and
+// no longer do: an object written into the command line is refused before this function
+// runs (see checkPayloadType). What is left is the same shape for both — name and stop,
+// the arguments in `args`.
 func splitPromptGet(stmt directive.Statement, rest []string, shape string) (string, map[string]any, *envelope.Slot) {
 	if len(rest) == 0 {
 		return "", nil, ptrSlot(badRequest(stmt, "needs a prompt name: "+shape))
@@ -156,14 +155,6 @@ func splitPromptGet(stmt directive.Statement, rest []string, shape string) (stri
 		body = strings.Replace(body, "A tool's arguments", "A prompt's arguments", 1)
 		if i := strings.Index(body, "\nExample: "); i >= 0 {
 			body = body[:i]
-		}
-		// THE BARE FORM, WHICH IS THE ONE EVERY CALLER WRITES FIRST. The example is built
-		// from the shape's own address rather than from `name`, which is empty on exactly
-		// this path — splitToolCallAt returned no name, which is why there is a refusal.
-		if joined := strings.Join(rest, " "); strings.Contains(joined, "{") && !strings.Contains(joined, `"`) {
-			body = "the arguments lost their quotes on the way here: `get` splits its words, so " + joined +
-				" arrives as it is printed above. Write them in single quotes, which survive the split:\n  " +
-				strings.Replace(shape, "[<json-args>]", `'{"arg":"value"}'`, 1)
 		}
 		return "", nil, ptrSlot(envelope.Slot{Code: bad.Code, Headers: bad.Headers, Body: body})
 	}

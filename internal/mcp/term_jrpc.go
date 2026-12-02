@@ -350,7 +350,7 @@ func (s *Server) jrpcDiscoverMCP(ctx context.Context, h *jrpcHandle, handle stri
 		return "\ntools: none (the peer advertises no tools)\n", true, nil
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("\ntools (%d) — call one with `call %s <tool> {…}` (`get %s tools` lists required keys):\n", len(items), handle, handle))
+	b.WriteString(fmt.Sprintf("\ntools (%d) — call one with `call %s <tool>`, arguments in args:[{…}] (`get %s tools` lists required keys):\n", len(items), handle, handle))
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
 		if !ok {

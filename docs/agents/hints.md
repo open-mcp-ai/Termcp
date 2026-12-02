@@ -32,7 +32,7 @@ HINT 和使用指引必须给出明确的行动建议：**先复用现有高层�
 2. **一次性、简单任务直接用终端式 DSL。** 用 `run`、`read`、`write` 表达操作，用 `;`、`&`、`|` 组合短步骤。人类能自然输入和看懂的流程，通常也是 AI 更可靠的调用方式。
    - **通道模式要选对。** 非交互、批量命令和脚本优先 `pipe`（`pipe <target>` 或 `open <session> --argv <cmd>`）：无回显噪声，stdout/stderr 可分开，进程退出码可观察。`pty` 只在 TUI/全屏程序、需要观察人机交互、密码/确认输入时使用；pty 没有「命令结束」信号，一次 `read` 是采样而不是完成。复合 shell 命令走变量注入（`--argv sh -c $1` + args/vars），不要把 shell 语法写进 `--argv`。
 3. **一条命令能做完的事，不要为了复用连接先开会话。** 无交互的单次命令和文件读写可以直接以主机为目标：`run use:<host> $1`、`read use:<host> file <path>`、`write use:<host> file <path>`。它们借用连接池的传输，不注册会话、不留归档项；代价是没有通道可回读，所以要交互、要观察长任务或要稍后再读时才用 `connect`。这个选择要在提示里讲清楚代价，而不是只讲省了几步。
-4. **复杂、重复或需要结构化交互时，提升为高层能力。** 先复用现有扩展或 MCP；如果没有合适的能力，就按需定义扩展，或准备一个提供目标工具的自定义 MCP 服务并通过扩展/peer 接入。把多步业务逻辑、数据处理和协议细节封装在能力内部，终端侧通过发现和调用具名工具来使用；例如 `get <session> mcp:<n> tools` 后，用 `call <session> mcp:<n> <tool> {…}` 调用。这样能避免每次重新拼长脚本、复杂管道或协议帧，也让意图、参数和返回结果更清晰。
+4. **复杂、重复或需要结构化交互时，提升为高层能力。** 先复用现有扩展或 MCP；如果没有合适的能力，就按需定义扩展，或准备一个提供目标工具的自定义 MCP 服务并通过扩展/peer 接入。把多步业务逻辑、数据处理和协议细节封装在能力内部，终端侧通过发现和调用具名工具来使用；例如 `get <session> mcp:<n> tools` 后，用 `call <session> mcp:<n> <tool>` 加 `args:[{…}]` 调用。这样能避免每次重新拼长脚本、复杂管道或协议帧，也让意图、参数和返回结果更清晰。
 5. **把别扭当作用法或能力缺口的信号。** 如果一项调用很长、很累，或感觉“本来应该有却没有”，先重新检查 help、扩展与 MCP 能力。如果仍缺能力且人可以回答，简要说明打算执行的工作流并请其确认；这能自然暴露流程或产品问题，而不要求非开发者诊断实现细节。
 6. **无人值守或人无法协助时再降级。** 确认没有合适的高层能力后，再用协议原语或一次性脚本兜底；选择最稳妥、最容易审查的方式，并报告缺失能力与关键假设。
 
@@ -43,14 +43,14 @@ MCP peer 暴露一组可发现、可调用的工具。普通工具调用由 Term
 ```text
 get <session> mcp:<n> tools
 get <session> mcp:<n> tools <tool-name>
-call <session> mcp:<n> <tool-name> {"query":"error"}
+call <session> mcp:<n> <tool-name>        # 参数放 args:[{"query":"error"}]，不要写进命令行
 get <session> mcp:<n> prompts
-get <session> mcp:<n> prompts <prompt-name> '{"arg":"value"}'
+get <session> mcp:<n> prompts <prompt-name>   # 参数放 args:[{"arg":"value"}]
 ```
 
 工具是**要驱动**的东西，用 `call`；prompt 是**要读回来**的内容（服务器把它展开成一组消息），所以用
-`get`，和 `tools` 同一张表的位置。prompt 的参数是**一个对象**，在 `get` 后面必须写成单引号形式：
-`get` 按自己的语法切词，双引号是切词用的（`{"a":1}` 会被切成 `{a:1}`）。
+`get`，和 `tools` 同一张表的位置。prompt 的参数是**一个对象**，和帧一样放 `args`：`get` 按自己的
+语法切词，写进命令行会被切成 `{a:1}`，所以 `get … prompts greet {"who":"world"}` 是拒绝的。
 
 `ls ext` 每行下面的 `→` 是**那个地址真正接受的下一步**，照抄即可。同一行里的地址有两种形状：
 带 `mcp:`/`jrpc:`/`cdp:` 后缀的是 peer，裸 `<session>:<idx>` 是 channel——而 channel 里还有一类
@@ -64,9 +64,18 @@ get <session> mcp:<n> prompts <prompt-name> '{"arg":"value"}'
 协议层操作按 peer 类型使用对应入口：
 
 ```text
-call <session> cdp:<index> {"method":"Page.navigate","params":{"url":"about:blank"}}
-call <session> mcp:<index> '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+call <session> cdp:<index>    # 帧放 args:[{"method":"Page.navigate","params":{"url":"about:blank"}}]
+call <session> mcp:<index>    # 帧放 args:[{"jsonrpc":"2.0","id":1,"method":"ping"}]
 ```
+
+**帧和 prompt 的参数一律走 `args`，不写进命令行。** 命令行先按词切分，JSON 里的空格和引号
+在切分中就丢了；`call <peer> <tool>` 用 `args:[{…}]` 带参数、`call <peer> $F` 用命名值带帧、
+帧太大时用 `--file <path>` —— 这三种都不用转义任何东西。
+
+**同一条规则覆盖四个携带结构的 flag：`--headers`、`--forwards`、`--targets`、`--values`。**
+`--headers '{"X-Api-Key":"k"}'` 能过，不是设计，是单引号恰好让它成了一个词；去掉引号就
+散成多个词（`--headers {"a":"b"}` → `{a:b}`）。所以它也走数据：`--headers $F` 配
+`vars`，或 `--headers @/tmp/h.json` 从文件读。写进命令行会被点名拒绝，拒绝正文里带这三条拼法。
 
 第一条协议调用是 CDP peer 的原生方法调用；第二条是 MCP peer 的原始 JSON-RPC 调用，适用于工具调用以外的协议方法或通知。它们不是普通 MCP 工具调用的写法。实际支持的参数和返回形态以 `help call`、`help mcp` 为准。
 

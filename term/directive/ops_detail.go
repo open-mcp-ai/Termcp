@@ -68,8 +68,9 @@ needs the session torn down before the new code can run. Nothing else would noti
 through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.
 Three kinds, and the kind decides what a call means:
 
-  open <session> mcp <url>    a tool provider. call <peer> <tool> {json} runs one tool
-  open <session> cdp <url>    a browser. call <peer> {method, params} — or <peer>@<tabId>
+  open <session> mcp <url>    a tool provider. call <peer> <tool> runs one tool, the
+                              arguments in args:[{…}]
+  open <session> cdp <url>    a browser. call <peer> $FRAME — or <peer>@<tabId>
   open <session> jrpc <url>   any JSON-RPC: the frame is the whole line
 
 Every peer is numbered on the session (mcp:1, cdp:2) and the number is part of its
@@ -142,7 +143,7 @@ var ops = []Op{
 		Kinds:     []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
 		Flags:     []string{"all"},
 		Valueless: []string{"all"},
-		Usage:     "ls   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -275,7 +276,7 @@ var ops = []Op{
 		// frame or one full of quotes never passes through a quoting layer.
 		Flags:     []string{"send", "json", "file"},
 		Valueless: []string{"send", "json"},
-		Usage:     "call <session> mcp:<n> <tool> [<json-args>]   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] <frame>   |   call <channel> <frame>",
+		Usage:     "call <session> mcp:<n> [--json] <tool> [args:[<json-args>]]   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] $FRAME   |   call <channel> $FRAME",
 		Detail:    callDetail},
 
 	// --- configuration, which outlives any session ---
@@ -286,9 +287,9 @@ var ops = []Op{
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"source", "target", "targets", "command", "args", "url", "headers", "termcp-tool",
-			"allow", "paths", "notes", "enabled", "resident", "forwards", "link-path", "mode", "op",
-			"idle-timeout", "template", "values"},
+			"source", "target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool",
+			"allow", "paths", "notes", "enabled", "resident", "forwards:json=array", "link-path", "mode", "op",
+			"idle-timeout", "template", "values:json=object"},
 		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "resident"},
 		RestValue: []string{"args"},
 		Usage:     "create host|ext|alias <name> [flags]   |   create <session> file <path> [--target <path-it-points-at> [--op link]]",
@@ -299,8 +300,8 @@ var ops = []Op{
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"target", "targets", "command", "args", "url", "headers", "termcp-tool", "allow", "paths",
-			"notes", "enabled", "forwards", "restart", "resident", "idle-timeout", "template", "values"},
+			"target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool", "allow", "paths",
+			"notes", "enabled", "forwards:json=array", "restart", "resident", "idle-timeout", "template", "values:json=object"},
 		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "restart", "resident"},
 		RestValue: []string{"args"},
 		Usage:     "edit host|ext|alias <name> [flags]",
@@ -1253,11 +1254,13 @@ same two positions. A tool is something the caller DRIVES; a prompt is content t
 offers to be READ — a template with arguments that expands into messages — so the verb is
 get and not call. A prompt that declares arguments takes them as one object:
 
-  get a1f3 mcp:1 prompts greet '{"who":"world"}'
+  get a1f3 mcp:1 prompts greet $1     with args:[{"who":"world"}]
 
-The name is required and the arguments are optional: without them the peer answers with
-what it has, which for a prompt with required arguments is its own error naming them.
-Required arguments are marked * in the listing.
+The name is required and the arguments are optional. Omitting one is NOT caught here: a
+prompt's arguments are substituted by the SERVER, and the protocol lets it answer with
+whatever it has — a required argument left out can come back as an empty value rather
+than an error. Read the * marks in the listing before calling, and treat a blank in the
+reply as "I did not send it", not as "the server had nothing".
 
 A WORD NEITHER ADDRESS ANSWERS IS REFUSED BY NAME, with the words that do exist. On an
 ordinary channel (a command's output) there are none of these words at all: a byte pipe
@@ -1323,20 +1326,23 @@ STANDARD USAGE:
   # Calling an MCP tool directly (the common case):
   get  internal mcp:1 tools                 list available tools on this peer
   get  internal mcp:1 tools search          show one tool's input schema
-  call internal mcp:1 search {"query":"error"}  invoke a tool and get its text (args optional)
-  call a1f3:2 search {"query":"error"}      the same on an extension's stdio MCP channel
+  call internal mcp:1 search                with args:[{"query":"error"}] — one object
+  call a1f3:2 search                        the same on an extension's stdio MCP channel
 
   # The peer's other published table, on either address:
   get  internal mcp:1 prompts               what this peer offers to be READ
   get  internal mcp:1 prompts greet         that prompt, expanded into messages
-  get  internal mcp:1 prompts greet '{"who":"world"}'  with its arguments
+  get  internal mcp:1 prompts greet $1      with args:[{"who":"world"}]
 
   A PROMPT IS READ, NOT CALLED. call means "invoke this and give me the text it
   produced"; a prompt is content the server hands back. Both tables are per-server
   and both are listed with get, two words apart.
 
-  A FRAME IS DATA, NEVER A QUOTED STRING — and the name is optional. Three spellings,
-  all without escaping:
+  A FRAME IS DATA, AND NEVER LINE TEXT. Writing JSON into the command line is REFUSED:
+  the line is split into words before anything reads it, so {"query": "error"} is two
+  words the moment a space follows the colon, and the quoting that fixes that has to be
+  got right twice — once for the line, once for the JSON. Three spellings, none of which
+  quotes anything:
     {"cmd":"call internal mcp:1 search", "args":[{"query":"error"}]}          one object
     {"cmd":"call internal cdp:1", "vars":{"method":"Runtime.evaluate",
                                           "params":{"expression":"document.title"}}}
@@ -1347,11 +1353,9 @@ STANDARD USAGE:
   is not a call) still refuses an unreferenced value, because there it really would be
   dropped. A string is sent verbatim; every other JSON value as its compact JSON.
 
-  NO SPLICING, EVER. A $1 written INSIDE a frame is refused: the payload is sent to the
-  peer as written, so the same splice used to be substituted raw on one path (breaking the
-  JSON when the value contained a quote) and left as the literal text "$1" on another.
-  With the three shapes above there is nothing to splice: the value belongs in the table,
-  not in the text.
+  WHAT IS REFUSED IS THE LINE, NOT THE ABILITY. The same frame through a value, a file,
+  or the table above reaches the peer byte for byte; what no longer works is typing it,
+  because that is the spelling that costs turns.
 
   ONLY AN MCP CALL NAMES THE TOOL AS A WORD. A cdp or jrpc frame carries its own
   "method", so it is the whole line after the address:
@@ -1363,19 +1367,20 @@ STANDARD USAGE:
   only while the session has exactly one MCP peer, and stops working the moment a
   second one is mounted. Copy the address "ls ext" prints rather than retyping it.
 
-  # Driving a browser through CDP:
-  call internal cdp:1 {"method":"Target.getTargets"}
-  call internal cdp:1@7D87AB {"method":"Page.navigate","params":{"url":"about:blank"}}
+  # Driving a browser through CDP (the frame is a value, the address carries the tab):
+  cmd: "call internal cdp:1"        args: [{"method":"Target.getTargets"}]
+  cmd: "call internal cdp:1@7D87AB" args: [{"method":"Page.navigate","params":{"url":"about:blank"}}]
 
-LOW-LEVEL USAGE (deliberate raw frame on an MCP/JRPC peer):
-  call internal mcp:1 '{"jsonrpc":"2.0","id":1,"method":"ping"}'
-  call internal jrpc:1 '{"jsonrpc":"2.0","id":1,"method":"custom_method"}'
+LOW-LEVEL USAGE (a deliberate raw frame on an MCP/JRPC peer) — the frame is a value:
+  cmd: "call internal mcp:1"   args: [{"jsonrpc":"2.0","id":1,"method":"ping"}]
+  cmd: "call internal jrpc:1"  args: [{"jsonrpc":"2.0","id":1,"method":"custom_method"}]
 
-A quote mark inside a single-quoted frame is spelled with the shell's splice — close the
-quotes, spell the quote, reopen them:
-  call internal cdp:1 '{"method":"Runtime.evaluate","params":{"expression":"document.title.includes('\''X'\'')"}}'
-The bytes inside a frame are JSON, so JSON's escapes are the only ones that apply: " inside
-a string is written \", a backslash is \\, and \' is not JSON at all.
+A QUOTE MARK NEEDS NO SPELLING HERE. The object is JSON, so JSON's escapes are the only
+ones that apply: " inside a string is written \", a backslash is \. The single-quote
+splice that used to be needed — close the quotes, spell the quote, reopen them — was the
+price of writing the frame into the line, and that spelling is refused now. A frame that
+is not an object — a bare string, an array — goes through a named value:
+  cmd: "call internal mcp:1 $FRAME"   args: {"FRAME": "the frame, exactly as written"}
 
 FRAME FROM A FILE (large frames, or frames whose bytes would need quoting):
   call internal cdp:1 @/tmp/frame.json
@@ -1393,9 +1398,14 @@ An object in args is substituted as its JSON text, so the frame never passes thr
 line's quoting — the same form works for a jrpc peer (a raw MCP frame) and for cdp. A
 string value is inserted verbatim, so a frame that IS a string stays exactly as written.
 
-FLAGS:
+FLAGS — AND WHERE THEY SIT. A flag goes AFTER the address and BEFORE the payload. Every
+other position is refused, and the two refusals name each other:
+  call internal mcp:1 --json search     with args:[{…}]   the only order that works
+  call internal mcp:1 search --json                      refused: flags come before the payload
+  call --json internal mcp:1 search                      refused: flags come after the target
   --send       fire-and-forget: does not wait for a reply (answers arrive on read <peer>).
   --json       returns the raw MCP response envelope instead of unpacking text.
+  --file       take the frame from a path (the same door as @<path>).
 
 A FRAME WITH NO "method" IS A REPLY, and --send is how it goes back. A server may ask its
 client something mid-session (sampling/createMessage, roots/list, elicitation/create); on
@@ -1745,9 +1755,22 @@ Which flags each action uses:
 A PACKAGE IS INSTALLED, NOT RETYPED. --template takes the TOML a repository ships
 (holes and all) and --values fills its holes, so a document written once can be
 installed anywhere without being translated into flags and back:
-  ext create k8s --template @config.toml --values '{"targets":[{"host":"pi"}]}'
+  ext create k8s --template @config.toml --values $F
+      vars: {"F": {"targets": [{"host": "pi"}]}}
 The values are this machine's; the template is the package's. Replacing the
 template keeps the values, which is what makes an upgrade safe.
+
+FOUR FLAGS TAKE A STRUCTURE, AND A STRUCTURE IS DATA — never text in the line:
+--headers, --forwards, --targets, --values. The line is split into words before
+anything reads it, so an object written into it loses its quotes on the way in
+(--headers {"a":"b"} arrives as {a:b}), and the single-quoted repair has to
+be got right twice — in the line and in the JSON. All four take their value one of
+three ways instead, none of which quotes anything:
+  --headers $F        vars: {"F": {"X-Api-Key": "..."}}     one named value
+  --headers $1        args: [{"X-Api-Key": "..."}]            one positional value
+  --headers @/tmp/h.json                                    a file, when it is long
+Writing one into the line is refused by name, with these three spellings in the
+refusal.
 
 --target is the connection everything this extension does travels through ("internal" =
 this machine's loopback). For a --url template it is the EGRESS, not a place a process
@@ -1773,8 +1796,8 @@ extension's own connection — true for every ordinary template, and the reason 
 the default. A template that mounts an outbound endpoint AND has to LISTEN on a
 machine it does not run on needs the tunnel somewhere else:
   --url http://127.0.0.1:18890/mcp --target internal
-  --forwards '[{"kind":"remote","via":"vps","local_port":18890,
-                "remote_host":"127.0.0.1","remote_port":18890}]'
+  --forwards $F   vars: {"F": [{"kind": "remote", "via": "vps", "local_port": 18890,
+                            "remote_host": "127.0.0.1", "remote_port": 18890}]}
 Now the relay dials 127.0.0.1:18890 from INSIDE the container (the extension's own
 connection), while the listener stands on vps. One template, two directions, one
 card. The extension still has ONE target, so its handle and "open ext" are unchanged;
@@ -1841,7 +1864,9 @@ the one the /ext route talks to when it is the http one.
 the shell's, and an argument may contain a comma or a space. It takes the REST of
 the line, so it goes LAST:
   ext create srv --target internal --mode pipe --command node --args /srv/mcp.js
---headers is a JSON object for an HTTP template, e.g. --headers '{"X-Api-Key":"k"}'.
+--headers is a JSON object for an HTTP template, and it arrives as DATA: --headers $F
+with vars:{"F":{"X-Api-Key":"k"}}, or --headers @/tmp/h.json. Writing the object into
+the line is refused — see the four-flags note above.
 
 --allow and --paths are the two gates that make a file window safe to hand to an
 agent: the first says WHAT it may do, the second says WHERE. Declaring --paths and
@@ -1877,9 +1902,10 @@ termcp drives it as a real MCP peer — the handshake (initialize, then
 notifications/initialized) happens once, by itself, on the first call.
   get  <handle> tools          list the tools the server offers
   get  <handle> tools <name>   one tool's full input schema
-  call <handle> <tool> {args}  call it; the reply is the tool's own text, --json the frame
-The raw form is still there: call <handle> <frame> writes one line and waits for its
-reply, and read <handle> --frame takes the next frame off the stream. Frames can
+  call <handle> <tool>         call it; the reply is the tool's own text, --json the frame
+The raw form is still there, and its frame is a value like any other: call <handle> $F
+with vars:{"F":{…}}, or --file for one too large to write down. read <handle> --frame
+takes the next frame off the stream. Frames can
 arrive in pieces — a result with partial_tail_bytes > 0 is an unfinished frame, and a
 partial object has not delivered its fields yet. Server logs come on stderr;
 --stream e reads that separate stream.
@@ -1919,27 +1945,33 @@ MOUNTING AN MCP PEER:
 CALLING TOOLS (preferred):
   get  <session> mcp:<n> tools                 list tools offered by this peer
   get  <session> mcp:<n> tools <tool>          inspect parameters for one tool
-  call <session> mcp:<n> <tool> {"arg":"val"}  invoke tool directly and get text
-  call <session> mcp:<n> <tool> --json         invoke tool and keep raw JSON
+  call <session> mcp:<n> <tool>                invoke tool, arguments in args:[{…}]
+  call <session> mcp:<n> --json <tool>         the same, keeping the raw JSON reply
+
+WHERE A FLAG SITS: after the target, before the payload. 'call <peer> --json <tool>'
+is legal; 'call <peer> <tool> --json' is refused (flags before the payload) and
+'call --json <peer> <tool>' is refused (flags after the target). That one order covers
+every verb: <verb> <target> [flags] [payload].
 
 <n> is the connection number from "ls <session> mcp" (or the "mcp:N" address "ls ext"
 prints for a mounted extension). Leaving it out is accepted while the session has
 exactly one MCP peer and refused with the live list as soon as it has two.
 
-RAW PROTOCOL (when not calling a tool):
-  call <session> mcp:1 '{"method":"ping"}'     raw JSON-RPC request
+RAW PROTOCOL (when not calling a tool) — the frame is a value, never typed into the line:
+  call <session> mcp:1 --file /tmp/frame.json  raw JSON-RPC request from a file
+  call <session> mcp:1 $F                      or from vars:{"F":{"method":"ping"}}
   read <session> mcp:1                         read incoming unsolicited notifications
   close <session> mcp:1                        unmount peer
 
 Stdio servers opened with --argv use the channel handle instead of mcp:1:
-  call <channel> '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+  call <channel> --file /tmp/frame.json        (or $F with vars:{"F":{…}})
   read <channel> --frame                       read frames from stdio stdout
 
 A PLAIN CHANNEL CARRIES RAW FRAMES ONLY — no handshake, no tool name form, no session
-or id bookkeeping: the caller writes the whole JSON-RPC frame and reads the whole reply.
+or id bookkeeping: the caller supplies the whole JSON-RPC frame and reads the whole reply.
 An MCP peer mounted with 'open <session> mcp <url>' is what gives 'call <session> mcp:1
-<tool> {args}', and a 'create ext --url ...' relay speaks the same raw frames its channel
-carries.
+<tool>' with args:[{…}], and a 'create ext --url ...' relay speaks the same raw frames
+its channel carries.
 
 AN EXTENSION'S STDIO CHANNEL IS THE ONE EXCEPTION, AND IT IS A DECLARATION, NOT A GUESS.
 A template whose channel runs an MCP server says so in the file, so that handle answers
@@ -1947,7 +1979,7 @@ the same two tables and the same call form as a mounted peer — the handshake h
 itself:
 
   get  <channel> tools                 the tool table (get <channel> tools <name> for one schema)
-  call <channel> <tool> {"arg":"val"}  invoke it and get the text back
+  call <channel> <tool>                invoke it, the arguments in args:[{…}]
   get  <channel> prompts               what it offers to be READ
   get  <channel> prompts <name>        that prompt, expanded into messages
   read <channel> --frame               the frames themselves, parked or arriving
@@ -1958,7 +1990,7 @@ both arrive as frames. termcp answers neither: the caller is present, so the cal
 answers.
 
   read <channel> --frame                                       what it sent
-  call <channel> --send '{"jsonrpc":"2.0","id":"srv-1","result":{…}}'   the answer
+  call <channel> --send --file /tmp/reply.json            the answer (or $F with vars)
 
 --send writes it and returns: a frame with no "method" is a REPLY, and waiting for an
 answer to it would spend the whole window on something nobody sends.`

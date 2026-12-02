@@ -27,7 +27,7 @@ func TestMCPSendAcceptsAValidFrame(t *testing.T) {
 	s := newTestServer(t)
 	handle := startPipeSession(t, s) + ":1"
 
-	text := termText(t, s, map[string]any{"cmd": `call ` + handle + ` '{"jsonrpc":"2.0","id":1,"method":"ping"}'`})
+	text := termText(t, s, map[string]any{"cmd": `call ` + handle + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":1,"method":"ping"}`}})
 	if strings.Contains(text, "not JSON") {
 		t.Fatalf("a valid frame was refused as non-JSON:\n%s", text)
 	}

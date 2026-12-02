@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A frame or a prompt's arguments go in `args`, never in the command line.** Writing
+  JSON into `cmd` is refused on every door that took it (`call <peer> <tool> {…}`, `call
+  <peer> {frame}`, `--send {frame}`, `get … prompts <name> {…}`). The line is split into
+  words before anything reads it, so an object with a space or a quote in it arrives as
+  something else, and the quoting that fixes that has to be got right twice — the measured
+  cost is turns, each one a rewrite of the same frame. The refusal names the three shapes
+  that quote nothing: the object in `args`, one named value (`$F`), or `--file <path>`.
+  **The documented route was also broken and is fixed**: `call <peer> <tool>` with
+  `args:[{…}]` was refused as a "spliced reference", which left typing the frame into the
+  line as the only door that worked — the one thing a caller should not have to do.
 - **A picture the byte budget took says so, and says what to raise.** An image block over
   `total_bytes_limit` was dropped in silence, so the reply was byte-for-byte what a client
   that cannot render image blocks receives — a folded line naming the frame. `call <peer>

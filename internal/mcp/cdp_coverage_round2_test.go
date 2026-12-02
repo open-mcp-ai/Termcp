@@ -26,7 +26,7 @@ func TestCdpSendInjectsSessionIdIntoPageFrame(t *testing.T) {
 
 	// Send to the attached page with --send.
 	pageHandle := h + "@T1"
-	sent := termText(t, s, map[string]any{"cmd": `call ` + pageHandle + ` --send {"method":"Page.navigate","params":{"url":"about:blank"}}`})
+	sent := termText(t, s, map[string]any{"cmd": `call ` + pageHandle + ` --send $1`, "args": []any{`{"method":"Page.navigate","params":{"url":"about:blank"}}`}})
 	if !strings.HasPrefix(sent, "TERM/1 202") {
 		t.Fatalf("expected 202 from --send, got:\n%s", sent)
 	}
@@ -66,7 +66,7 @@ func TestCdpOneShotReusesExistingSession(t *testing.T) {
 	before := countAttaches()
 
 	// Transient call on the SAME target: must reuse the session, so no second attach.
-	termText(t, s, map[string]any{"cmd": `call internal cdp@T1 {"method":"Page.reload"}`})
+	termText(t, s, map[string]any{"cmd": `call internal cdp@T1 $1`, "args": []any{`{"method":"Page.reload"}`}})
 
 	after := countAttaches()
 	if after != before {
@@ -115,7 +115,7 @@ func TestCdpTransientAttachErrorReportsProblem(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	got := termText(t, s, map[string]any{"cmd": `call internal cdp@STALE {"method":"Page.reload"}`})
+	got := termText(t, s, map[string]any{"cmd": `call internal cdp@STALE $1`, "args": []any{`{"method":"Page.reload"}`}})
 	if !strings.HasPrefix(got, "TERM/1 404") {
 		t.Fatalf("expected 404 for stale target, got:\n%s", got)
 	}
@@ -138,7 +138,7 @@ func TestCdpDomainEnableIsRecordedAndReadBack(t *testing.T) {
 	pageHandle := h + "@T1"
 
 	// Enable Page domain.
-	res := termText(t, s, map[string]any{"cmd": `call ` + pageHandle + ` {"method":"Page.enable"}`})
+	res := termText(t, s, map[string]any{"cmd": `call ` + pageHandle + ` $1`, "args": []any{`{"method":"Page.enable"}`}})
 	if !strings.HasPrefix(res, "TERM/1 200") {
 		t.Fatalf("Page.enable failed:\n%s", res)
 	}

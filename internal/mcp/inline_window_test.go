@@ -68,7 +68,7 @@ func TestACallInlinesWhatTheCallerAskedFor(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	// The caller's own window is too small: a receipt, and it says so.
-	small := termText(t, s, map[string]any{"cmd": `call ` + h + ` dump {}`, "bytes_limit": 4096})
+	small := termText(t, s, map[string]any{"cmd": `call ` + h + ` dump $1`, "args": []any{`{}`}, "bytes_limit": 4096})
 	if !strings.Contains(small, "receipt") {
 		t.Fatalf("a %d byte payload cannot fit a 4096 byte window:\n%s", payloadBytes, small)
 	}
@@ -80,7 +80,7 @@ func TestACallInlinesWhatTheCallerAskedFor(t *testing.T) {
 	}
 
 	// The same frame, a window that holds it: the text, in full.
-	large := termText(t, s, map[string]any{"cmd": `call ` + h + ` dump {}`, "bytes_limit": 32768})
+	large := termText(t, s, map[string]any{"cmd": `call ` + h + ` dump $1`, "args": []any{`{}`}, "bytes_limit": 32768})
 	if strings.Contains(large, "receipt") {
 		t.Fatalf("a 32768 byte window was not honoured for a %d byte payload:\n%s", payloadBytes, large)
 	}

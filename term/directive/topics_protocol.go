@@ -24,7 +24,11 @@ CODES
        command is still running (Still-Running: true), or the window was 0 and the
        object was named only. Never "it failed".
   206  PARTIAL: Content-Range says which bytes or lines this slot carries; the rest is
-       still in the log, and read/span continues from there.
+       still in the log, and read/span continues from there. A GENERATED reply (a help
+       page, a listing, a tool table) is the exception: it is assembled on demand and has
+       no log behind it, so the Next header names the limit to raise instead of a cursor —
+       re-issue with a bigger bytes_limit/lines_limit. Content-Range's 'bytes */N' form
+       means the same thing: N is the whole size, nothing is parked for you.
   400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
        before the bad one, because parsing precedes execution.
   401  the REQUEST was not authenticated — this instance was started with --auth-token
@@ -104,9 +108,10 @@ and forward operations. A ONE-SHOT ` + "`run use:<host> $1`" + ` has no session 
 with the profile's default_approval on it is REFUSED outright rather than held — use
 ` + "`connect`" + ` and run there when the command has to be reviewable.
 
-ASKING A PERSON: notify reaches them (level, sticky, title, body) and waits for the
-answer. A held call and a notify are two doors to the same person; the held call is the
-one that does the work once it is approved.
+ASKING A PERSON: notify reaches them (level, sticky, title, body) and returns at once —
+there is no acknowledgement to wait on, so the wait is your turn ending with the ask in
+it (see ''help notify''). A held call and a notify are two doors to the same person; the
+held call is the one that does the work once it is approved.
 
 WHAT THE PERSON SEES: a pending queue with a count badge, each row naming the session,
 the operation and what it would do, and two buttons. Their decision is recorded with

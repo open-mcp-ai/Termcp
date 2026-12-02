@@ -81,9 +81,12 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	s := newExtensionTestServer(t)
 
-	// 1. Create the extension with URL and Authorization header:
+	// 1. Create the extension with URL and Authorization header. The header is DATA:
+	// an object written into `cmd` is refused now (the line is split into words first),
+	// so it travels through `$F`.
 	createRes := termText(t, s, map[string]any{
-		"cmd": `create ext mymcp --target internal --url ` + srv.URL + ` --headers '{"Authorization":"Bearer test-token-123"}'`,
+		"cmd":  `create ext mymcp --target internal --url ` + srv.URL + ` --headers $F`,
+		"vars": map[string]any{"F": map[string]any{"Authorization": "Bearer test-token-123"}},
 	})
 	if !strings.HasPrefix(createRes, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", createRes)
@@ -116,7 +119,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 3. AI calls the tool DIRECTLY BY NAME, with NO JSON-RPC ENVELOPE:
 	callRes := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello world"}`,
+		"cmd":     `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello world"}`},
 		"timeout": 10,
 	})
 	if !strings.HasPrefix(callRes, "TERM/1 200") {
@@ -138,7 +141,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 5. The released peer is gone, not silently kept alive:
 	callClosed := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello"}`,
+		"cmd":     `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello"}`},
 		"timeout": 5,
 	})
 	if strings.HasPrefix(callClosed, "TERM/1 200") {
@@ -197,7 +200,7 @@ func TestExtURLExtensionAddressIsRecoverable(t *testing.T) {
 		t.Fatalf("ls ext does not name the peer address (got %q):\n%s", addr, listing)
 	}
 	// And the recovered address works without a second `open ext`.
-	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping {}`, "timeout": 10})
+	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping $1`, "args": []any{`{}`}, "timeout": 10})
 	if !strings.HasPrefix(call, "TERM/1 200") || !strings.Contains(call, "pong") {
 		t.Fatalf("recovered address does not answer:\n%s", call)
 	}

@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -20,10 +22,17 @@ func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
 	s := newExtensionTestServer(t)
 
 	body := termText(t, s, map[string]any{
+		// THE TWO JSON FLAGS ARRIVE AS DATA, not as quoted objects in the line: a JSON
+		// value written into `cmd` is refused (the line is split into words first), and
+		// `$headers`/`$forwards` are the spellings that carry it.
 		"cmd": `create ext wire --target internal --mode pipe ` +
-			`--command node --description 'a,b' --headers '{"X-Api-Key":"k1"}' ` +
-			`--forwards '[{"kind":"dynamic","local_port":1080}]' ` +
+			`--command node --description 'a,b' --headers $headers ` +
+			`--forwards $forwards ` +
 			`--args /srv/mcp.js --stdio --label 'x,y'`,
+		"vars": map[string]any{
+			"headers":  map[string]any{"X-Api-Key": "k1"},
+			"forwards": []any{map[string]any{"kind": "dynamic", "local_port": 1080}},
+		},
 	})
 
 	got := callExtension(t, s, map[string]any{"action": "get", "name": "wire"})
@@ -131,7 +140,13 @@ help = "the program that serves MCP over the pipe"'`,
 		t.Fatalf("an installed-but-unfilled extension must still be listed, got %q", got)
 	}
 
-	termText(t, s, map[string]any{"cmd": `edit ext k8s --values '{"command":"` + blockingCommand() + `"}'`})
+	// THE VALUE ARRIVES AS DATA. `--values` takes a JSON object, and an object written
+	// into the line is refused (the line is split into words first), so it travels
+	// through `$1` — the positional spelling, which is the one a single value uses.
+	termText(t, s, map[string]any{
+		"cmd":  `edit ext k8s --values $1`,
+		"args": []any{map[string]any{"command": blockingCommand()}},
+	})
 
 	// The value landed in the values file, and the template still carries its hole:
 	// that is what makes an upgrade possible.
@@ -159,5 +174,78 @@ func TestTermAcceptsExtensionsSynonym(t *testing.T) {
 	body := termText(t, s, map[string]any{"cmd": `ls ext`})
 	if !strings.Contains(body, "via-alias") {
 		t.Errorf("`ls ext` should reach the extension layer; got %q", body)
+	}
+}
+
+// TestAJSONFlagReadsItsValueFromAFile pins the third door the refusal advertises.
+//
+// `--headers $F` covers the value a caller can write down; a headers map or a targets list
+// that is long enough to be unpleasant has the same problem a frame does, and the answer is
+// the same one: name a file. Before this, `--headers @/tmp/h.json` reached json.Unmarshal as
+// the literal text "@/tmp/h.json" and was refused as "not a JSON object" — a refusal that
+// named the syntax and hid the door, which is exactly the failure the refusal was written
+// to prevent.
+//
+// THE ASSERTION IS THE VALUE THAT ARRIVED, not the code: a flag read from a file that then
+// stored nothing would answer 200 and be the same silent drop in a new costume.
+func TestAJSONFlagReadsItsValueFromAFile(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	path := filepath.Join(t.TempDir(), "headers.json")
+	if err := os.WriteFile(path, []byte(`{"X-Api-Key":"from-a-file"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	body := termText(t, s, map[string]any{
+		"cmd": `create ext fromfile --target internal --command node --headers @` + path,
+	})
+	if !strings.Contains(body, "TERM/1 200") {
+		t.Fatalf("--headers @<path> was refused:\n%s", body)
+	}
+
+	got := callExtension(t, s, map[string]any{"action": "get", "name": "fromfile"})
+	headers, _ := got["headers"].(map[string]any)
+	if _, ok := headers["X-Api-Key"]; !ok {
+		t.Fatalf("the header did not arrive from the file; headers = %v", got["headers"])
+	}
+}
+
+// TestAnExtensionOnlyFlagIsRefusedOnAHostRatherThanDropped pins the silent drop one kind
+// over from the bug above.
+//
+// `--headers`, `--targets`, `--forwards` and `--values` are declared on create/edit, which
+// cover host|ext|alias — but only the ext branch reads them. `create host x --headers $F`
+// parsed, saved the host, and answered 200 with the value gone. That is the same failure
+// the ext handler's own comments describe, and it matters more now: the refusal a JSON flag
+// written into the line receives names `$F` as a door, and for a host that door opened onto
+// nothing.
+//
+// THE ASSERTION IS THAT NOTHING WAS SAVED: a refusal that still created the host would be
+// the drop with a louder voice.
+func TestAnExtensionOnlyFlagIsRefusedOnAHostRatherThanDropped(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	for _, tc := range []struct{ flag, value string }{
+		{"headers", `{"X-Api-Key":"k"}`},
+		{"targets", `[{"host":"pi"}]`},
+		{"forwards", `[{"kind":"dynamic","local_port":1080}]`},
+	} {
+		body := termText(t, s, map[string]any{
+			"cmd":  `create host prof --host 10.0.0.9 --user u --password p --` + tc.flag + ` $F`,
+			"vars": map[string]any{"F": tc.value},
+		})
+		if !strings.Contains(body, "TERM/1 400") {
+			t.Errorf("create host --%s answered %q; a flag the host handler never reads has to be "+
+				"refused, not saved and forgotten", tc.flag, firstLineOf(body))
+			continue
+		}
+		if !strings.Contains(body, "--"+tc.flag) {
+			t.Errorf("create host --%s: the refusal does not name the flag:\n%s", tc.flag, body)
+		}
+	}
+
+	// And nothing was saved: the profile must not exist after three refused creates.
+	if got := termText(t, s, map[string]any{"cmd": "ls host"}); strings.Contains(got, "prof") {
+		t.Errorf("a refused create saved the profile anyway:\n%s", got)
 	}
 }

@@ -474,6 +474,12 @@ type Error struct {
 	// It rides as a header because the body is the most specific sentence that can be
 	// said about THIS call, and an action under it competes with that sentence (the same
 	// reason Example is a header — see term.go's parseErrorSlot).
+	//
+	// NoExample suppresses that header for a refusal that already names its own shape:
+	// a caller reading a prompt-argument refusal was handed `get a1f3:1 file app.log`
+	// underneath it, which is a different verb's example.
+	NoExample bool
+	NoUsage   bool
 	Hint string
 	// Rest is the statement after Op, verbatim, so a caller-defined directive can
 	// be re-parsed once its meaning is known.

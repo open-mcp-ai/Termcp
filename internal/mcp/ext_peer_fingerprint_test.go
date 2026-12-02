@@ -89,8 +89,13 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 	}
 
 	// 2. The fix: add the header. `edit ext` rebuilds the instance and says so.
+	//
+	// THE HEADER ARRIVES AS DATA, not as a quoted object in the line: a JSON value written
+	// into `cmd` is refused now (see checkPayloadType), because the line is split into
+	// words before anything reads it. `$F` is the spelling that carries it.
 	if got := termText(t, s, map[string]any{
-		"cmd": `edit ext tok --headers '{"Authorization":"` + token + `"}'`,
+		"cmd":  `edit ext tok --headers $F`,
+		"vars": map[string]any{"F": map[string]any{"Authorization": token}},
 	}); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("edit ext failed:\n%s", got)
 	}
@@ -112,7 +117,7 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 
 	// 4. The address works, not just the reply: a call through the NEW handle
 	//    reaches a server that only answers with the credential.
-	got := termText(t, s, map[string]any{"cmd": `call ` + fresh + ` ping {}`, "timeout": 10})
+	got := termText(t, s, map[string]any{"cmd": `call ` + fresh + ` ping $1`, "args": []any{`{}`}, "timeout": 10})
 	if !strings.HasPrefix(got, "TERM/1 200") || !strings.Contains(got, "PONG") {
 		t.Fatalf("the peer mounted after the edit cannot call its tools:\n%s", got)
 	}
@@ -120,7 +125,7 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 	// 5. The stale mount is gone, not merely shadowed: the old address no longer
 	//    carries the failed channel. A key that leaked would answer here (with the
 	//    old EOF) instead of reporting an unknown handle.
-	staleCall := termText(t, s, map[string]any{"cmd": `call ` + stale + ` ping {}`, "timeout": 5})
+	staleCall := termText(t, s, map[string]any{"cmd": `call ` + stale + ` ping $1`, "args": []any{`{}`}, "timeout": 5})
 	if strings.HasPrefix(staleCall, "TERM/1 200") {
 		t.Fatalf("the stale peer is still callable after the template changed:\n%s", staleCall)
 	}

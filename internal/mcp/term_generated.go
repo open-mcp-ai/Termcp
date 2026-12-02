@@ -1882,8 +1882,8 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("           metadata and upload/download URLs exist only for sessions.\n")
 	b.WriteString("  forward  <session> forward <id>     — open/close/ls\n")
 	b.WriteString("  peer     <session> mcp|cdp|jrpc <url> — open once, then call/read/close.\n")
-	b.WriteString("           mcp peers: call <peer> <tool> {json} runs tools directly.\n")
-	b.WriteString("           cdp peers: call <peer> {method} speaks the DevTools protocol.\n")
+	b.WriteString("           mcp peers: call <peer> <tool> runs tools, args:[{…}]\n")
+	b.WriteString("           cdp peers: call <peer> speaks DevTools, frame in args\n")
 	b.WriteString("           All reach the peer through that session's network.\n")
 	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1`\n")
 	b.WriteString("  or `read|write use:<host> file <path>`; no session is created or archived.\n\n")
@@ -2150,16 +2150,23 @@ func setFlagArgvList(args map[string]any, stmt directive.Statement, flag, arg st
 // setFlagJSONObject copies a flag written as a JSON object into a handler's map
 // argument (--headers). An HTTP template's headers are a map with caller-chosen
 // keys, which neither a comma list nor an argv can express.
+//
+// THE VALUE IS READ AS DATA: a `@path` names a file (see jsonFlagValue), and the
+// literal form is refused by the parser before this runs.
 
 func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg string) error {
 	v, ok := stmt.Flag(flag)
 	if !ok || strings.TrimSpace(v) == "" {
 		return nil
 	}
+	v, err := jsonFlagValue(v)
+	if err != nil {
+		return fmt.Errorf("--%s: %w", flag, err)
+	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(v), &out); err != nil {
-		return fmt.Errorf("--%s must be a JSON object, e.g. --%s '%s' (got %q)",
-			flag, flag, `{"X-Api-Key":"..."}`, v)
+	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
+		return fmt.Errorf("--%s must be a JSON object, e.g. --%s $F with vars:{\"F\":{\"X-Api-Key\":\"...\"}}, "+
+			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
 	}
 	args[arg] = out
 	return nil
@@ -2169,16 +2176,22 @@ func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg 
 // argument, and refuses anything else. For a value that is a STRUCTURE rather
 // than a command line (--forwards: a list of tunnel declarations), where an argv
 // word list has no shape to describe it.
+//
+// THE VALUE IS READ AS DATA, exactly like setFlagJSONObject above.
 
 func setFlagJSONList(args map[string]any, stmt directive.Statement, flag, arg string) error {
 	v, ok := stmt.Flag(flag)
 	if !ok || strings.TrimSpace(v) == "" {
 		return nil
 	}
+	v, err := jsonFlagValue(v)
+	if err != nil {
+		return fmt.Errorf("--%s: %w", flag, err)
+	}
 	var out []any
-	if err := json.Unmarshal([]byte(v), &out); err != nil {
-		return fmt.Errorf("--%s must be a JSON array, e.g. --%s '%s' (got %q)",
-			flag, flag, `[{...}]`, v)
+	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
+		return fmt.Errorf("--%s must be a JSON array, e.g. --%s $F with vars:{\"F\":[{\"host\":\"pi\"}]}, "+
+			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
 	}
 	args[arg] = out
 	return nil

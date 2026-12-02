@@ -625,7 +625,7 @@ func TestMCPRecvDeliversTheFrameAndDoesNotRepeatIt(t *testing.T) {
 	h := openPipe(t, s, "cat")
 
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
-	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send " + frame}); !statusLineIs(out, "202") {
+	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send $1", "args": []any{frame}}); !statusLineIs(out, "202") {
 		t.Fatalf("write did not accept the frame:\n%s", out)
 	}
 
@@ -687,7 +687,7 @@ func TestMCPRecvCursorUsesRawByteSpan(t *testing.T) {
 	h := openPipe(t, s, "cat")
 
 	frame := `{"jsonrpc":"2.0","id":7,"method":"ping"}`
-	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send " + frame}); !statusLineIs(out, "202") {
+	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send $1", "args": []any{frame}}); !statusLineIs(out, "202") {
 		t.Fatalf("mcp send: %s", out)
 	}
 
@@ -735,7 +735,7 @@ func TestMCPRecvDrainsEveryQueuedFrame(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"notifications/initialized"}`,
 	}
 	for _, f := range frames {
-		if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send " + f}); !statusLineIs(out, "202") {
+		if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send $1", "args": []any{f}}); !statusLineIs(out, "202") {
 			t.Fatalf("write did not accept %s:\n%s", f, out)
 		}
 	}
@@ -1516,25 +1516,22 @@ func TestMCPCallTakesTheFrameFirst(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal mcp " + ts.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"jsonrpc":"2.0","id":7,"method":"tools/list"}`})
+	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`}})
 	if !strings.Contains(out, `"name":"term"`) && !strings.Contains(out, `"name": "term"`) {
 		t.Fatalf("call did not send the frame it was given:\n%s", out)
 	}
 }
 
-// TestMCPCallAcceptsEveryQuotingOfTheFrame is the regression test for a frame
-// whose quotes reached the JSON parser.
+// A FRAME ARRIVES AS DATA, AND THE LINE IS NOT ONE OF ITS SPELLINGS.
 //
-// The directive splits its payload with strings.Fields, which neither keeps the
-// frame whole nor strips the caller's quoting. A JSON body contains spaces of its
-// own (`"name": "term"`), so the bare spelling that happened to work for a
-// spaceless frame fell apart for a real one, and both quoted spellings failed
-// outright with "the frame is not JSON: invalid character '\”" — an error that
-// names the JSON parser for what is a word-splitting bug one layer up.
-//
-// A frame with spaces is used deliberately: it is the only shape that tells the
-// three spellings apart.
-func TestMCPCallAcceptsEveryQuotingOfTheFrame(t *testing.T) {
+// This test used to pin the opposite — that a frame typed into the command line works
+// bare, single-quoted and double-quoted. Measured over ten rounds of dogfood, that
+// acceptance is what cost the turns: a JSON body has spaces of its own
+// (`"name": "term"`), the line is split into words before anything reads it, and the
+// caller rewrites the same frame until the quoting survives. Every spelling below is
+// refused now, and the frame reaches the peer through a value — which is the shape a
+// caller writes without thinking about this layer at all.
+func TestAFrameArrivesAsDataAndNotInTheLine(t *testing.T) {
 	s := newTestServer(t)
 	internalSession(t, s)
 	ts := httptest.NewServer(s.StreamableHTTPHandler())
@@ -1545,35 +1542,35 @@ func TestMCPCallAcceptsEveryQuotingOfTheFrame(t *testing.T) {
 
 	// Spaces in the params object are the point, not decoration.
 	frame := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"term","arguments":{"cmd":"ls"}}}`
+	escaped := `"` + strings.ReplaceAll(frame, `"`, `\"`) + `"`
 	for name, cmd := range map[string]string{
-		"bare":   "call " + h + " " + frame,
-		"single": "call " + h + " '" + frame + "'",
-		"double": "call " + h + ` "` + frame + `"`,
+		"bare":    "call " + h + " " + frame,
+		"single":  "call " + h + " '" + frame + "'",
+		"double":  "call " + h + ` "` + frame + `"`,
+		"escaped": "call " + h + " " + escaped,
 	} {
 		out := termText(t, s, map[string]any{"cmd": cmd})
-		// Assert on the REPLY, not on the echo. The rendered slot repeats the
-		// request line under "Path:", so a Contains("jsonrpc") check passes even
-		// when the frame was refused — it matches the caller's own text. The
-		// reply is the only place the peer's answer appears, so the result id is
-		// what tells a parsed frame from a rejected one.
-		if !strings.Contains(out, `"result"`) {
-			t.Errorf("%s-quoted frame was refused:\n%s", name, out)
+		if !strings.HasPrefix(out, "TERM/1 400") {
+			t.Errorf("the %s spelling was accepted:\n%s", name, out)
+			continue
+		}
+		// THE REFUSAL HAS TO NAME THE DOOR THAT WORKS, or the caller's next attempt is
+		// another spelling of the same mistake.
+		if !strings.Contains(out, "frame written into the command line is refused") {
+			t.Errorf("the %s refusal does not say what was wrong:\n%s", name, out)
+		}
+		if !strings.Contains(out, "args: [") || !strings.Contains(out, "--file") {
+			t.Errorf("the %s refusal does not name the ways that work:\n%s", name, out)
 		}
 	}
 
-	// THE ESCAPED SPELLING IS REFUSED, and the refusal has to say why. It is the
-	// one a shell-minded caller reaches for (a shell would read the backslash as an
-	// escape); here quoting only groups the line and the bytes inside are left
-	// alone, so the frame arrives at the parser full of backslashes. Refusing it
-	// with a bare "invalid character" sends the caller to look at their JSON, which
-	// is correct — the spelling is what is wrong.
-	escaped := `"` + strings.ReplaceAll(frame, `"`, `\"`) + `"`
-	out := termText(t, s, map[string]any{"cmd": "call " + h + " " + escaped})
-	if !strings.Contains(out, "not JSON") {
-		t.Fatalf("an escaped frame must be refused, not sent:\n%s", out)
-	}
-	if !strings.Contains(out, "single quotes") {
-		t.Errorf("the refusal does not teach the spelling that works:\n%s", out)
+	// AND THE SAME FRAME THROUGH A VALUE REACHES THE PEER: the ban removes a spelling,
+	// not the capability. Asserting on the reply rather than the echo — the rendered slot
+	// repeats the request line under "Path:", so a Contains("jsonrpc") check passes even
+	// when the frame was refused.
+	out := termText(t, s, map[string]any{"cmd": "call " + h + " $1", "args": []any{frame}})
+	if !strings.Contains(out, `"result"`) {
+		t.Errorf("the frame did not reach the peer as a value:\n%s", out)
 	}
 }
 

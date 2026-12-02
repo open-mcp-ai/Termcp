@@ -635,15 +635,15 @@ func (s *Server) extNextCall(handle string) string {
 			kind = "cdp"
 		}
 		if kind == "mcp" {
-			return "get " + handle + " tools   ·   call " + handle + " <tool> {…}"
+			return "get " + handle + " tools   ·   call " + handle + " <tool>   (args:[{…}])"
 		}
 		if kind == "cdp" {
-			return "ls " + handle + "   ·   call " + handle + " {method}"
+			return "ls " + handle + "   ·   call " + handle + "   (frame in args)"
 		}
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: it answers only after the peer handshakes)"
 	case strings.Contains(handle, ":"):
 		if s.stdioMCPChannel(handle) != "" {
-			return "get " + handle + " tools   ·   call " + handle + " <tool> {…}"
+			return "get " + handle + " tools   ·   call " + handle + " <tool>   (args:[{…}])"
 		}
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: handshake first; idle closes it and the index can drift)"
 	default:
