@@ -116,7 +116,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 3. AI calls the tool DIRECTLY BY NAME, with NO JSON-RPC ENVELOPE:
 	callRes := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello world"}`,
+		"cmd":     `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello world"}`},
 		"timeout": 10,
 	})
 	if !strings.HasPrefix(callRes, "TERM/1 200") {
@@ -138,7 +138,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 5. The released peer is gone, not silently kept alive:
 	callClosed := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello"}`,
+		"cmd":     `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello"}`},
 		"timeout": 5,
 	})
 	if strings.HasPrefix(callClosed, "TERM/1 200") {
@@ -197,7 +197,7 @@ func TestExtURLExtensionAddressIsRecoverable(t *testing.T) {
 		t.Fatalf("ls ext does not name the peer address (got %q):\n%s", addr, listing)
 	}
 	// And the recovered address works without a second `open ext`.
-	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping {}`, "timeout": 10})
+	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping $1`, "args": []any{`{}`}, "timeout": 10})
 	if !strings.HasPrefix(call, "TERM/1 200") || !strings.Contains(call, "pong") {
 		t.Fatalf("recovered address does not answer:\n%s", call)
 	}

@@ -45,7 +45,7 @@ func TestPeerCallTimesOutWith504AndNamesTheRemedy(t *testing.T) {
 
 	start := time.Now()
 	// Ask for a short window so the test is quick; default is 15s.
-	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Page.navigate"}`, "timeout": 0.2})
+	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Page.navigate"}`}, "timeout": 0.2})
 	elapsed := time.Since(start)
 
 	if elapsed > 2*time.Second {

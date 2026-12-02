@@ -207,7 +207,7 @@ done
 	s := newExtensionTestServer(t)
 	h := stdioMCPExtension(t, s, "pic363", body)
 
-	got := termText(t, s, map[string]any{"cmd": "call " + h + " read_image {}", "timeout": 20})
+	got := termText(t, s, map[string]any{"cmd": "call " + h + " read_image", "timeout": 20})
 	if !strings.HasPrefix(got, "TERM/1 200") && !strings.HasPrefix(got, "TERM/1 206") {
 		t.Fatalf("the call did not answer:\n%s", got)
 	}

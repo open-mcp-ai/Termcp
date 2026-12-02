@@ -85,7 +85,7 @@ func TestARequestFromTheServerIsDeliveredAndTheCallerAnswersIt(t *testing.T) {
 	//    --send writes it and returns: waiting for an answer to a reply would spend the
 	//    whole window on something no server sends.
 	sent := termText(t, s, map[string]any{
-		"cmd":     `call ` + channel + ` --send '{"jsonrpc":"2.0","id":"srv-1","result":{"role":"assistant","content":{"type":"text","text":"answer-42"}}}'`,
+		"cmd":     `call ` + channel + ` --send $1`, "args": []any{`{"jsonrpc":"2.0","id":"srv-1","result":{"role":"assistant","content":{"type":"text","text":"answer-42"}}}`},
 		"timeout": 20,
 	})
 	if !strings.Contains(sent, "202") {

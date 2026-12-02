@@ -367,7 +367,7 @@ func TestRepliesDoNotNameADeletedDirective(t *testing.T) {
 
 	replies := map[string]string{
 		// A frame sent to a stdio peer: the reply says how to read the answer.
-		"call": termText(t, s, map[string]any{"cmd": `call ` + h + ` {"jsonrpc":"2.0","id":1,"method":"ping"}`}),
+		"call": termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":1,"method":"ping"}`}}),
 		// A peer that cannot be reached: the reply explains what failed.
 		"open mcp": termText(t, s, map[string]any{"cmd": "open " + strings.SplitN(h, ":", 2)[0] + " mcp http://127.0.0.1:9/mcp"}),
 	}

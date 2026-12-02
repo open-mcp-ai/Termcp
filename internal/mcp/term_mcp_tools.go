@@ -339,7 +339,7 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 				schema = "{}"
 			}
 			b.WriteString(indentJSON(schema))
-			b.WriteString("\n\ncall " + ref + " " + t.Name + " {…}")
+			b.WriteString("\n\ncall " + ref + " " + t.Name + "   with args:[{…}]")
 			return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: b.String()}
 		}
 		var names []string
@@ -384,7 +384,7 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 	headers := map[string]string{
 		"Path": stmt.Path,
 		"Hint": "schema of one tool: get " + ref + " tools <name> (types, enums, required); " +
-			"call one: call " + ref + " <tool> {…}. Descriptions below are the first line only — " +
+			"call one: call " + ref + " <tool> with args:[{…}]. Descriptions below are the first line only — " +
 			"a trailing … means it is longer, and the schema has the rest",
 	}
 	return envelope.Slot{Code: 200, Headers: headers, Body: b.String()}

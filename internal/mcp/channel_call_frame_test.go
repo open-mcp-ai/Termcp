@@ -59,7 +59,7 @@ func TestChannelCallTakesOnlyRawFrames(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	bad := termText(t, s, map[string]any{
-		"cmd":     `call ` + h + ` team {"cmd":"help"}`,
+		"cmd":     `call ` + h + ` team $1`, "args": []any{`{"cmd":"help"}`},
 		"timeout": 5,
 	})
 	if !strings.HasPrefix(bad, "TERM/1 400") {
@@ -71,7 +71,7 @@ func TestChannelCallTakesOnlyRawFrames(t *testing.T) {
 
 	// 3. RUNTIME CONTRACT: raw JSON-RPC frame round-trips.
 	okReply := termText(t, s, map[string]any{
-		"cmd":     `call ` + h + ` {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"team","arguments":{"cmd":"help"}}}`,
+		"cmd":     `call ` + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"team","arguments":{"cmd":"help"}}}`},
 		"timeout": 5,
 	})
 	if !strings.HasPrefix(okReply, "TERM/1 200") {

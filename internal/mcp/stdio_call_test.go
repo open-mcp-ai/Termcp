@@ -26,7 +26,7 @@ func TestAStdioCallWaitsForItsOwnReply(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	got := termText(t, s, map[string]any{
-		"cmd":     "call " + h + ` {"jsonrpc":"2.0","id":7,"method":"tools/list"}`,
+		"cmd":     "call " + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`},
 		"timeout": 20,
 	})
 	if !strings.Contains(got, `"result"`) {
@@ -54,7 +54,7 @@ func TestSendDoesNotWait(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	got := termText(t, s, map[string]any{
-		"cmd":     "call " + h + ` --send {"jsonrpc":"2.0","id":7,"method":"tools/list"}`,
+		"cmd":     "call " + h + ` --send $1`, "args": []any{`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`},
 		"timeout": 20,
 	})
 	if !strings.HasPrefix(got, "TERM/1 202") {
@@ -77,7 +77,7 @@ func TestACallWaitsForItsIDAndKeepsWhatItPasses(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	got := termText(t, s, map[string]any{
-		"cmd":     "call " + h + ` {"jsonrpc":"2.0","id":99,"method":"tools/list"}`,
+		"cmd":     "call " + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":99,"method":"tools/list"}`},
 		"timeout": 20,
 	})
 	if !strings.HasPrefix(got, "TERM/1 200") || !strings.Contains(got, "fresh") {
@@ -112,7 +112,7 @@ func TestTheWindowIsOneBudgetNotOnePerSkippedFrame(t *testing.T) {
 
 	start := time.Now()
 	got := termText(t, s, map[string]any{
-		"cmd":     "call " + h + ` {"jsonrpc":"2.0","id":99,"method":"tools/list"}`,
+		"cmd":     "call " + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":99,"method":"tools/list"}`},
 		"timeout": 0.5,
 	})
 	elapsed := time.Since(start)
@@ -162,7 +162,7 @@ func TestANotificationIsNotWaitedFor(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	got := termText(t, s, map[string]any{
-		"cmd":     "call " + h + ` {"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		"cmd":     "call " + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","method":"notifications/initialized"}`},
 		"timeout": 20,
 	})
 	if !strings.Contains(got, "notification") {

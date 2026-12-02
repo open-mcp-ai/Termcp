@@ -68,8 +68,9 @@ needs the session torn down before the new code can run. Nothing else would noti
 through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.
 Three kinds, and the kind decides what a call means:
 
-  open <session> mcp <url>    a tool provider. call <peer> <tool> {json} runs one tool
-  open <session> cdp <url>    a browser. call <peer> {method, params} — or <peer>@<tabId>
+  open <session> mcp <url>    a tool provider. call <peer> <tool> runs one tool, the
+                              arguments in args:[{…}]
+  open <session> cdp <url>    a browser. call <peer> $FRAME — or <peer>@<tabId>
   open <session> jrpc <url>   any JSON-RPC: the frame is the whole line
 
 Every peer is numbered on the session (mcp:1, cdp:2) and the number is part of its
@@ -1253,7 +1254,7 @@ same two positions. A tool is something the caller DRIVES; a prompt is content t
 offers to be READ — a template with arguments that expands into messages — so the verb is
 get and not call. A prompt that declares arguments takes them as one object:
 
-  get a1f3 mcp:1 prompts greet '{"who":"world"}'
+  get a1f3 mcp:1 prompts greet $1     with args:[{"who":"world"}]
 
 The name is required and the arguments are optional: without them the peer answers with
 what it has, which for a prompt with required arguments is its own error naming them.
@@ -1323,20 +1324,23 @@ STANDARD USAGE:
   # Calling an MCP tool directly (the common case):
   get  internal mcp:1 tools                 list available tools on this peer
   get  internal mcp:1 tools search          show one tool's input schema
-  call internal mcp:1 search {"query":"error"}  invoke a tool and get its text (args optional)
-  call a1f3:2 search {"query":"error"}      the same on an extension's stdio MCP channel
+  call internal mcp:1 search                with args:[{"query":"error"}] — one object
+  call a1f3:2 search                        the same on an extension's stdio MCP channel
 
   # The peer's other published table, on either address:
   get  internal mcp:1 prompts               what this peer offers to be READ
   get  internal mcp:1 prompts greet         that prompt, expanded into messages
-  get  internal mcp:1 prompts greet '{"who":"world"}'  with its arguments
+  get  internal mcp:1 prompts greet $1      with args:[{"who":"world"}]
 
   A PROMPT IS READ, NOT CALLED. call means "invoke this and give me the text it
   produced"; a prompt is content the server hands back. Both tables are per-server
   and both are listed with get, two words apart.
 
-  A FRAME IS DATA, NEVER A QUOTED STRING — and the name is optional. Three spellings,
-  all without escaping:
+  A FRAME IS DATA, AND NEVER LINE TEXT. Writing JSON into the command line is REFUSED:
+  the line is split into words before anything reads it, so {"query": "error"} is two
+  words the moment a space follows the colon, and the quoting that fixes that has to be
+  got right twice — once for the line, once for the JSON. Three spellings, none of which
+  quotes anything:
     {"cmd":"call internal mcp:1 search", "args":[{"query":"error"}]}          one object
     {"cmd":"call internal cdp:1", "vars":{"method":"Runtime.evaluate",
                                           "params":{"expression":"document.title"}}}
@@ -1347,11 +1351,9 @@ STANDARD USAGE:
   is not a call) still refuses an unreferenced value, because there it really would be
   dropped. A string is sent verbatim; every other JSON value as its compact JSON.
 
-  NO SPLICING, EVER. A $1 written INSIDE a frame is refused: the payload is sent to the
-  peer as written, so the same splice used to be substituted raw on one path (breaking the
-  JSON when the value contained a quote) and left as the literal text "$1" on another.
-  With the three shapes above there is nothing to splice: the value belongs in the table,
-  not in the text.
+  WHAT IS REFUSED IS THE LINE, NOT THE ABILITY. The same frame through a value, a file,
+  or the table above reaches the peer byte for byte; what no longer works is typing it,
+  because that is the spelling that costs turns.
 
   ONLY AN MCP CALL NAMES THE TOOL AS A WORD. A cdp or jrpc frame carries its own
   "method", so it is the whole line after the address:
@@ -1363,19 +1365,20 @@ STANDARD USAGE:
   only while the session has exactly one MCP peer, and stops working the moment a
   second one is mounted. Copy the address "ls ext" prints rather than retyping it.
 
-  # Driving a browser through CDP:
-  call internal cdp:1 {"method":"Target.getTargets"}
-  call internal cdp:1@7D87AB {"method":"Page.navigate","params":{"url":"about:blank"}}
+  # Driving a browser through CDP (the frame is a value, the address carries the tab):
+  cmd: "call internal cdp:1"        args: [{"method":"Target.getTargets"}]
+  cmd: "call internal cdp:1@7D87AB" args: [{"method":"Page.navigate","params":{"url":"about:blank"}}]
 
-LOW-LEVEL USAGE (deliberate raw frame on an MCP/JRPC peer):
-  call internal mcp:1 '{"jsonrpc":"2.0","id":1,"method":"ping"}'
-  call internal jrpc:1 '{"jsonrpc":"2.0","id":1,"method":"custom_method"}'
+LOW-LEVEL USAGE (a deliberate raw frame on an MCP/JRPC peer) — the frame is a value:
+  cmd: "call internal mcp:1"   args: [{"jsonrpc":"2.0","id":1,"method":"ping"}]
+  cmd: "call internal jrpc:1"  args: [{"jsonrpc":"2.0","id":1,"method":"custom_method"}]
 
-A quote mark inside a single-quoted frame is spelled with the shell's splice — close the
-quotes, spell the quote, reopen them:
-  call internal cdp:1 '{"method":"Runtime.evaluate","params":{"expression":"document.title.includes('\''X'\'')"}}'
-The bytes inside a frame are JSON, so JSON's escapes are the only ones that apply: " inside
-a string is written \", a backslash is \\, and \' is not JSON at all.
+A QUOTE MARK NEEDS NO SPELLING HERE. The object is JSON, so JSON's escapes are the only
+ones that apply: " inside a string is written \", a backslash is \. The single-quote
+splice that used to be needed — close the quotes, spell the quote, reopen them — was the
+price of writing the frame into the line, and that spelling is refused now. A frame that
+is not an object — a bare string, an array — goes through a named value:
+  cmd: "call internal mcp:1 $FRAME"   args: {"FRAME": "the frame, exactly as written"}
 
 FRAME FROM A FILE (large frames, or frames whose bytes would need quoting):
   call internal cdp:1 @/tmp/frame.json

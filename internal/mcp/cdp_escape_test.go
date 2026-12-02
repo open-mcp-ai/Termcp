@@ -33,7 +33,7 @@ func TestPagedFrameDecodesJSONEscapes(t *testing.T) {
 		t.Fatalf("could not attach the fake page:\n%s", attach)
 	}
 
-	got := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 {"method":"Runtime.evaluate"}`})
+	got := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 $1`, "args": []any{`{"method":"Runtime.evaluate"}`}})
 	// The receipt names the WINDOW that stopped it now, not a constant (issue #204).
 	if !strings.Contains(got, "so it is a receipt instead") {
 		t.Fatalf("the answer should have been receipted, not inlined:\n%s", got)
@@ -177,7 +177,7 @@ func TestPagedFrameAlwaysAdvances(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + conn})
 	termText(t, s, map[string]any{"cmd": "open " + conn + " --target T1"})
 
-	got := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 {"method":"Runtime.evaluate"}`})
+	got := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 $1`, "args": []any{`{"method":"Runtime.evaluate"}`}})
 	frame := regexp.MustCompile(`frame (\d+) is`).FindStringSubmatch(got)
 	if frame == nil {
 		t.Fatalf("no receipt to walk:\n%s", got)
@@ -223,7 +223,7 @@ func TestFrameSizeHeadersAgreeAcrossBothDoors(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + conn})
 	termText(t, s, map[string]any{"cmd": "open " + conn + " --target T1"})
 
-	receipt := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 {"method":"Runtime.evaluate"}`})
+	receipt := termText(t, s, map[string]any{"cmd": `call ` + conn + `@T1 $1`, "args": []any{`{"method":"Runtime.evaluate"}`}})
 	frame := regexp.MustCompile(`frame (\d+) is`).FindStringSubmatch(receipt)
 	if frame == nil {
 		t.Fatalf("no receipt:\n%s", receipt)
@@ -264,7 +264,7 @@ func TestFrameSizeHeadersAgreeAcrossBothDoors(t *testing.T) {
 	plain := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + plainSrv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + plain})
 	termText(t, s, map[string]any{"cmd": "open " + plain + " --target T1"})
-	plainReceipt := termText(t, s, map[string]any{"cmd": `call ` + plain + `@T1 {"method":"Runtime.evaluate"}`})
+	plainReceipt := termText(t, s, map[string]any{"cmd": `call ` + plain + `@T1 $1`, "args": []any{`{"method":"Runtime.evaluate"}`}})
 	pf := regexp.MustCompile(`frame (\d+) is`).FindStringSubmatch(plainReceipt)
 	if pf == nil {
 		t.Fatalf("no receipt from the plain peer:\n%s", plainReceipt)

@@ -91,7 +91,7 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 	if !strings.HasPrefix(list, "TERM/1 200") {
 		t.Fatalf("`get <channel> tools` did not answer:\n%s", list)
 	}
-	for _, want := range []string{"ping316", "fail316", "call " + h + " <tool> {…}"} {
+	for _, want := range []string{"ping316", "fail316", "call " + h + " <tool>"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("the tool table is missing %q:\n%s", want, list)
 		}
@@ -99,13 +99,13 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 2. ONE TOOL'S SCHEMA, named the same way the HTTP peer's is.
 	schema := termText(t, s, map[string]any{"cmd": "get " + h + " tools ping316", "timeout": 20})
-	if !strings.Contains(schema, `"echo"`) || !strings.Contains(schema, "call "+h+" ping316 {…}") {
+	if !strings.Contains(schema, `"echo"`) || !strings.Contains(schema, "call "+h+" ping316") {
 		t.Errorf("one tool's schema did not come back:\n%s", schema)
 	}
 
 	// 3. A CALL IS A ROUND TRIP THAT RETURNS THE TOOL'S TEXT. The envelope is noise: a
 	//    caller in a shell has no JSON parser to walk content[0].text with.
-	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` ping316 {"echo":"hi"}`, "timeout": 20})
+	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` ping316 $1`, "args": []any{`{"echo":"hi"}`}, "timeout": 20})
 	if !strings.HasPrefix(out, "TERM/1 200") {
 		t.Fatalf("the tool call did not succeed:\n%s", out)
 	}
@@ -118,7 +118,7 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 4. A TOOL THAT REPORTED FAILURE DID NOT SUCCEED (#159): MCP carries that in the
 	//    result rather than in an error object, so a status-only caller would read 200.
-	failed := termText(t, s, map[string]any{"cmd": "call " + h + " fail316 {}", "timeout": 20})
+	failed := termText(t, s, map[string]any{"cmd": "call " + h + " fail316", "timeout": 20})
 	if !strings.HasPrefix(failed, "TERM/1 500") {
 		t.Fatalf("a tool error read as success:\n%s", failed)
 	}
@@ -128,13 +128,13 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 5. THE PEER'S OWN ERROR OBJECT is a failure carrying its message, not a 200 with a
 	//    frame the caller has to interpret.
-	refused := termText(t, s, map[string]any{"cmd": "call " + h + " nosuch {}", "timeout": 20})
+	refused := termText(t, s, map[string]any{"cmd": "call " + h + " nosuch", "timeout": 20})
 	if !strings.HasPrefix(refused, "TERM/1 500") || !strings.Contains(refused, "no tool nosuch") {
 		t.Errorf("a peer error did not name itself:\n%s", refused)
 	}
 
 	// 6. --json IS THE WAY BACK TO THE ENVELOPE, so nothing is unreachable.
-	raw := termText(t, s, map[string]any{"cmd": "call " + h + " --json ping316 {}", "timeout": 20})
+	raw := termText(t, s, map[string]any{"cmd": "call " + h + " --json ping316", "timeout": 20})
 	if !strings.Contains(raw, `"jsonrpc"`) || !strings.Contains(raw, "pong316") {
 		t.Errorf("--json did not return the frame:\n%s", raw)
 	}
@@ -152,7 +152,7 @@ func TestAPlainPipeStillRefusesAToolName(t *testing.T) {
 	h := openPipe(t, s, "sh")
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	got := termText(t, s, map[string]any{"cmd": "call " + h + " ping316 {}", "timeout": 20})
+	got := termText(t, s, map[string]any{"cmd": "call " + h + " ping316", "timeout": 20})
 	if !strings.HasPrefix(got, "TERM/1 400") {
 		t.Fatalf("an unmanaged pipe accepted a tool name:\n%s", got)
 	}
@@ -171,7 +171,7 @@ func TestTheStdioHandshakeHappensOncePerChannel(t *testing.T) {
 	h := stdioMCPExtension(t, s, "once316")
 
 	for i := 0; i < 2; i++ {
-		out := termText(t, s, map[string]any{"cmd": "call " + h + " ping316 {}", "timeout": 20})
+		out := termText(t, s, map[string]any{"cmd": "call " + h + " ping316", "timeout": 20})
 		if !strings.HasPrefix(out, "TERM/1 200") || !strings.Contains(out, "pong316") {
 			t.Fatalf("call %d did not answer:\n%s", i+1, out)
 		}

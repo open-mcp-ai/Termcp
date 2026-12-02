@@ -261,7 +261,10 @@ func extPeerNote(handle string) string {
 	var b strings.Builder
 	b.WriteString("\nThis extension is a real MCP peer, not a pipe: no handshake and no frames to write.\n")
 	b.WriteString("  get " + handle + " tools            list its tools and their parameters\n")
-	b.WriteString("  call " + handle + " <tool> {…}      call one and get its text back\n")
+	// THE ARGUMENTS ARE A VALUE, so this line names the tool and stops: an object
+	// written into the line is refused now, and a hint that shows a refused spelling is
+	// how a caller spends a turn learning that.
+	b.WriteString("  call " + handle + " <tool>         call one, the arguments in args:[{…}]\n")
 	return b.String()
 }
 

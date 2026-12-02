@@ -574,7 +574,7 @@ func (s *Server) parseErrorSlot(err error) envelope.Slot {
 		return badRequestNoPath(err.Error())
 	}
 	headers := map[string]string{"Error-Code": errorCodeFor(derr)}
-	if derr.Usage != "" {
+	if derr.Usage != "" && !derr.NoUsage {
 		headers["Usage"] = derr.Usage
 	}
 	// ONE COPYABLE LINE, IN THE REPLY WHERE THE CALLER JUST GOT IT WRONG (issue #317).
@@ -585,7 +585,7 @@ func (s *Server) parseErrorSlot(err error) envelope.Slot {
 	// thing that can be said about THIS call, and an example under it would compete
 	// with that sentence. A verb with no example sends nothing, because an invented
 	// example is copyable and wrong.
-	if line, ok := directive.SummaryExample(derr.Op); ok {
+	if line, ok := directive.SummaryExample(derr.Op); ok && !derr.NoExample {
 		headers["Example"] = line
 	}
 	// THE PARSER'S OWN "then what", when it has one: the flags this verb does take, or
