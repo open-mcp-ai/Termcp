@@ -1080,10 +1080,11 @@ func (s *Server) describeFramePeer(stmt directive.Statement, h *jrpcHandle) enve
 		b.WriteString("\nthis peer answers MCP: its tool table is one call away —\n" +
 			"  get  " + handle + " tools            names, one per line\n" +
 			"  get  " + handle + " tools <name>     that tool's full input schema\n" +
-			"  call " + handle + " <name> {json}   run it (the tool name, not the word tools)\n")
+			"  call " + handle + " <name>          run it, arguments in args:[{…}]\n" +
+			"                                    (the tool name, not the word tools)\n")
 	} else {
-		b.WriteString("\nthis is a raw frame channel: send one JSON-RPC frame and read the reply.\n" +
-			"  call " + handle + " '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}'\n" +
+		b.WriteString("\nthis is a raw frame channel: supply one JSON-RPC frame and read the reply.\n" +
+			"  call " + handle + " --file /tmp/frame.json      (or $F with vars:{\"F\":{…}})\n" +
 			"  read " + handle + " --frame          the frames that arrived since your last read\n")
 	}
 	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path, "Latest": fmt.Sprint(stats)}, Body: b.String()}

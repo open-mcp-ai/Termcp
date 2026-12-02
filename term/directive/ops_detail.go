@@ -143,7 +143,7 @@ var ops = []Op{
 		Kinds:     []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
 		Flags:     []string{"all"},
 		Valueless: []string{"all"},
-		Usage:     "ls   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -276,7 +276,7 @@ var ops = []Op{
 		// frame or one full of quotes never passes through a quoting layer.
 		Flags:     []string{"send", "json", "file"},
 		Valueless: []string{"send", "json"},
-		Usage:     "call <session> mcp:<n> <tool> [<json-args>]   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] <frame>   |   call <channel> <frame>",
+		Usage:     "call <session> mcp:<n> [--json] <tool> [args:[<json-args>]]   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] $FRAME   |   call <channel> $FRAME",
 		Detail:    callDetail},
 
 	// --- configuration, which outlives any session ---
@@ -1256,9 +1256,11 @@ get and not call. A prompt that declares arguments takes them as one object:
 
   get a1f3 mcp:1 prompts greet $1     with args:[{"who":"world"}]
 
-The name is required and the arguments are optional: without them the peer answers with
-what it has, which for a prompt with required arguments is its own error naming them.
-Required arguments are marked * in the listing.
+The name is required and the arguments are optional. Omitting one is NOT caught here: a
+prompt's arguments are substituted by the SERVER, and the protocol lets it answer with
+whatever it has — a required argument left out can come back as an empty value rather
+than an error. Read the * marks in the listing before calling, and treat a blank in the
+reply as "I did not send it", not as "the server had nothing".
 
 A WORD NEITHER ADDRESS ANSWERS IS REFUSED BY NAME, with the words that do exist. On an
 ordinary channel (a command's output) there are none of these words at all: a byte pipe
@@ -1396,9 +1398,14 @@ An object in args is substituted as its JSON text, so the frame never passes thr
 line's quoting — the same form works for a jrpc peer (a raw MCP frame) and for cdp. A
 string value is inserted verbatim, so a frame that IS a string stays exactly as written.
 
-FLAGS:
+FLAGS — AND WHERE THEY SIT. A flag goes AFTER the address and BEFORE the payload. Every
+other position is refused, and the two refusals name each other:
+  call internal mcp:1 --json search     with args:[{…}]   the only order that works
+  call internal mcp:1 search --json                      refused: flags come before the payload
+  call --json internal mcp:1 search                      refused: flags come after the target
   --send       fire-and-forget: does not wait for a reply (answers arrive on read <peer>).
   --json       returns the raw MCP response envelope instead of unpacking text.
+  --file       take the frame from a path (the same door as @<path>).
 
 A FRAME WITH NO "method" IS A REPLY, and --send is how it goes back. A server may ask its
 client something mid-session (sampling/createMessage, roots/list, elicitation/create); on
@@ -1880,9 +1887,10 @@ termcp drives it as a real MCP peer — the handshake (initialize, then
 notifications/initialized) happens once, by itself, on the first call.
   get  <handle> tools          list the tools the server offers
   get  <handle> tools <name>   one tool's full input schema
-  call <handle> <tool> {args}  call it; the reply is the tool's own text, --json the frame
-The raw form is still there: call <handle> <frame> writes one line and waits for its
-reply, and read <handle> --frame takes the next frame off the stream. Frames can
+  call <handle> <tool>         call it; the reply is the tool's own text, --json the frame
+The raw form is still there, and its frame is a value like any other: call <handle> $F
+with vars:{"F":{…}}, or --file for one too large to write down. read <handle> --frame
+takes the next frame off the stream. Frames can
 arrive in pieces — a result with partial_tail_bytes > 0 is an unfinished frame, and a
 partial object has not delivered its fields yet. Server logs come on stderr;
 --stream e reads that separate stream.
@@ -1922,27 +1930,33 @@ MOUNTING AN MCP PEER:
 CALLING TOOLS (preferred):
   get  <session> mcp:<n> tools                 list tools offered by this peer
   get  <session> mcp:<n> tools <tool>          inspect parameters for one tool
-  call <session> mcp:<n> <tool> {"arg":"val"}  invoke tool directly and get text
-  call <session> mcp:<n> <tool> --json         invoke tool and keep raw JSON
+  call <session> mcp:<n> <tool>                invoke tool, arguments in args:[{…}]
+  call <session> mcp:<n> --json <tool>         the same, keeping the raw JSON reply
+
+WHERE A FLAG SITS: after the target, before the payload. 'call <peer> --json <tool>'
+is legal; 'call <peer> <tool> --json' is refused (flags before the payload) and
+'call --json <peer> <tool>' is refused (flags after the target). That one order covers
+every verb: <verb> <target> [flags] [payload].
 
 <n> is the connection number from "ls <session> mcp" (or the "mcp:N" address "ls ext"
 prints for a mounted extension). Leaving it out is accepted while the session has
 exactly one MCP peer and refused with the live list as soon as it has two.
 
-RAW PROTOCOL (when not calling a tool):
-  call <session> mcp:1 '{"method":"ping"}'     raw JSON-RPC request
+RAW PROTOCOL (when not calling a tool) — the frame is a value, never typed into the line:
+  call <session> mcp:1 --file /tmp/frame.json  raw JSON-RPC request from a file
+  call <session> mcp:1 $F                      or from vars:{"F":{"method":"ping"}}
   read <session> mcp:1                         read incoming unsolicited notifications
   close <session> mcp:1                        unmount peer
 
 Stdio servers opened with --argv use the channel handle instead of mcp:1:
-  call <channel> '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+  call <channel> --file /tmp/frame.json        (or $F with vars:{"F":{…}})
   read <channel> --frame                       read frames from stdio stdout
 
 A PLAIN CHANNEL CARRIES RAW FRAMES ONLY — no handshake, no tool name form, no session
-or id bookkeeping: the caller writes the whole JSON-RPC frame and reads the whole reply.
+or id bookkeeping: the caller supplies the whole JSON-RPC frame and reads the whole reply.
 An MCP peer mounted with 'open <session> mcp <url>' is what gives 'call <session> mcp:1
-<tool> {args}', and a 'create ext --url ...' relay speaks the same raw frames its channel
-carries.
+<tool>' with args:[{…}], and a 'create ext --url ...' relay speaks the same raw frames
+its channel carries.
 
 AN EXTENSION'S STDIO CHANNEL IS THE ONE EXCEPTION, AND IT IS A DECLARATION, NOT A GUESS.
 A template whose channel runs an MCP server says so in the file, so that handle answers
@@ -1950,7 +1964,7 @@ the same two tables and the same call form as a mounted peer — the handshake h
 itself:
 
   get  <channel> tools                 the tool table (get <channel> tools <name> for one schema)
-  call <channel> <tool> {"arg":"val"}  invoke it and get the text back
+  call <channel> <tool>                invoke it, the arguments in args:[{…}]
   get  <channel> prompts               what it offers to be READ
   get  <channel> prompts <name>        that prompt, expanded into messages
   read <channel> --frame               the frames themselves, parked or arriving
@@ -1961,7 +1975,7 @@ both arrive as frames. termcp answers neither: the caller is present, so the cal
 answers.
 
   read <channel> --frame                                       what it sent
-  call <channel> --send '{"jsonrpc":"2.0","id":"srv-1","result":{…}}'   the answer
+  call <channel> --send --file /tmp/reply.json            the answer (or $F with vars)
 
 --send writes it and returns: a frame with no "method" is a REPLY, and waiting for an
 answer to it would spend the whole window on something nobody sends.`

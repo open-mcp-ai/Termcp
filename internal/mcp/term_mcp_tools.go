@@ -381,10 +381,15 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 	// the body, so they are read first — and, the case that matters here, they survive a
 	// window that cuts the table off: a trailing legend disappears exactly when the list is
 	// long enough to need it.
+	//
+	// IT NAMES THE SECOND TABLE. A peer publishes tools AND prompts, and `ls ext` can only
+	// ever show the first — so a caller that stops at this page never types `prompts` and
+	// never learns the server also offers text to READ. The sentence costs one clause.
 	headers := map[string]string{
 		"Path": stmt.Path,
 		"Hint": "schema of one tool: get " + ref + " tools <name> (types, enums, required); " +
-			"call one: call " + ref + " <tool> with args:[{…}]. Descriptions below are the first line only — " +
+			"call one: call " + ref + " <tool> with args:[{…}]. A server may also publish a second " +
+			"table to READ: get " + ref + " prompts. Descriptions below are the first line only — " +
 			"a trailing … means it is longer, and the schema has the rest",
 	}
 	return envelope.Slot{Code: 200, Headers: headers, Body: b.String()}

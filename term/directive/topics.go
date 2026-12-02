@@ -185,9 +185,8 @@ READ, DO NOT RE-RUN — an unfinished reply is not a failure:
   its output comes back. Re-running does the work twice. A pooled ` + "`run use:<host>`" + `
   answers with a Channel header for exactly this.
 
-ASK A PERSON WHEN THE ANSWER IS A PERSON'S — notify, and wait:
+ASK A PERSON WHEN THE ANSWER IS A PERSON'S — notify (no ack), then wait in your reply:
   notify --level warn --title "key locked" "host 1111 needs activation in the keychain panel"
-
 THREE JOBS, START TO FINISH — the shapes above composed. Each is the same 2–4 calls
 every time; nothing here is a special mode.
 
@@ -205,7 +204,7 @@ every time; nothing here is a special mode.
     get task <id>                        -> bytes done / total, then status
     read a1f3:31 file /var/log/app.log --tail 20   to look inside without downloading
 
-  the page the person has open
+  a browser EXPOSED for you (help cdp)
     open mybox cdp http://127.0.0.1:9222 -> 200, and ls <s> cdp:1 lists the targets
     open mybox cdp:1 --target <id>       -> attached; the handle becomes cdp:1@<id>
     call mybox cdp:1@<id>  vars:{"method":"Runtime.evaluate","params":{"expression":"document.title","returnByValue":true}}
