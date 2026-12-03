@@ -1252,6 +1252,48 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if slot, bad := stringFlags(args, stmt, [2]string{"template", "template"}); bad {
 		return slot
 	}
+	/* --old-text/--new-text EDIT ONE PLACE instead of sending the whole file back. The
+	   same pair the file verbs take, with the same rule: the old text must appear exactly
+	   once. It is the shorter way to change a line in a document you have already read,
+	   and it saves through the store, so the document is validated and the reconciler is
+	   told — which pointing the file verbs at the extension directory would not do. */
+	var editedLine int
+	oldText, hasOld := stmt.Flag("old-text")
+	newText, hasNew := stmt.Flag("new-text")
+	if hasOld || hasNew {
+		if action != "update" {
+			return badRequest(stmt, "--old-text/--new-text edit a stored document, so they go with `edit ext`, "+
+				"not `"+action+"`")
+		}
+		if !hasOld {
+			return badRequest(stmt, "--new-text needs --old-text: the pair names the place and what replaces it")
+		}
+		if _, lerr := s.extensions.Store().Load(stmt.Key); lerr != nil {
+			return envelope.Slot{Code: 404, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": CodeRuleNotFound},
+				Body: "extension " + quoteOrDash(stmt.Key) + " not found"}
+		}
+		rep, err := s.editDocument(stmt.Key, oldText, newText)
+		if err != nil {
+			// THE REFUSALS COME FROM THE SHARED RULE, so their wording is the file verbs'
+			// wording — it names what did not match or how many times it did. What this
+			// door adds is the promise the other one cannot make so plainly: nothing was
+			// stored. The document is edited in a buffer and saved only when the rule
+			// holds, so a refused edit leaves the file exactly as it was.
+			return badRequest(stmt, err.Error()+
+				"\nNothing was changed: `get ext "+stmt.Key+" --template` returns the bytes, and what you "+
+				"copy out of them matches exactly."+
+				"\nExample: get ext "+stmt.Key+" --template   # the bytes; what you copy out of them matches exactly")
+		}
+		// THE ANSWER IS THE STORED TEMPLATE, exactly as `edit ext --template` answers, so
+		// the two ways of changing a line are read back the same way. The line the edit
+		// landed on is a header rather than a body prefix: the body has to stay the
+		// document, or a caller that wanted to read the result back would have to strip a
+		// sentence off it first.
+		editedLine = rep.Line
+		action = "get"
+		args["action"] = "get"
+	}
 	/* --values fills the template's holes. It is the installation step, and the
 	   one place a caller names what goes into the recipe. JSON, because a value is
 	   a TOML value — a number, a list of host tables — not a word. */
@@ -1293,7 +1335,11 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		return generatedSlot(stmt, win, doc)
 	}
 	doc, _ := toolResultMap(res)
-	return generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	slot := generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	if editedLine > 0 {
+		slot.Headers["Edited-Line"] = strconv.Itoa(editedLine)
+	}
+	return slot
 }
 
 // directiveExtensionUse is `open ext <name>`: the ask that starts an on-demand
@@ -2057,8 +2103,6 @@ func setFlagNumber(args map[string]any, stmt directive.Statement, flag, arg stri
 	return "", nil
 }
 
-
-
 // setFlagJSONObject copies a flag written as a JSON object into a handler's map
 // argument (--headers). An HTTP template's headers are a map with caller-chosen
 // keys, which neither a comma list nor an argv can express.
@@ -2083,7 +2127,6 @@ func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg 
 	args[arg] = out
 	return nil
 }
-
 
 // resolveAction reads the action the dispatcher put on the statement, and returns
 // whatever positional words are left over.

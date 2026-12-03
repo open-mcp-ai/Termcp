@@ -686,6 +686,9 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		case "host":
+			if bad := refuseExtensionFlagsOnKind(stmt, "host"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveHost(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
 			}), win)}
@@ -719,11 +722,11 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// DSL is the only entrance an agent gets, so without this it had no way to say
 			// "rebuild it": the reconciler's action was reachable from the MCP tool and the
 			// admin API, but not from the language the agent actually speaks.
-			if boolFlag(stmt, "restart") {
-				if other := firstFlagOtherThan(stmt, "restart"); other != "" {
+			if boolFlag(stmt, "apply") {
+				if other := firstFlagOtherThan(stmt, "apply"); other != "" {
 					return []envelope.Slot{badRequest(stmt,
-						"--restart rebuilds the session and changes no configuration, so it cannot be combined with --"+
-							other+"; send the edit and the rebuild as two calls")}
+						"--apply re-reads the document and changes no configuration, so it cannot be combined with --"+
+							other+"; send the edit and the apply as two calls")}
 				}
 				act = "retry"
 			}
@@ -740,6 +743,9 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "alias":
+			if bad := refuseExtensionFlagsOnKind(stmt, "alias"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveAlias(ctx, aliasStatement(stmt, false), win)}
 		}
 		usage := ""

@@ -38,7 +38,7 @@ import ()
 //
 // So it is kept to one short entry per node, on purpose. An entry that grew into a
 // paragraph would be the signal that the node needs a verb of its own — which is
-// what #181 turned out to be, and why `edit ext <name> --restart` now exists.
+// what #181 turned out to be, and why `edit ext <name> --apply` now exists.
 var nodeNotes = map[string]string{
 	"ext": `An extension is a PINNED, CAPABILITY-TRIMMED session that stays warm: saved
 configuration plus a process, not a plugin you write code against. Four shapes, chosen by
@@ -58,7 +58,7 @@ manual, and ` + "`help create`" + ` has the flag reference.
 An extension can also be REBUILT, which is not a verb here because it changes
 nothing:
 
-  edit ext <name> --restart
+  edit ext <name> --apply
 
 The process holds the script it started with, so a target whose extension script has
 been updated in place — a git pull changes the file and not the session template —
@@ -322,15 +322,23 @@ var ops = []Op{
 	{Name: "edit", Kind: KindFlags, Target: true,
 		Kinds: []string{"host", "ext", "alias"},
 		// THE SAME RULE AS create: an extension is edited by sending its document back, so
-		// none of its fields has a flag. --restart survives because it is the one action
-		// that is NOT a configuration change — it rebuilds the session, and the document
-		// cannot say that about itself.
+		// none of its fields has a flag. --apply survives because it is the one action that
+		// is NOT a configuration change — it re-reads the document and makes reality match
+		// it, and a document cannot say that about itself.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"target", "restart", "template", "values:json=object"},
-		Valueless: []string{"trust-unknown-host", "default-approval", "restart"},
+			"target", "apply", "template", "values:json=object", "old-text", "new-text"},
+		Valueless: []string{"trust-unknown-host", "default-approval", "apply"},
+		// --restart DESCRIBED THE MECHANISM, NOT THE INTENT. It re-reads the document and
+		// makes reality match it — a no-op when nothing moved, a rebuild when something did
+		// — which is "apply", and the old name sent a caller looking for a kill-and-start
+		// that this is not.
+		RetiredFlags: map[string]string{
+			"restart": "--restart is --apply. Same thing, named for what it does: re-read the document and make" +
+				" reality match it, which rebuilds only if something changed.",
+		},
 		RestValue: nil,
 		Usage:     "edit host|ext|alias <name> [flags]",
 		Detail:    editDetail},
@@ -1803,8 +1811,16 @@ So the document is the write, and it is written byte for byte:
   create ext k8s --template @config.toml          install a package as shipped
   get  ext k8s --template                         the file, exactly as stored
   edit ext k8s --template $F                      the same bytes back, changed
+  edit ext k8s --old-text $1 --new-text $2          change ONE place, keep the rest
 Three words, one file. What comes back from get is what edit accepts — so the loop is
 read, change the text, send it back, and nothing else in the file moves.
+
+--old-text/--new-text IS THE SHORTER HALF OF THAT LOOP, for a change you can name. It is
+the same pair the file verbs take, with the same rule: the old text must appear EXACTLY
+once, zero matches and several are both refused, and the ambiguous one names the count so
+you add context instead of guessing. Nothing else in the file is touched — not a comment,
+not a key order — because the bytes are edited in place and stored as they come out. Use
+it when you know the line; use --template $F when the document changed shape.
 
 A PACKAGE IS INSTALLED, NOT RETYPED. --template takes the TOML a repository ships
 (holes and all) and --values fills its holes, so a document written once can be

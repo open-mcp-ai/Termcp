@@ -134,3 +134,115 @@ func createExtFromDoc(t *testing.T, s *Server, name string, lines ...string) str
 		"vars": map[string]any{"F": extDoc(lines...)},
 	})
 }
+
+// TestATargetedEditChangesOnePlaceAndKeepsTheRest picks the third way to write a document,
+// and pins what makes it different from the other two.
+//
+// THE THREE ARE NOT THREE SPELLINGS OF ONE THING. `--template @f` installs a file,
+// `--template $F` sends a whole document back, and `--old-text/--new-text` changes one
+// place in the document already stored — which matters because sending the whole thing
+// back means reproducing it, and a caller that drops a comment it did not notice has
+// edited a file it meant to leave alone.
+//
+// THE RULE IS THE FILE VERBS' RULE, copied rather than reinvented: exactly one match, and
+// both other answers are refusals that name the count. A caller who has used
+// `write --op replace` should not have to learn a second semantics for the same pair of
+// flags.
+func TestATargetedEditChangesOnePlaceAndKeepsTheRest(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	doc := extDoc(
+		`target = "internal"`,
+		`command = "node"`,
+		`allow = ["shell.input"]`,
+		``,
+		`# my own note, which no edit may drop`,
+		`[my_notes]`,
+		`owner = "me"`)
+	if got := termText(t, s, map[string]any{
+		"cmd":  `create ext t --template $F`,
+		"vars": map[string]any{"F": doc},
+	}); !strings.Contains(got, "TERM/1 200") {
+		t.Fatalf("create answered %q", got)
+	}
+
+	edited := termText(t, s, map[string]any{
+		"cmd":  `edit ext t --old-text $1 --new-text $2`,
+		"args": []any{`command = "node"`, `command = "node2"`},
+	})
+	if !strings.Contains(edited, "TERM/1 200") {
+		t.Fatalf("the targeted edit was refused: %s", edited)
+	}
+
+	back := documentBody(t, termText(t, s, map[string]any{"cmd": "get ext t --template"}))
+	if !strings.Contains(back, `command = "node2"`) {
+		t.Errorf("the edit did not land:\n%s", back)
+	}
+	// THE OTHER LINES ARE UNTOUCHED, byte for byte — that is the whole reason to prefer
+	// this over sending the document back.
+	if !strings.Contains(back, "# my own note, which no edit may drop") || !strings.Contains(back, `owner = "me"`) {
+		t.Errorf("the edit dropped what it was not asked to touch:\n%s", back)
+	}
+	if strings.Contains(back, `command = "node"`+"\n") {
+		t.Errorf("the old text is still there:\n%s", back)
+	}
+
+	// NOTHING WAS CHANGED is the promise both refusals have to keep: a caller that reads
+	// "appears 12 times" and then finds the file half-edited has been told a lie.
+	for _, tc := range []struct{ name, old string }{
+		{"absent", `command = "ruby"`},
+		{"ambiguous", `=`},
+	} {
+		body := termText(t, s, map[string]any{
+			"cmd":  `edit ext t --old-text $1 --new-text $2`,
+			"args": []any{tc.old, `X`},
+		})
+		if !strings.Contains(body, "TERM/1 400") {
+			t.Errorf("%s: --old-text was accepted, so the edit is not exactly one place:\n%s", tc.name, body)
+		}
+		if !strings.Contains(body, "Nothing was changed") {
+			t.Errorf("%s: the refusal does not promise the document is untouched:\n%s", tc.name, body)
+		}
+		// THE RULE IS THE FILE VERBS' RULE, so the wording is theirs — and it must not come
+		// with an unrelated example: `edit host prod --port 2222` beside a document refusal
+		// hands the caller a line to reconcile that has nothing to do with what failed.
+		if strings.Contains(body, "edit host prod") {
+			t.Errorf("%s: the refusal carries the host example:\n%s", tc.name, body)
+		}
+	}
+
+	after := documentBody(t, termText(t, s, map[string]any{"cmd": "get ext t --template"}))
+	if after != back {
+		t.Errorf("a refused edit changed the document.\n got: %q\nwant: %q", after, back)
+	}
+}
+
+// TestAnExtensionFlagOnAHostIsRefusedRatherThanDropped closes the other half of the same
+// door.
+//
+// --template, --values, --old-text, --new-text and --apply are declared on create/edit,
+// which also cover host and alias. A host handler reads none of them, so `edit host x
+// --template @f.toml` used to parse, save the host, and answer 200 — the flag had no
+// effect and nothing said so. That is the exact shape of the bug the extension rewrite
+// removed on the ext side, one kind over.
+func TestAnExtensionFlagOnAHostIsRefusedRatherThanDropped(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	for _, flag := range []string{"--template @x.toml", "--values $F", "--old-text a --new-text b", "--apply"} {
+		// The vars travel only where the line names them: a value nothing references is
+		// refused at the entrance, which would hide the flag refusal behind a different one.
+		call := map[string]any{"cmd": "edit host nosuchhost " + flag}
+		if strings.Contains(flag, "$F") {
+			call["vars"] = map[string]any{"F": `{"a":1}`}
+		}
+		body := termText(t, s, call)
+		if !strings.Contains(body, "TERM/1 400") {
+			t.Errorf("edit host accepted %q (%s); no host handler reads it, so it would be dropped",
+				flag, firstLineOf(body))
+			continue
+		}
+		if !strings.Contains(body, "is an extension flag") {
+			t.Errorf("the refusal for %q does not say why:\n%s", flag, body)
+		}
+	}
+}

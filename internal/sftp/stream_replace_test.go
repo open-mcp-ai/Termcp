@@ -17,7 +17,7 @@ import (
 func runReplace(t *testing.T, in, oldText, newText string) (string, ReplaceReport, error) {
 	t.Helper()
 	var out bytes.Buffer
-	rep, err := streamReplace(strings.NewReader(in), &out, oldText, newText)
+	rep, err := StreamReplace(strings.NewReader(in), &out, oldText, newText)
 	return out.String(), rep, err
 }
 
@@ -141,7 +141,7 @@ func TestStreamReplaceClipsALongLine(t *testing.T) {
 // to check the count the way io.Copy does.
 func TestStreamReplaceRefusesAShortWrite(t *testing.T) {
 	var dst shortWriter
-	_, err := streamReplace(strings.NewReader("aaa\nMARK\nbbb\n"), &dst, "MARK", "OK")
+	_, err := StreamReplace(strings.NewReader("aaa\nMARK\nbbb\n"), &dst, "MARK", "OK")
 	if !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("a short write must be refused, got %v", err)
 	}
