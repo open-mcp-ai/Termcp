@@ -130,9 +130,35 @@ func (s *Server) handleExtensionGet(ctx context.Context, request mcp.CallToolReq
 		}
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
+	// THE DOCUMENT ITSELF, WHEN ASKED FOR. config.toml is not a dump of the struct: it
+	// carries comments and keys this build does not model, and an author who keeps
+	// either has no way to edit the file through a reply that only lists what termcp
+	// recognises — they would rewrite the document from memory and delete what they
+	// could not see. `--template` returns the bytes on disk, so read-modify-write is
+	// possible at all; the parsing question ("what did you recognise?") is answered
+	// beside it by `unrecognised` below.
+	if getBool(args, "template", false) {
+		doc, tErr := s.extensions.Store().Template(name)
+		if tErr != nil {
+			return toolError(CodeInvalidArgument, "reading the template of %q: %s", name, tErr), nil
+		}
+		// THE DOCUMENT IS THE WHOLE ANSWER, not a field of a JSON envelope. This reply
+		// exists so its bytes can be edited and sent back, and wrapping them means every
+		// caller strips a wrapper before it can paste — with the wrapper's indentation
+		// and quoting rules to get right first. What comes back is what `--template`
+		// accepts.
+		return mcp.NewToolResultText(string(doc)), nil
+	}
 	entry := extensionConfigMap(ext)
 	if holes, hErr := s.extensions.Store().Holes(name); hErr == nil && len(holes) > 0 {
 		entry["holes"] = holes
+	}
+	// WHAT THIS BUILD DID NOT RECOGNISE, named rather than dropped. A template may
+	// carry a table for another consumer; the file keeps it (SaveUpdate writes only
+	// what changed), but until now nothing said so, and an author could not tell a
+	// field that works from one that is merely stored.
+	if un := s.extensions.Store().Unrecognised(name); len(un) > 0 {
+		entry["unrecognised"] = un
 	}
 	st, _ := s.extensions.Status(name)
 	s.extensionRuntimeFields(entry, st, true)
@@ -322,14 +348,21 @@ func templateArgErr(args map[string]any) (doc string, ok bool, err error) {
 	if !isString {
 		return "", false, nil
 	}
-	s = strings.TrimSpace(s)
-	if s == "" {
+	// THE TRIMMED COPY DECIDES; THE ORIGINAL IS WHAT GETS STORED.
+	//
+	// Trimming the value itself looked harmless and was not: `get ext x --template` returns
+	// the file byte for byte, so a caller that pastes that document into `edit ext x
+	// --template` expects the same file back — and every pass silently ate the trailing
+	// newline, which is a one-byte edit to a document the caller did not ask to change.
+	// A reply that cannot be sent back unchanged is not the other half of a door.
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
 		return "", false, nil
 	}
-	if !strings.HasPrefix(s, "@") {
+	if !strings.HasPrefix(trimmed, "@") {
 		return s, true, nil
 	}
-	path := strings.TrimSpace(strings.TrimPrefix(s, "@"))
+	path := strings.TrimSpace(strings.TrimPrefix(trimmed, "@"))
 	if path == "" {
 		return "", false, fmt.Errorf("template starts with @ but names no file: write --template @config.toml, or pass the TOML itself")
 	}
@@ -639,6 +672,23 @@ func (s *Server) extensionRuntimeFields(entry map[string]any, st extensions.Stat
 				}
 			}
 		}
+	}
+	if st.PendingChange {
+		// THE DOCUMENT MOVED AND NOTHING REBUILT FROM IT. This is the answer to a question
+		// a caller otherwise has to remember asking: `write <session> file
+		// ext:<name>/config.toml` puts bytes in the right place and answers 200, and the
+		// store — the only writer that tells the reconciler — was not involved. So does an
+		// editor, a git pull, a script. Rather than guard one write path, this compares the
+		// file against the fingerprint the extension was brought up from, which covers all
+		// of them.
+		//
+		// IT IS A FACT, NOT A REFUSAL: the file is legitimately writable and a caller may
+		// be assembling a change across several writes. What is not acceptable is silence.
+		entry["pending_change"] = true
+		entry["next"] = "config.toml has changed since this extension was brought up, and the running " +
+			"one is still the old template. `edit ext " + name + " --apply` re-reads it and rebuilds only " +
+			"if the change is real. (`edit ext " + name + " --old-text` makes the change and the " +
+			"notification in one call, so it never lands here.)"
 	}
 	if st.Lazy {
 		// HOW LONG IT HAS BEEN IDLE, AND HOW LONG IT HAS LEFT. Both are facts the

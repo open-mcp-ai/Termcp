@@ -146,7 +146,7 @@ var sharedFlagSummaries = map[string]string{
 	"idle-timeout": "seconds idle before reaping. NO DEFAULT: no window means it is never collected",
 	"enabled":      "whether the reconciler starts it at all (valueless)",
 	"notes":        "free text shown in the extension list",
-	"restart":      "edit ext: tear the session down so the new script runs (valueless)",
+	"apply":        "edit ext: re-read the document and make reality match it (valueless)",
 	// the file shapes
 	"op":        "`create <session> file`: link, and nothing else (mkdir is the default action)",
 	"link-path": "create <session> file --op link: the link being made",

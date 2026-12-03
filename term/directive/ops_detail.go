@@ -38,7 +38,7 @@ import ()
 //
 // So it is kept to one short entry per node, on purpose. An entry that grew into a
 // paragraph would be the signal that the node needs a verb of its own — which is
-// what #181 turned out to be, and why `edit ext <name> --restart` now exists.
+// what #181 turned out to be, and why `edit ext <name> --apply` now exists.
 var nodeNotes = map[string]string{
 	"ext": `An extension is a PINNED, CAPABILITY-TRIMMED session that stays warm: saved
 configuration plus a process, not a plugin you write code against. Four shapes, chosen by
@@ -58,7 +58,7 @@ manual, and ` + "`help create`" + ` has the flag reference.
 An extension can also be REBUILT, which is not a verb here because it changes
 nothing:
 
-  edit ext <name> --restart
+  edit ext <name> --apply
 
 The process holds the script it started with, so a target whose extension script has
 been updated in place — a git pull changes the file and not the session template —
@@ -148,11 +148,18 @@ var ops = []Op{
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
 		// --offset/--length narrow `--op sha256` to a byte range (#357 §1.4).
-		Flags: []string{"op", "all", "offset:number", "length:number"},
+		//
+		// --template ON A GET RETURNS THE DOCUMENT ITSELF, which is the OTHER HALF of
+		// `edit ext <name> --template @config.toml`. config.toml carries comments and
+		// keys this build does not model, and a reply that lists only what termcp
+		// recognised cannot be edited and sent back: the author would rewrite the file
+		// from memory and delete what they could not see. One word for both directions
+		// is the point — what get returns is what edit accepts.
+		Flags: []string{"op", "all", "template", "offset:number", "length:number"},
 		// `--all` IS VALUELESS. Declared as a value flag, `help get` printed it as
 		// `--all <value>` while every usage of it in this repository is bare — and a
 		// caller that passes a value gets a flag it thinks it must feed.
-		Valueless: []string{"all"},
+		Valueless: []string{"all", "template"},
 		// `get <s> cdp:1 protocol <Domain>` and `get <s> mcp:1 tools <name>`: the
 		// word after the key is a NAME the peer understands, not grammar of ours.
 		DataArgs: 1,
@@ -283,27 +290,56 @@ var ops = []Op{
 
 	{Name: "create", Kind: KindFlags, Target: true,
 		Kinds: []string{"host", "ext", "alias", "file"},
+		// AN EXTENSION IS WRITTEN AS A DOCUMENT, SO THERE ARE NO FIELD FLAGS FOR IT.
+		//
+		// --command, --url, --allow, --paths, --forwards, --headers, --targets, --args,
+		// --notes, --enabled, --resident, --idle-timeout, --termcp-tool, --rows, --cols and
+		// --description were all accepted here and then written back out through the struct:
+		// the file was re-marshalled from its values, so a comment or a key order did not
+		// survive, and a key this build does not model was one bad write away from being
+		// deleted. config.toml is a document — an author keeps notes in it — and the only
+		// writer that respects that is the one that writes what it was given.
+		//
+		// SO THE DOCUMENT IS THE WRITE. `create ext <name> --template @config.toml` stores
+		// those bytes; `get ext <name> --template` returns them; the file capability already
+		// in the session reads and writes the same path. Nothing here is a loss of power —
+		// every field the flags could set is a key in that file — and the flags that remain
+		// are the ones other kinds use: host's credentials, file's --op and --link-path.
+		//
+		// A REMOVED FLAG IS REMOVED, not retired with a migration sentence: there are
+		// fifteen of them and the replacement is one word for all fifteen, so a wall of
+		// "use --template instead" lines would bury the one thing to learn.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"source", "target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool",
-			"allow", "paths", "notes", "enabled", "resident", "forwards:json=array", "link-path", "mode", "op",
-			"idle-timeout", "template", "values:json=object"},
-		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "resident"},
-		RestValue: []string{"args"},
+			"source", "target", "link-path", "mode", "op",
+			"template", "values:json=object"},
+		Valueless: []string{"trust-unknown-host", "default-approval"},
+		RestValue: nil,
 		Usage:     "create host|ext|alias <name> [flags]   |   create <session> file <path> [--target <path-it-points-at> [--op link]]",
 		Detail:    createDetail + "\n\n" + hostFileFormat},
 	{Name: "edit", Kind: KindFlags, Target: true,
 		Kinds: []string{"host", "ext", "alias"},
+		// THE SAME RULE AS create: an extension is edited by sending its document back, so
+		// none of its fields has a flag. --apply survives because it is the one action that
+		// is NOT a configuration change — it re-reads the document and makes reality match
+		// it, and a document cannot say that about itself.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool", "allow", "paths",
-			"notes", "enabled", "forwards:json=array", "restart", "resident", "idle-timeout", "template", "values:json=object"},
-		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "restart", "resident"},
-		RestValue: []string{"args"},
+			"target", "apply", "template", "values:json=object", "old-text", "new-text"},
+		Valueless: []string{"trust-unknown-host", "default-approval", "apply"},
+		// --restart DESCRIBED THE MECHANISM, NOT THE INTENT. It re-reads the document and
+		// makes reality match it — a no-op when nothing moved, a rebuild when something did
+		// — which is "apply", and the old name sent a caller looking for a kill-and-start
+		// that this is not.
+		RetiredFlags: map[string]string{
+			"restart": "--restart is --apply. Same thing, named for what it does: re-read the document and make" +
+				" reality match it, which rebuilds only if something changed.",
+		},
+		RestValue: nil,
 		Usage:     "edit host|ext|alias <name> [flags]",
 		Detail:    editDetail},
 
@@ -1218,6 +1254,20 @@ folded listing names the count — a listing that dropped them in silence would 
 
 const getDetail = `Describe one node: a session, one of its channels, or a peer.
 
+--template ON "get ext" RETURNS THE DOCUMENT ITSELF, and it is the read half of a pair:
+  get ext k8s --template        the bytes of config.toml, exactly as stored
+  edit ext k8s --template $F    the same bytes back, unchanged
+The reply is not a field list, because config.toml is not a dump of the fields. It
+carries comments and keys this build does not model, and a reply that showed only what
+termcp recognised could not be edited and sent back — the author would rewrite the file
+from memory and delete what they could not see. So read the document, change the text,
+send it back. That file is also why the pair exists at all: termcp's own flags rewrite
+the document from its values, and a comment or a key order does not survive that, while
+--template writes what it is given.
+get ext <name> (without --template) still answers the field view, and adds an
+"unrecognised" list naming the keys in the file that this build does not decode — the
+difference between a table that is stored and one that is working.
+
 --op sha256 HASHES THE BYTES ON THE HOST (#357): get <session> file <path> --op
 sha256 [--offset N] [--length N] answers with the digest, the byte count it covered
 and the path, streamed rather than read into memory — the question "is the file over
@@ -1234,6 +1284,7 @@ truncate a file must not be able to recognise its contents by hash.
   get a1f3 cdp:1 protocol Page   one domain's commands and their parameters
   get a1f3 mcp:1 tools        list tools offered by a mounted MCP peer
   get a1f3 mcp:1 tools search inspect input schema for one tool
+  get ext k8s --template     the config.toml bytes, for editing and sending back
   get a1f3 mcp:1 prompts      list prompts offered by that peer
   get a1f3 mcp:1 prompts greet  one prompt, expanded into messages
   get a1f3:2 tools          list tools offered by an extension's stdio MCP channel
@@ -1487,6 +1538,19 @@ the wire form of a Windows absolute path has a leading slash: /C:/tc/x. That is 
 a server recognises as absolute; written C:/tc/x it is RELATIVE to a server that
 resolves paths against a working directory, which then joins the two and fails with a
 system error about the file NAME — a sentence that says nothing about the spelling.
+
+AN EXTENSION'S OWN DIRECTORY HAS A NAME, so its files need no absolute path:
+  read  a1f3 file ext:k8s --depth 2             what is in there
+  read  a1f3 file ext:k8s/config.toml           the document
+  write a1f3 file ext:k8s/notes.md --data hi    a file of your own beside it
+  write a1f3 file ext:k8s/notes.md --op replace --old-text hi --new-text yo
+ext:<name> is the directory of that extension — config.toml, the values file, and
+whatever the author keeps beside them — and the rest of the path is relative to it. It
+resolves where every other path is settled, before the session's whitelist sees it, so a
+rule written for the real path admits it. A directory target lists; a file target reads,
+writes or replaces one place in it. Changing config.toml THIS way does not tell the
+reconciler, because the store was not the writer: follow it with edit ext <name> --apply
+to make a running extension read it again. edit ext <name> --old-text does both.
 
 The preferred spelling is forward slashes with the leading slash:
   read  a1f3 file /C:/tc/x/a.txt
@@ -1745,12 +1809,31 @@ word is the same thing and is what the usage line shows; --action is the
 explicit form. Defaults to list.
 
 Which flags each action uses:
-  list|get             (list takes no flags; get takes --name)
-  create|update        --name --target --description --notes --enabled
-                       --command --url --headers --mode --rows --cols
-                       --allow --paths --forwards --args
+  list|get             (list takes no flags; get takes --name, and --template)
+  create|update        --name --template [--values]
   set                  --name --values     (edit ext <name> --values ... is the same step)
   delete|retry         --name
+
+AN EXTENSION IS A DOCUMENT, SO IT HAS NO FIELD FLAGS. There is no --command,
+--url, --allow, --paths, --forwards, --headers, --targets, --args, --notes,
+--enabled, --resident, --idle-timeout or --description here any more. Every one of
+them used to be written back out through the struct, so the file was re-marshalled
+from its values: comments went, key order went, and a key this build does not model
+was one bad write from being deleted. config.toml is a file an author keeps notes in.
+So the document is the write, and it is written byte for byte:
+  create ext k8s --template @config.toml          install a package as shipped
+  get  ext k8s --template                         the file, exactly as stored
+  edit ext k8s --template $F                      the same bytes back, changed
+  edit ext k8s --old-text $1 --new-text $2          change ONE place, keep the rest
+Three words, one file. What comes back from get is what edit accepts — so the loop is
+read, change the text, send it back, and nothing else in the file moves.
+
+--old-text/--new-text IS THE SHORTER HALF OF THAT LOOP, for a change you can name. It is
+the same pair the file verbs take, with the same rule: the old text must appear EXACTLY
+once, zero matches and several are both refused, and the ambiguous one names the count so
+you add context instead of guessing. Nothing else in the file is touched — not a comment,
+not a key order — because the bytes are edited in place and stored as they come out. Use
+it when you know the line; use --template $F when the document changed shape.
 
 A PACKAGE IS INSTALLED, NOT RETYPED. --template takes the TOML a repository ships
 (holes and all) and --values fills its holes, so a document written once can be

@@ -1237,64 +1237,62 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if _, ok := args["name"]; !ok && len(rest) > 0 {
 		args["name"] = rest[0]
 	}
-	if slot, bad := stringFlags(args, stmt,
-		[2]string{"target", "target"},
-		[2]string{"description", "description"},
-		[2]string{"command", "command"},
-		[2]string{"url", "url"},
-		[2]string{"mode", "mode"},
-		[2]string{"notes", "notes"},
-		// The idle window of an on-demand extension. A string, not a number: it is a
-		// duration the caller reads and writes the way it thinks about it ("10m"),
-		// and the template stores exactly what was written.
-		[2]string{"idle-timeout", "idle_timeout"},
-	); bad {
-		return slot
-	}
-	if slot, bad := numericFlags(args, stmt,
-		[2]string{"rows", "rows"},
-		[2]string{"cols", "cols"},
-	); bad {
-		return slot
-	}
-	/* --args carries a program's argv, so it is an ARGV WORD LIST — the same
-	   grammar --argv uses for pipe/pty — and not a comma list: an argument may
-	   contain a comma, and the split mangled it silently. Its value is the rest
-	   of the line, so it must come last. */
-	if err := setFlagArgvList(args, stmt, "args", "args"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --headers is the JSON object an HTTP MCP template sends on every relay
-	   request, so it takes the same treatment. It used to be in the parser's
-	   flag list and read by nobody at all, which is worse than not accepting it:
-	   the caller saw success and the header was never sent. */
-	if err := setFlagJSONObject(args, stmt, "headers", "headers"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --termcp-tool names the peer tool that speaks TERM/1 (#274). It is a plain
-	   string because it is a name, and a name is not a shape to validate here:
-	   whether the peer actually has that tool is answered by the peer, at mount,
-	   where the answer can be reported rather than guessed. */
-	setFlagString(args, stmt, "termcp-tool", "termcp_tool")
-	setFlagList(args, stmt, "allow", "allow")
-	setFlagList(args, stmt, "paths", "paths")
-	/* --forwards declares tunnels, and a tunnel is a structure rather than a
-	   word: it takes a JSON array of declarations. It also used to be accepted
-	   and ignored, so a template's tunnels never came up. */
-	if err := setFlagJSONList(args, stmt, "forwards", "forwards"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --targets declares hosts and their per-host forwards as a JSON array of
-	   objects or host strings, keeping multi-target configuration scoped under
-	   the extension. */
-	if err := setFlagJSONList(args, stmt, "targets", "targets"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --template is the document itself: a package's config.toml, holes and all.
-	   A repository ships a file, not a set of flags, and installing it must not
-	   require translating that file into flags and back. */
+	/* THE DOCUMENT AND ITS HOLES, AND NOTHING ELSE.
+	   Every field an extension has is a key in config.toml, and the flags that used to
+	   name them here are gone from the grammar (see the create/edit flag lists). What
+	   remains is the pair that carries a document whole: --template (the bytes, or @path
+	   to read them from) and --values (what fills its holes on this machine).
+
+	   THE FIELD MAPPING WAS NOT WRONG, IT WAS THE WRONG WRITE. Each of these flags went
+	   through ApplyArgs into the struct and back out through toml.Marshal, so the file
+	   was rewritten from its values: a comment or a key order did not survive, and a key
+	   this build does not model was one bad write from being deleted. An author keeps
+	   notes in that file, so the only writer it can have is one that writes what it was
+	   given. */
 	if slot, bad := stringFlags(args, stmt, [2]string{"template", "template"}); bad {
 		return slot
+	}
+	/* --old-text/--new-text EDIT ONE PLACE instead of sending the whole file back. The
+	   same pair the file verbs take, with the same rule: the old text must appear exactly
+	   once. It is the shorter way to change a line in a document you have already read,
+	   and it saves through the store, so the document is validated and the reconciler is
+	   told — which pointing the file verbs at the extension directory would not do. */
+	var editedLine int
+	oldText, hasOld := stmt.Flag("old-text")
+	newText, hasNew := stmt.Flag("new-text")
+	if hasOld || hasNew {
+		if action != "update" {
+			return badRequest(stmt, "--old-text/--new-text edit a stored document, so they go with `edit ext`, "+
+				"not `"+action+"`")
+		}
+		if !hasOld {
+			return badRequest(stmt, "--new-text needs --old-text: the pair names the place and what replaces it")
+		}
+		if _, lerr := s.extensions.Store().Load(stmt.Key); lerr != nil {
+			return envelope.Slot{Code: 404, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": CodeRuleNotFound},
+				Body: "extension " + quoteOrDash(stmt.Key) + " not found"}
+		}
+		rep, err := s.editDocument(stmt.Key, oldText, newText)
+		if err != nil {
+			// THE REFUSALS COME FROM THE SHARED RULE, so their wording is the file verbs'
+			// wording — it names what did not match or how many times it did. What this
+			// door adds is the promise the other one cannot make so plainly: nothing was
+			// stored. The document is edited in a buffer and saved only when the rule
+			// holds, so a refused edit leaves the file exactly as it was.
+			return badRequest(stmt, err.Error()+
+				"\nNothing was changed: `get ext "+stmt.Key+" --template` returns the bytes, and what you "+
+				"copy out of them matches exactly."+
+				"\nExample: get ext "+stmt.Key+" --template   # the bytes; what you copy out of them matches exactly")
+		}
+		// THE ANSWER IS THE STORED TEMPLATE, exactly as `edit ext --template` answers, so
+		// the two ways of changing a line are read back the same way. The line the edit
+		// landed on is a header rather than a body prefix: the body has to stay the
+		// document, or a caller that wanted to read the result back would have to strip a
+		// sentence off it first.
+		editedLine = rep.Line
+		action = "get"
+		args["action"] = "get"
 	}
 	/* --values fills the template's holes. It is the installation step, and the
 	   one place a caller names what goes into the recipe. JSON, because a value is
@@ -1302,11 +1300,12 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if err := setFlagJSONObject(args, stmt, "values", "values"); err != nil {
 		return badRequest(stmt, err.Error())
 	}
-	if boolFlag(stmt, "enabled") {
-		args["enabled"] = true
-	}
-	if boolFlag(stmt, "resident") {
-		args["resident"] = true
+	/* --template IS VALUELESS ON A GET AND A DOCUMENT ON A CREATE, so it is read by the
+	   action rather than by the flag. On `get` it selects the answer (the bytes on disk);
+	   on `create`/`update` the value was already taken above by stringFlags. Passing it
+	   here as a boolean is what lets one word mean the same door in both directions. */
+	if action == "get" && boolFlag(stmt, "template") {
+		args["template"] = true
 	}
 	res, fail := s.callTool(ctx, "extension", args)
 	if fail != nil {
@@ -1321,8 +1320,26 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		// the rest: a host with twenty installed extensions is a reply, not a receipt.
 		return generatedSlot(stmt, win, s.extensionListing(res, boolFlag(stmt, "all")))
 	}
+	if action == "get" && boolFlag(stmt, "template") {
+		// THE DOCUMENT IS NOT A DOCUMENT-SHAPED REPLY. Every other branch here renders a
+		// map of fields through compactDocument, and TOML is not JSON: the map reader
+		// found nothing to unpack and the answer came back empty with a 200. The bytes
+		// are the answer, exactly as `--template` on create accepts them.
+		//
+		// NOT toolResultText: it joins blocks with "; " and unwraps a "{...}" envelope, and
+		// a TOML document may legitimately begin with one. The first block is the document.
+		doc := ""
+		if len(res.Content) > 0 {
+			doc = res.Content[0].Text
+		}
+		return generatedSlot(stmt, win, doc)
+	}
 	doc, _ := toolResultMap(res)
-	return generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	slot := generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	if editedLine > 0 {
+		slot.Headers["Edited-Line"] = strconv.Itoa(editedLine)
+	}
+	return slot
 }
 
 // directiveExtensionUse is `open ext <name>`: the ask that starts an on-demand
@@ -2086,67 +2103,6 @@ func setFlagNumber(args map[string]any, stmt directive.Statement, flag, arg stri
 	return "", nil
 }
 
-// setFlagList copies a comma-separated flag into a handler's array argument.
-//
-// This is right for a flag whose VALUES cannot contain a comma — a capability
-// name, a path (comma is legal in a path, but a path list written on one line is
-// the caller's own choice), an extension name. It is WRONG for a flag carrying a
-// command line, which is why --args does not use it: see setFlagJSONList.
-
-func setFlagList(args map[string]any, stmt directive.Statement, flag, arg string) {
-	v, ok := stmt.Flag(flag)
-	if !ok || v == "" {
-		return
-	}
-	parts := strings.Split(v, ",")
-	out := make([]any, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	args[arg] = out
-}
-
-// setFlagArgvList copies a flag written as an ARGV WORD LIST into a handler's
-// array argument, and refuses a value that is not one.
-//
-// The WHOLE word list is the value: in `--command node --args /srv/mcp.js mcp`,
-// --command names the program and --args carries the server script and its
-// arguments, so the first word is not dropped. The grammar is --argv's (the
-// shell's quoting, no expansion), because a program's arguments are a word list
-// everywhere else in this protocol and a second grammar here would be a trap.
-//
-// It replaced a comma split, which could not express an argument containing a
-// comma (`sh -c 'a,b'` became two arguments) and failed SILENTLY: the extension
-// started with a mangled argv and reported a startup error that named no flag.
-//
-// Empty is "not set" rather than an error: a caller clearing args on update
-// sends no flag at all, and an empty --args value is the same intent.
-
-func setFlagArgvList(args map[string]any, stmt directive.Statement, flag, arg string) error {
-	v, ok := stmt.Flag(flag)
-	if !ok || strings.TrimSpace(v) == "" {
-		return nil
-	}
-	// SplitArgv gives the command and the rest separately; both belong here, so
-	// the command goes back in front. Reading the two halves apart is still right:
-	// it is what refuses a command LINE (shell syntax) instead of a word list.
-	cmd, rest, err := directive.SplitArgv(v)
-	if err != nil {
-		return fmt.Errorf("--%s: %v", flag, err)
-	}
-	out := make([]any, 0, len(rest)+1)
-	if cmd != "" {
-		out = append(out, cmd)
-	}
-	for _, w := range rest {
-		out = append(out, w)
-	}
-	args[arg] = out
-	return nil
-}
-
 // setFlagJSONObject copies a flag written as a JSON object into a handler's map
 // argument (--headers). An HTTP template's headers are a map with caller-chosen
 // keys, which neither a comma list nor an argv can express.
@@ -2166,31 +2122,6 @@ func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg 
 	var out map[string]any
 	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
 		return fmt.Errorf("--%s must be a JSON object, e.g. --%s $F with vars:{\"F\":{\"X-Api-Key\":\"...\"}}, "+
-			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
-	}
-	args[arg] = out
-	return nil
-}
-
-// setFlagJSONList copies a flag written as a JSON array into a handler's array
-// argument, and refuses anything else. For a value that is a STRUCTURE rather
-// than a command line (--forwards: a list of tunnel declarations), where an argv
-// word list has no shape to describe it.
-//
-// THE VALUE IS READ AS DATA, exactly like setFlagJSONObject above.
-
-func setFlagJSONList(args map[string]any, stmt directive.Statement, flag, arg string) error {
-	v, ok := stmt.Flag(flag)
-	if !ok || strings.TrimSpace(v) == "" {
-		return nil
-	}
-	v, err := jsonFlagValue(v)
-	if err != nil {
-		return fmt.Errorf("--%s: %w", flag, err)
-	}
-	var out []any
-	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
-		return fmt.Errorf("--%s must be a JSON array, e.g. --%s $F with vars:{\"F\":[{\"host\":\"pi\"}]}, "+
 			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
 	}
 	args[arg] = out

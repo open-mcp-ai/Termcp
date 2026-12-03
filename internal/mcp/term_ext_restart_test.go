@@ -12,37 +12,37 @@ import (
 // it — but the DSL could not, and the DSL is the only entrance an agent gets. So an
 // agent that had just updated an extension had no way to say "rebuild it", which is
 // the one thing it needed to say.
-func TestTermExtRestartRebuildsTheSession(t *testing.T) {
+func TestTermExtApplyRebuildsTheSession(t *testing.T) {
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{
-		"cmd": `create ext wire --target internal --mode pipe --command node --args /srv/mcp.js`,
-	})
+	createExtFromDoc(t, s, "wire", `target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`)
 
-	// A configuration edit answers with the stored template.
-	if updated := termText(t, s, map[string]any{"cmd": `edit ext wire --description hello`}); !strings.Contains(updated, "hello") {
+	// A configuration edit answers with the stored template. It is the DOCUMENT that
+	// changed: an extension has no field flags, so "edit one field" is "send the file".
+	if updated := termText(t, s, map[string]any{
+		"cmd":  `edit ext wire --template $F`,
+		"vars": map[string]any{"F": extDoc(`target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`, `description = "hello"`)},
+	}); !strings.Contains(updated, "hello") {
 		t.Fatalf("edit ext should answer with the template, got %q", updated)
 	}
 
-	// --restart answers with the reconciler's acknowledgement instead: it stored
+	// --apply answers with the reconciler's acknowledgement instead: it stored
 	// nothing, it rebuilt the session. If it were an update in disguise the body
 	// would carry the template again.
-	restarted := termText(t, s, map[string]any{"cmd": `edit ext wire --restart`})
+	restarted := termText(t, s, map[string]any{"cmd": `edit ext wire --apply`})
 	if !strings.Contains(restarted, "success") {
-		t.Errorf("edit ext --restart should reach the retry action, got %q", restarted)
+		t.Errorf("edit ext --apply should reach the retry action, got %q", restarted)
 	}
 }
 
 // A rebuild and a configuration change are two operations. This refuses the
 // combination by name, because the alternative — doing one and reporting success —
 // leaves the caller believing it did both.
-func TestTermExtRestartRefusesACombination(t *testing.T) {
+func TestTermExtApplyRefusesACombination(t *testing.T) {
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{
-		"cmd": `create ext wire --target internal --mode pipe --command node --args /srv/mcp.js`,
-	})
+	createExtFromDoc(t, s, "wire", `target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`)
 
-	body := termText(t, s, map[string]any{"cmd": `edit ext wire --restart --description hello`})
-	for _, want := range []string{"--restart", "--description"} {
+	body := termText(t, s, map[string]any{"cmd": `edit ext wire --apply --description hello`})
+	for _, want := range []string{"--apply", "--description"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the refusal must name %s, got %q", want, body)
 		}
@@ -53,8 +53,8 @@ func TestTermExtRestartRefusesACombination(t *testing.T) {
 // lists it without a second list to keep in step.
 func TestHelpEditListsRestart(t *testing.T) {
 	s := newTestServer(t)
-	if got := termText(t, s, map[string]any{"cmd": "help edit"}); !strings.Contains(got, "--restart") {
-		t.Errorf("help edit does not mention --restart: %q", got)
+	if got := termText(t, s, map[string]any{"cmd": "help edit"}); !strings.Contains(got, "--apply") {
+		t.Errorf("help edit does not mention --apply: %q", got)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestHelpExtSaysAnExtensionCanBeRebuilt(t *testing.T) {
 	s := newTestServer(t)
 	got := termText(t, s, map[string]any{"cmd": "help ext"})
 
-	for _, want := range []string{"is a node, not a verb", "edit ext <name> --restart", "torn down"} {
+	for _, want := range []string{"is a node, not a verb", "edit ext <name> --apply", "torn down"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("help ext is missing %q:\n%s", want, got)
 		}

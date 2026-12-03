@@ -8,9 +8,10 @@ import (
 // TestAJSONFlagArrivesAsDataAndNotInTheLine is the same rule `call`'s frame follows, one
 // family of flags over.
 //
-// A flag whose value is a structure (--headers, --forwards, --targets, --values) has the
-// identical problem: the command line is split into words before anything reads it, so
-// `--headers {"A":"b"}` arrives as `{A:b}`. Single quotes repair it — and the repair is the
+// A flag whose value is a structure has the identical problem: the command line is split
+// into words before anything reads it, so `--values {"A":"b"}` arrives as `{A:b}`.
+// --values is the last of its family (an extension's other field flags were removed with
+// the document rewrite), so it is also the one that has to keep the rule alive. Single quotes repair it — and the repair is the
 // trap, because it has to be right twice, in the line and in the JSON, and every miss is a
 // turn. The measured failure behind `call` was 53 retries of one frame; these flags were
 // simply not exercised enough to be counted.
@@ -24,11 +25,11 @@ func TestAJSONFlagArrivesAsDataAndNotInTheLine(t *testing.T) {
 		body string
 		door string // the value form that must work
 	}{
-		{"create", "headers", `{"X-Api-Key":"k"}`, `{"X-Api-Key":"k"}`},
-		{"create", "targets", `[{"host":"pi"}]`, `[{"host":"pi"}]`},
-		{"create", "forwards", `[{"kind":"remote","local_port":1}]`, `[{"kind":"remote","local_port":1}]`},
+		// --values IS THE ONLY JSON FLAG LEFT. --headers, --targets and --forwards went
+		// with the rest of the extension's field flags: an extension is a document, so a
+		// structure in the line is no longer a shape the language offers there. The rule still
+		// needs a home, because --values is how a package's holes get filled.
 		{"create", "values", `{"host":"pi"}`, `{"host":"pi"}`},
-		{"edit", "headers", `{"X-Api-Key":"k"}`, `{"X-Api-Key":"k"}`},
 		{"edit", "values", `{"host":"pi"}`, `{"host":"pi"}`},
 	} {
 		// The verbs differ in what they need before the flag, so the probe is built from
@@ -73,17 +74,10 @@ func TestAJSONFlagArrivesAsDataAndNotInTheLine(t *testing.T) {
 			if strings.Contains(err.Error(), "__hole_") {
 				t.Errorf("%s --%s refusal quotes the substitution marker:\n%v", tc.verb, tc.flag, err)
 			}
-			// THE EXAMPLE HAS TO BE THE RIGHT SHAPE. A targets list shown as an object would
-			// teach `vars: {"F": {"host":"pi"}}`, and the next call gets "must be a JSON
-			// array" — one refusal immediately followed by another is worse than silence.
-			if tc.flag == "targets" || tc.flag == "forwards" {
-				if strings.Contains(err.Error(), `vars:  {"F": {`) {
-					t.Errorf("%s --%s is a list and the refusal offers an object:\n%v", tc.verb, tc.flag, err)
-				}
-				if !strings.Contains(err.Error(), `[{"host":"pi"}]`) {
-					t.Errorf("%s --%s: the refusal does not show the list form:\n%v", tc.verb, tc.flag, err)
-				}
-			} else if !strings.Contains(err.Error(), `{"X-Api-Key":"..."}`) {
+			// THE EXAMPLE HAS TO BE THE RIGHT SHAPE. --values fills a hole, and a hole is any
+			// TOML value, so the smallest one is an object. A refusal that showed a list would
+			// teach a shape the next call may reject.
+			if !strings.Contains(err.Error(), `{"X-Api-Key":"..."}`) {
 				t.Errorf("%s --%s: the refusal does not show the object form:\n%v", tc.verb, tc.flag, err)
 			}
 		}
@@ -94,12 +88,12 @@ func TestAJSONFlagArrivesAsDataAndNotInTheLine(t *testing.T) {
 // can read files. The parser must not touch the filesystem, so `@path` passes through it
 // untouched and is read where the value is used.
 func TestAJSONFlagReadsAFileWhenItNamesOne(t *testing.T) {
-	f, err := ParseWithSubst(`create ext demo --headers @/tmp/h.json`, Subst{})
+	f, err := ParseWithSubst(`create ext demo --values @/tmp/h.json`, Subst{})
 	if err != nil {
-		t.Fatalf("--headers @/tmp/h.json was refused by the parser, which must not read files "+
+		t.Fatalf("--values @/tmp/h.json was refused by the parser, which must not read files "+
 			"and so must not judge this value:\n%v", err)
 	}
-	if got, _ := f.Statements[0].Flag("headers"); got != "@/tmp/h.json" {
+	if got, _ := f.Statements[0].Flag("values"); got != "@/tmp/h.json" {
 		t.Errorf("the path arrived as %q; it has to reach the reader intact", got)
 	}
 }
@@ -109,8 +103,8 @@ func TestAJSONFlagReadsAFileWhenItNamesOne(t *testing.T) {
 // mistake, and the refusal has to arrive at the layer that still has their text.
 func TestAJSONFlagValueIsStillCheckedWhenItArrivesAsData(t *testing.T) {
 	for _, cmd := range []string{
-		`create ext demo --headers $F`,
-		`create ext demo --targets $F`,
+		`create ext demo --values $F`,
+		`create ext demo --values $F`,
 	} {
 		_, err := ParseWithSubst(cmd, Subst{Named: map[string]string{"F": "{not json}"}})
 		if err == nil {

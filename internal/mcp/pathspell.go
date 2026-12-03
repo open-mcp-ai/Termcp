@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/sftp"
@@ -33,7 +34,7 @@ import (
 // reply — one line, only when it happened — because a caller that is not told will keep
 // writing the spelling that only works by accident, and the operator editing `paths`
 // needs to know which spelling their rule was matched against.
-func adaptCallPaths(g gate, args map[string]any) []string {
+func (s *Server) adaptCallPaths(g gate, args map[string]any) []string {
 	if len(args) == 0 || !g.known {
 		return nil
 	}
@@ -47,6 +48,14 @@ func adaptCallPaths(g gate, args map[string]any) []string {
 		}
 		raw := getString(args, key, "")
 		if raw == "" {
+			continue
+		}
+		// AN EXTENSION'S OWN DIRECTORY FIRST: `ext:<name>/<file>` has to become a real path
+		// before the whitelist, the handler and the log each read it, which is the same
+		// reason the Windows spelling is settled here. See resolveExtPath.
+		if resolved, ok := s.resolveExtPath(raw); ok {
+			args[key] = resolved
+			adapted = append(adapted, raw+" -> "+resolved)
 			continue
 		}
 		spelled, ok := sftp.WireSpelling(raw)
@@ -118,4 +127,48 @@ func noteAdaptedPaths(res *mcp.CallToolResult, adapted []string) *mcp.CallToolRe
 	}
 	out.Content[0].Text = text + "\nPath-Adapted: " + note
 	return &out
+}
+
+// ExtPrefix is how a caller names a file inside an extension's own directory.
+//
+// THE PATH WAS THE ONE THING MISSING. Every verb that touches a file already exists —
+// `read` lists a directory and walks it with --depth, `write` puts bytes, `--op replace`
+// edits one place — and the extension's directory sits on this machine where all of them
+// reach. What a caller could not do was NAME it: the data directory is a startup flag, and
+// `C:\Users\…\AppData\Local\Temp\audit\dz\extensions\k\config.toml` is not an address
+// anyone can write down.
+//
+// So the prefix resolves to the directory and the rest is relative to it:
+//
+//	read  <session> file ext:k8s --depth 2          what is in there
+//	read  <session> file ext:k8s/config.toml        the document
+//	write <session> file ext:k8s/notes.md --data …  a file of your own beside it
+//
+// IT IS RESOLVED WHERE EVERY OTHER PATH REWRITE HAPPENS (see adaptCallPaths), before
+// admission, so the session's whitelist, the handler and the log all see the same absolute
+// path. Resolving inside a handler would leave the whitelist comparing `ext:k8s/notes.md`
+// against rules written for real paths.
+const ExtPrefix = "ext:"
+
+// resolveExtPath rewrites `ext:<name>[/<rest>]` into an absolute path under that
+// extension's directory. It reports false for anything else, so a caller that writes an
+// ordinary path — or a Windows drive whose name happens to start with "ext" — is untouched.
+func (s *Server) resolveExtPath(raw string) (string, bool) {
+	rest, ok := strings.CutPrefix(raw, ExtPrefix)
+	if !ok {
+		return "", false
+	}
+	name, tail, _ := strings.Cut(rest, "/")
+	name = strings.TrimSpace(name)
+	if name == "" || s == nil || s.extensions == nil {
+		return "", false
+	}
+	dir, err := s.extensions.Store().Dir(name)
+	if err != nil {
+		return "", false
+	}
+	if tail == "" {
+		return dir, true
+	}
+	return filepath.Join(dir, filepath.FromSlash(tail)), true
 }

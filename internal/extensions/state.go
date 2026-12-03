@@ -26,7 +26,22 @@ type extState struct {
 	target  string
 
 	data atomic.Pointer[extStateData]
+
+	// asked records that a reconcile has been requested for this state, so the first
+	// reader of a template nobody has looked at can ask for one exactly once.
+	//
+	// A COUNTER OF ASKS WOULD BE A LOCK; this is a one-way latch, and the only thing it
+	// protects is "do not enqueue the same name twice".
+	asked atomic.Bool
 }
+
+// askOnce claims the right to request a reconcile for this state, and reports whether
+// this caller is the one that got it.
+func (st *extState) askOnce() bool { return st.asked.CompareAndSwap(false, true) }
+
+// answered records that the reconciler has read this template and established a state
+// for it, so a later reader does not enqueue a second pass for what is already done.
+func (st *extState) answered() { st.asked.Store(true) }
 
 type extStateData struct {
 	status    string
@@ -244,6 +259,21 @@ func (st *extState) changed(ext *Extension) bool {
 			return true
 		}
 	}
+}
+
+// pending reports whether the document on disk differs from the one this extension was
+// last brought up from, WITHOUT recording the new one.
+//
+// changed() cannot answer this question: it consumes the change as it reports it, which is
+// right for the walk (the next pass must not rebuild twice) and wrong for a reader asking
+// "is anything waiting to be applied". A caller that used changed() to find out would
+// silently clear the pending state it was asking about.
+//
+// AN EMPTY FINGERPRINT MEANS NOTHING HAS BEEN APPLIED YET, so there is nothing pending —
+// an extension that has never started has no old configuration to be out of date with.
+func (st *extState) pending(ext *Extension) bool {
+	cur := st.load()
+	return cur.fingerprint != "" && cur.fingerprint != fingerprint(ext)
 }
 
 // fingerprint summarizes the template as a comparable string. The target and the

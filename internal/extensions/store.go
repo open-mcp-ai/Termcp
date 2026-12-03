@@ -631,3 +631,82 @@ func holeWord(written []string) string {
 	}
 	return strings.Join(braceAll(written), ", ")
 }
+
+// Unrecognised names the keys a template carries that this build does not decode.
+//
+// IT IS THE PARSER'S OWN ANSWER, not a second list. MetaData.Undecoded is what the
+// decoder left on the table, so the answer cannot drift from the struct the way a
+// hand-kept allowlist would — add a field and its key stops being reported without
+// anyone editing this function.
+//
+// WHY IT IS WORTH A CALL: config.toml is a document, and a document may hold a table
+// for another consumer (`[dsh]` and its plugin list, a field a newer termcp wrote). Those
+// keys survive an edit, but a caller reading the file back had no way to tell them from
+// fields that do something — so "my key is still there" and "my key is being used" looked
+// identical.
+//
+// A KEY INSIDE [[targets]] IS NOT LISTED, because it is not tolerated: Parse refuses it by
+// name (refuseUnknownTomlTargetKeys), so a template that loads has none.
+func (s *Store) Unrecognised(name string) []string {
+	data, err := s.Template(name)
+	if err != nil {
+		return nil
+	}
+	var e Extension
+	md, err := toml.Decode(string(data), &e)
+	if err != nil {
+		return nil
+	}
+	keys := md.Undecoded()
+	if len(keys) == 0 {
+		return nil
+	}
+	// ONLY THE TOP OF A BRANCH IS NAMED. Undecoded reports every path it could not place,
+	// so an unknown table arrives as itself AND as each key inside it — "my_own_notes,
+	// my_own_notes.owner, my_own_notes.why" names one thing three times and buries the
+	// next table in noise. A path whose parent is already listed adds nothing.
+	out := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if coveredByPrefix(k, seen) {
+			continue
+		}
+		seen[k.String()] = true
+		out = append(out, k.String())
+	}
+	return out
+}
+
+// coveredByPrefix reports whether a shorter prefix of key is already listed: the walk
+// climbs a path whose pieces are already joined, so it rebuilds them as it goes.
+func coveredByPrefix(key toml.Key, seen map[string]bool) bool {
+	prefix := ""
+	for i, part := range key {
+		if i > 0 {
+			prefix += "."
+		}
+		prefix += part
+		if i == len(key)-1 {
+			return false
+		}
+		if seen[prefix] {
+			return true
+		}
+	}
+	return false
+}
+
+// Dir is the directory that holds one extension: its config.toml, its values file, and
+// whatever the author keeps beside them.
+//
+// IT IS EXPORTED BECAUSE THE FILE VERBS NEED AN ADDRESS, not because a caller should build
+// paths by hand. `read/write <session> file ext:<name>/notes.md` resolves here, so the
+// directory a template lives in is reachable the same way every other file is — with the
+// verbs that already exist for reading, listing (a directory target walks it) and editing
+// one place in it.
+//
+// THE NAME IS VALIDATED, so a caller cannot use this to walk out of the extensions tree:
+// `..` and separators are refused by ValidateName before the join.
+func (s *Store) Dir(name string) (string, error) {
+	return s.dir(strings.TrimSpace(name))
+}
