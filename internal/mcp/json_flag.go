@@ -67,39 +67,44 @@ func readJSONFile(path string) (string, error) {
 	}
 	return string(b), nil
 }
-// extensionOnlyFlags are declared on create/edit because those verbs cover three kinds —
-// host, ext and alias — while only `ext` reads them.
-var extensionOnlyFlags = []string{"headers", "targets", "forwards", "values", "template", "url",
-	"command", "args", "allow", "paths", "termcp-tool", "resident", "idle-timeout"}
 
-// refuseExtensionOnlyFlags names a flag that this KIND does not read.
+// documentOnlyFlags are what an extension's write accepts, and the list is short on
+// purpose: an extension IS a document, and everything it can be is a key in that file.
 //
-// THE FLAG LIST IS PER-VERB, NOT PER-KIND, and that is the defect this answers: `create
-// host x --headers $F` parsed, reached a handler that never looks at `headers`, saved the
-// host, and answered 200. The value was gone and the reply said it worked — the same silent
-// drop the ext handler's own comments describe, one kind over.
+// THE OTHERS ARE NOT "UNIMPLEMENTED FIELDS", they are absent from the grammar on purpose.
+// --description, --target, --mode, --op and --link-path are still declared on create/edit
+// because host and file read them, so on an ext they would parse and be dropped by a
+// handler that never looks at them — the silent write this codebase keeps removing. The
+// same goes for every host flag: `create ext x --host 10.0.0.5` used to answer 200.
+var documentOnlyFlags = []string{"name", "template", "values", "restart"}
+
+// refuseNonDocumentFlags names a flag that an extension does not take.
 //
-// IT IS A REFUSAL RATHER THAN A CAPABILITY, because there is nothing to build: a host is a
-// connection profile and a tunnel belongs to a session or an extension. Accepting the flag
-// and storing nothing is the one answer that cannot be noticed.
-//
-// THE MESSAGE NAMES WHAT DOES TAKE IT, which is the difference between "you cannot" and
-// "here is where". A caller that wanted a tunnel under a profile has `open <session>
-// forward`, and that is one word away.
-func refuseExtensionOnlyFlags(stmt directive.Statement, kind string) *envelope.Slot {
-	for _, name := range extensionOnlyFlags {
-		if _, ok := stmt.Flag(name); !ok {
-			continue
+// IT IS A REFUSAL RATHER THAN A SILENT DROP, and rather than a grammar error, because the
+// flag IS in the grammar for another kind: `--description` on a host is real, so "unknown
+// flag" would be a lie about the language. What is true is that an extension has no such
+// flag any more — its fields live in config.toml — and that is what the message says.
+func refuseNonDocumentFlags(stmt directive.Statement) *envelope.Slot {
+	for key := range stmt.Flags {
+		allowed := false
+		for _, ok := range documentOnlyFlags {
+			if key == ok {
+				allowed = true
+				break
+			}
 		}
-		body := "--" + name + " is not read on `" + stmt.Op + " " + kind + "`: this flag is declared for an " +
-			"extension template, and a " + kind + " would save without it. Nothing was changed.\n" +
-			"  what takes it: create ext|edit ext <name> --" + name + " …\n"
-		if name == "forwards" {
-			body += "  a tunnel under a connection: open <session> forward --local-port … --remote-host …\n"
+		if allowed {
+			continue
 		}
 		return &envelope.Slot{Code: 400, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": "invalid_argument",
-		}, Body: body}
+		}, Body: "--" + key + " is not an extension flag: an extension is a DOCUMENT, and every field it " +
+			"has is a key in config.toml. Nothing was changed.\n" +
+			"  read it:   get ext <name> --template\n" +
+			"  change it: edit ext <name> --template $F   # vars: {\"F\": \"<the document, edited>\"}\n" +
+			"  install:   create ext <name> --template @config.toml [--values $F]\n" +
+			"A flag could not do this without rewriting the file from its values, which drops your comments " +
+			"and any key this build does not model."}
 	}
 	return nil
 }

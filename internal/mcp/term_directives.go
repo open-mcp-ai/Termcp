@@ -75,6 +75,16 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	case "reader":
 		return []envelope.Slot{s.directiveReader(ctx, stmt, win)}
 	case "get":
+		// --template NAMES A DOCUMENT, AND ONLY AN EXTENSION HAS ONE. On `get host` it
+		// would parse and be dropped, which is the failure this codebase keeps repeating:
+		// a flag accepted by the grammar and read by nobody. Refused by name, before the
+		// handler can answer as though it had honoured it.
+		if stmt.Kind != "ext" && boolFlag(stmt, "template") {
+			return []envelope.Slot{badRequest(stmt,
+				"--template reads an extension's config.toml, and `get "+stmt.Kind+"` has no document. "+
+					"`get "+stmt.Kind+"` already reads every field it holds.\n"+
+					"Example: get ext <name> --template   # the document, which `edit ext <name> --template` accepts back")}
+		}
 		if stmt.Kind == "task" {
 			// A RECEIPT IS READ WITHOUT A SESSION behind it: the transfer it describes
 			// outlived the call that started it, and the caller may have no session
@@ -94,6 +104,11 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// <name>` refusable by name rather than by a shrug. Without it the only way
 			// to see one extension was the full listing, so a caller that mistyped a
 			// name got fourteen rows and believed it had filtered (issue #143).
+			//
+			// `--template` IS FORWARDED AS THE SAME NAME on the other side, because it is
+			// the other half of one door: `get ext x --template` returns what
+			// `edit ext x --template` takes. A valueless selector here, a document there,
+			// and neither spelling has to be learned twice.
 			return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{
 				"action": "get", "name": stmt.Key,
 			}), win)}
@@ -671,25 +686,26 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		case "host":
-			// FOUR FLAGS ARE DECLARED ON create/edit BUT ONLY `ext` READS THEM.
-			//
-			// The flag list is per-VERB, not per-kind, so `--headers`, `--targets`,
-			// `--forwards` and `--values` parse on a host and then reach a handler that
-			// never looks at them: the resource was saved, the reply said 200, and the
-			// value was gone. That silent drop is the same failure the ext handler's own
-			// comments describe (`--headers` "used to be in the parser's flag list and read
-			// by nobody at all, which is worse than not accepting it").
-			//
-			// IT MATTERS MORE NOW. A JSON flag written into the line is refused with three
-			// spelling to use instead, and one of them lands here — so a refusal would be
-			// pointing at a door that opens onto nothing. Named, before anything runs.
-			if bad := refuseExtensionOnlyFlags(stmt, "host"); bad != nil {
-				return []envelope.Slot{*bad}
-			}
 			return []envelope.Slot{s.directiveHost(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "ext":
+			// AN EXTENSION HAS FOUR FLAGS AND FIFTEEN IT DOES NOT.
+			//
+			// Its fields live in config.toml, and every one of them used to have a flag
+			// here — --command, --url, --allow, --paths, --forwards, --headers, --targets,
+			// --args and the rest. Those are gone from the grammar. What is left in it are
+			// the flags other kinds read, and on an ext they would parse and be dropped by a
+			// handler that never looks at them: `create ext x --description foo` answered
+			// 200 and stored nothing.
+			//
+			// THE REFUSAL IS THE POINT OF THE REMOVAL. A document is written whole, so a
+			// field flag could not be honoured even in principle without re-marshalling the
+			// file — which is what dropped the author's comments. Refused by name, before
+			// the handler runs, with the three lines that do work.
+			if bad := refuseNonDocumentFlags(stmt); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			// `update` was the old name for the same write; ext kept it because the
 			// config file calls the field `update`. One verb here, one word there.
 			if act == "edit" {
@@ -724,11 +740,6 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "alias":
-			// The same four flags parse here and reach a handler that never reads them; see
-			// the note on the host branch above.
-			if bad := refuseExtensionOnlyFlags(stmt, "alias"); bad != nil {
-				return []envelope.Slot{*bad}
-			}
 			return []envelope.Slot{s.directiveAlias(ctx, aliasStatement(stmt, false), win)}
 		}
 		usage := ""

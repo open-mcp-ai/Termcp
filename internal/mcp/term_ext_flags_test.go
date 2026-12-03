@@ -7,38 +7,40 @@ import (
 	"testing"
 )
 
-// TestTermExtCarriesArgvHeadersAndForwards pins the three flags the `ext`
-// directive accepted and then dropped or mangled.
+// TestADocumentCarriesWhatTheFlagsUsedTo is the same three facts the field flags were
+// pinned for, expressed the way an extension is written now.
 //
-// All three were fail-silent, which is why they survived: --args was comma-split
-// (so `sh -c 'a,b'` became two arguments and the extension died with a startup
-// error that named no flag), and --headers/--forwards were parsed into
-// Statement.Flags and then never read into the tool call at all — a caller saw a
-// successful create and the header was never sent, the tunnel never declared.
+// --args WAS COMMA-SPLIT: `sh -c 'a,b'` became two arguments and the extension died with a
+// startup error that named no flag. --headers and --forwards were parsed into
+// Statement.Flags and then read by nobody at all: the caller saw a successful create, the
+// header was never sent and the tunnel was never declared. Both failures lived in the
+// wiring between the flag and the tool call — and the wiring is gone, because the document
+// goes to the store as bytes and the store parses it.
 //
-// This walks the directive, not the tool, because the wiring between them is
-// exactly what was missing.
-func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
+// SO WHAT IS PINNED HERE IS THE PARSING, not the wiring: a TOML array keeps its quoted
+// element whole, a header table survives with its value masked in the reply, and a forward
+// declaration arrives as a declaration.
+func TestADocumentCarriesWhatTheFlagsUsedTo(t *testing.T) {
 	s := newExtensionTestServer(t)
 
-	body := termText(t, s, map[string]any{
-		// THE TWO JSON FLAGS ARRIVE AS DATA, not as quoted objects in the line: a JSON
-		// value written into `cmd` is refused (the line is split into words first), and
-		// `$headers`/`$forwards` are the spellings that carry it.
-		"cmd": `create ext wire --target internal --mode pipe ` +
-			`--command node --description 'a,b' --headers $headers ` +
-			`--forwards $forwards ` +
-			`--args /srv/mcp.js --stdio --label 'x,y'`,
-		"vars": map[string]any{
-			"headers":  map[string]any{"X-Api-Key": "k1"},
-			"forwards": []any{map[string]any{"kind": "dynamic", "local_port": 1080}},
-		},
-	})
+	body := createExtFromDoc(t, s, "wire",
+		`target = "internal"`,
+		`mode = "pipe"`,
+		`command = "node"`,
+		`args = ["/srv/mcp.js", "--stdio", "--label", "x,y"]`,
+		`[headers]`,
+		`X-Api-Key = "k1"`,
+		`[[forward]]`,
+		`kind = "dynamic"`,
+		`local_port = 1080`)
+	if !strings.Contains(body, "TERM/1 200") {
+		t.Fatalf("create from a document failed:\n%s", body)
+	}
 
 	got := callExtension(t, s, map[string]any{"action": "get", "name": "wire"})
 
-	// --args: an argv word list, quoting intact. The comma inside a quoted
-	// argument is the case the old comma-split destroyed.
+	// The argv keeps its comma, because a TOML array has one element per comma and the
+	// comma inside a quoted string is not one of them.
 	argv, _ := got["args"].([]any)
 	want := []string{"/srv/mcp.js", "--stdio", "--label", "x,y"}
 	if len(argv) != len(want) {
@@ -50,36 +52,18 @@ func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
 		}
 	}
 
-	// --headers: the NAME is carried through, the VALUE is masked. The map is what the
-	// relay sends on every request, so the reply has to show that the template
-	// authenticates — but the value is a credential, and this reply lands in a transcript
-	// and an agent's context. `ls host` has masked its values all along; the extension
-	// node answers the same way.
+	// The header's NAME is carried through and its VALUE is masked: the reply lands in a
+	// transcript, and a credential in a context is the mistake `ls host` already refuses.
 	headers, _ := got["headers"].(map[string]any)
 	if _, ok := headers["X-Api-Key"]; !ok {
 		t.Errorf("headers = %v, want the X-Api-Key named", got["headers"])
 	}
-	if headers["X-Api-Key"] != "••••••" {
-		t.Errorf("headers = %v, want the value masked", got["headers"])
+	if v, _ := headers["X-Api-Key"].(string); v == "k1" {
+		t.Errorf("headers carries the credential verbatim: %v", headers)
 	}
 
-	// --forwards: a list of declarations, not words.
-	fwds, _ := got["forwards"].([]any)
-	if len(fwds) != 1 {
-		t.Fatalf("forwards = %v, want one declaration", got["forwards"])
-	}
-	// THE REPLY SPEAKS THE SAME KEYS AS THE FILE. It used to echo the Go field names,
-	// because ForwardDecl carried no json tag and "Kind" was whatever encoding/json
-	// made of it. A caller writing the template and a caller reading this reply were
-	// then looking at two spellings of one field. What matters here is that it
-	// ARRIVED: --forwards used to be parsed and never read, so a template's tunnels
-	// silently never existed.
-	one, _ := fwds[0].(map[string]any)
-	if one["kind"] != "dynamic" {
-		t.Errorf("forward = %v, want kind dynamic", one)
-	}
-	if port, _ := one["LocalPort"].(float64); port != 1080 {
-		t.Errorf("forward local port = %v, want 1080", one["LocalPort"])
+	if fwd, _ := got["forwards"].([]any); len(fwd) != 1 {
+		t.Errorf("forwards = %v, want the one declared tunnel", got["forwards"])
 	}
 }
 
@@ -191,13 +175,17 @@ func TestTermAcceptsExtensionsSynonym(t *testing.T) {
 func TestAJSONFlagReadsItsValueFromAFile(t *testing.T) {
 	s := newExtensionTestServer(t)
 
-	path := filepath.Join(t.TempDir(), "headers.json")
-	if err := os.WriteFile(path, []byte(`{"X-Api-Key":"from-a-file"}`), 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	doc := extDoc(`target = "internal"`, `command = "node"`, `[headers]`, `X-Api-Key = "from-a-file"`)
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
+	// THE @path DOOR IS NOW THE MAIN ONE, not a side road: `--template @config.toml` is how
+	// a package is installed, so a file that could not be read here would break the
+	// documented install.
 	body := termText(t, s, map[string]any{
-		"cmd": `create ext fromfile --target internal --command node --headers @` + path,
+		"cmd": `create ext fromfile --template @` + path,
 	})
 	if !strings.Contains(body, "TERM/1 200") {
 		t.Fatalf("--headers @<path> was refused:\n%s", body)

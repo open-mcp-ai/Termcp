@@ -867,36 +867,40 @@ func TestValuelessFlagsAreReal(t *testing.T) {
 	}
 }
 
-// TestExtArgsTakesTheRestOfTheLine pins --args to the same grammar --argv uses,
-// and pins that it takes the rest of the statement.
+// TestAnExtensionIsWrittenAsADocumentAndNotAsFlags pins the shape an extension has in
+// the language: two words, both of them the file.
 //
-// --args used to be comma-split by the server, which cannot express an argv: an
-// argument may contain a comma, and `sh -c 'a,b'` became two arguments. The
-// failure was silent — the extension started with a mangled argv and reported a
-// startup error that named no flag — so the shape is pinned here, where the
-// parser can refuse it before anything runs.
-func TestExtArgsTakesTheRestOfTheLine(t *testing.T) {
-	f, err := Parse(`create ext srv --target internal --mode pipe --command node --args /srv/mcp.js --stdio --label 'a,b'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := f.Statements[0]
-	want := `/srv/mcp.js --stdio --label 'a,b'`
-	if got := flagOf(t, st, "args"); got != want {
-		t.Errorf("args = %q, want %q (the rest of the line, quoting intact)", got, want)
-	}
-	// The other flags still parsed: --args stops the scan, it does not swallow
-	// what came before it.
-	for k, want := range map[string]string{"target": "internal", "mode": "pipe", "command": "node"} {
-		if got := flagOf(t, st, k); got != want {
-			t.Errorf("%s = %q, want %q", k, got, want)
+// FIFTEEN FIELD FLAGS USED TO EXIST HERE. --command, --url, --allow, --paths, --forwards,
+// --headers, --targets, --args and the rest each mapped onto a key of config.toml, and
+// each was written back out through the struct: the file was re-marshalled from its
+// values, so comments and key order did not survive and a key this build does not model
+// was one bad write from being deleted. An author keeps notes in that file, so the write
+// had to become "these bytes", and with it the flags had to go.
+//
+// THE ASSERTION IS THE REFUSAL, not the absence: `--command` is now unknown to `create`,
+// which is a clearer answer than the 200 this used to get while storing what the caller
+// had not actually put in a file.
+func TestAnExtensionIsWrittenAsADocumentAndNotAsFlags(t *testing.T) {
+	for _, gone := range []string{"--command node", "--url http://x/mcp", "--allow file_read",
+		"--paths /srv", "--notes hi", "--enabled", "--resident", "--idle-timeout 10m"} {
+		if _, err := Parse(`create ext srv --target internal ` + gone); err == nil {
+			t.Errorf("create ext accepted %q; an extension's fields are keys in its document", gone)
 		}
 	}
 
-	// A known flag after --args is the caller's mistake, not a program argument.
-	if _, err := Parse(`create ext srv --args mcp --name srv`); err == nil {
-		t.Fatal("a flag after --args must be refused, not handed to the program")
-	} else if !strings.Contains(err.Error(), "flags come before --args") {
-		t.Errorf("error = %v, want it to name the ordering rule", err)
+	// AND THE TWO THAT CARRY A DOCUMENT STILL PARSE.
+	f, err := Parse(`create ext srv --template @config.toml`)
+	if err != nil {
+		t.Fatalf("the document route does not parse: %v", err)
+	}
+	if got, want := flagOf(t, f.Statements[0], "template"), "@config.toml"; got != want {
+		t.Errorf("template = %q, want %q", got, want)
+	}
+	// --values is a JSON flag, so it arrives as data like every other structure: the
+	// literal `$F` in the line is checked by the domain rule and refused, and the value
+	// comes from vars.
+	if _, err := ParseWithSubst(`create ext srv --template @config.toml --values $F`,
+		Subst{Named: map[string]string{"F": `{"host":"pi"}`}}); err != nil {
+		t.Fatalf("--values through a named value: %v", err)
 	}
 }

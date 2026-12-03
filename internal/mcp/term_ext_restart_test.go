@@ -14,12 +14,14 @@ import (
 // the one thing it needed to say.
 func TestTermExtRestartRebuildsTheSession(t *testing.T) {
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{
-		"cmd": `create ext wire --target internal --mode pipe --command node --args /srv/mcp.js`,
-	})
+	createExtFromDoc(t, s, "wire", `target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`)
 
-	// A configuration edit answers with the stored template.
-	if updated := termText(t, s, map[string]any{"cmd": `edit ext wire --description hello`}); !strings.Contains(updated, "hello") {
+	// A configuration edit answers with the stored template. It is the DOCUMENT that
+	// changed: an extension has no field flags, so "edit one field" is "send the file".
+	if updated := termText(t, s, map[string]any{
+		"cmd":  `edit ext wire --template $F`,
+		"vars": map[string]any{"F": extDoc(`target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`, `description = "hello"`)},
+	}); !strings.Contains(updated, "hello") {
 		t.Fatalf("edit ext should answer with the template, got %q", updated)
 	}
 
@@ -37,9 +39,7 @@ func TestTermExtRestartRebuildsTheSession(t *testing.T) {
 // leaves the caller believing it did both.
 func TestTermExtRestartRefusesACombination(t *testing.T) {
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{
-		"cmd": `create ext wire --target internal --mode pipe --command node --args /srv/mcp.js`,
-	})
+	createExtFromDoc(t, s, "wire", `target = "internal"`, `mode = "pipe"`, `command = "node"`, `args = ["/srv/mcp.js"]`)
 
 	body := termText(t, s, map[string]any{"cmd": `edit ext wire --restart --description hello`})
 	for _, want := range []string{"--restart", "--description"} {

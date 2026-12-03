@@ -75,7 +75,8 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 	}
 
 	if got := termText(t, s, map[string]any{
-		"cmd": `create ext tok --target internal --url ` + srv.URL,
+		"cmd":  `create ext tok --template $F`,
+		"vars": map[string]any{"F": extDoc(`target = "internal"`, `url = "`+srv.URL+`"`)},
 	}); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", got)
 	}
@@ -94,8 +95,8 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 	// into `cmd` is refused now (see checkPayloadType), because the line is split into
 	// words before anything reads it. `$F` is the spelling that carries it.
 	if got := termText(t, s, map[string]any{
-		"cmd":  `edit ext tok --headers $F`,
-		"vars": map[string]any{"F": map[string]any{"Authorization": token}},
+		"cmd":  `edit ext tok --template $F`,
+		"vars": map[string]any{"F": extDoc(`target = "internal"`, `url = "`+srv.URL+`"`, `[headers]`, `Authorization = "`+token+`"`)},
 	}); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("edit ext failed:\n%s", got)
 	}
@@ -164,7 +165,7 @@ func TestAPeerIsNotRemountedWhenTheTemplateIsUnchanged(t *testing.T) {
 	defer srv.Close()
 
 	s := newExtensionTestServer(t)
-	if got := termText(t, s, map[string]any{"cmd": `create ext stable --target internal --url ` + srv.URL}); !strings.HasPrefix(got, "TERM/1 200") {
+	if got := createExtFromDoc(t, s, "stable", `target = "internal"`, `url = "`+srv.URL+`"`); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", got)
 	}
 
