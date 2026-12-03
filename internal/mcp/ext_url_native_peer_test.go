@@ -81,9 +81,12 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	s := newExtensionTestServer(t)
 
-	// 1. Create the extension with URL and Authorization header:
+	// 1. Create the extension with URL and Authorization header. The header is DATA:
+	// an object written into `cmd` is refused now (the line is split into words first),
+	// so it travels through `$F`.
 	createRes := termText(t, s, map[string]any{
-		"cmd": `create ext mymcp --target internal --url ` + srv.URL + ` --headers '{"Authorization":"Bearer test-token-123"}'`,
+		"cmd":  `create ext mymcp --target internal --url ` + srv.URL + ` --headers $F`,
+		"vars": map[string]any{"F": map[string]any{"Authorization": "Bearer test-token-123"}},
 	})
 	if !strings.HasPrefix(createRes, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", createRes)

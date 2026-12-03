@@ -26,6 +26,7 @@
 package directive
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -481,6 +482,43 @@ func checkParamDomains(st Statement, op Op) error {
 				return &Error{Op: op.Name, Msg: "--" + name + " takes ROWSxCOLS (e.g. 40x120), got " +
 					strconv.Quote(*v), Usage: op.Usage}
 			}
+		case "json":
+			// THE SHAPE IS CHECKED HERE, THE CONTENT BY THE HANDLER. A malformed object is a
+			// mistake in the CALLER'S OWN TEXT, so it belongs at the layer that still has
+			// that text — and checking it here means the refusal arrives with the verb's
+			// usage instead of as whatever a decoder said three layers down.
+			//
+			// THE FILE FORM IS SKIPPED: this layer never touches the filesystem, so it
+			// cannot read `@/tmp/v.json` and must not pretend the path is the value. A
+			// missing or malformed file is reported where it is read, naming the path.
+			//
+			// A LITERAL IS ALREADY REFUSED before this runs (see checkPayloadType), so what
+			// reaches here is a value that arrived through `$F`/`$1` — the spelling this
+			// check exists to keep usable.
+			if strings.HasPrefix(strings.TrimSpace(*v), "@") {
+				continue
+			}
+			if !json.Valid([]byte(*v)) {
+				// THE VALUE IS QUOTED, NOT PASTED IN. A refusal that ends in the caller's own
+				// bytes reads as "here is the thing to paste back", and an invalid fragment is
+				// exactly the wrong thing to paste: the first version printed `{not json}`
+				// bare, which looks like a value to retry.
+				//
+				// AND IT NAMES THE MISTAKE THE STRING FORM CAUSES. `vars: {"F": "{\"a\":1}"}`
+				// is a STRING, and a string is sent verbatim — including its outer quotes —
+				// so a caller who meant an object and wrote one in quotes gets a JSON parse
+				// error about a document that looks correct in their editor. That is the one
+				// failure this message has to head off, because the fix is invisible from
+				// the value alone.
+				_, shape, _ := strings.Cut(values, "=")
+		return &Error{Op: op.Name,
+			Msg: "--" + name + " takes " + jsonShapeWords(shape) + ", and the value it received is not JSON: " +
+				strconv.Quote(refusalFirstLine(*v)) +
+				"\nThe value arrives as DATA, so these are the CALLER's bytes, and they have to be JSON. " +
+				"A string in vars is sent VERBATIM — outer quotes included — so pass the object itself " +
+				"(vars: {\"F\": {\"host\": \"pi\"}}), not a string holding one.",
+			Usage: op.Usage}
+			}
 		}
 	}
 	return nil
@@ -757,4 +795,18 @@ func firstForm(usage string) string {
 		usage = string([]rune(usage)[:87]) + "…"
 	}
 	return strings.TrimSpace(usage)
+}
+
+// jsonShapeWords names a JSON flag's shape in a sentence. `object` and `array` are what
+// the declaration writes; anything else is a declaration mistake, and saying "JSON value"
+// is still true.
+func jsonShapeWords(shape string) string {
+	switch shape {
+	case "object":
+		return "a JSON object"
+	case "array":
+		return "a JSON array"
+	default:
+		return "a JSON value"
+	}
 }

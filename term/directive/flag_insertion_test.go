@@ -309,6 +309,13 @@ func domainSamples(domain string) (good, bad string) {
 		return choices[0], "not-one-of-those"
 	case domain == "geometry":
 		return "40x120", "not-a-geometry"
+	case strings.HasPrefix(domain, "json="):
+		// A JSON flag's good sample has to be VALID JSON, and its bad one has to be
+		// something a caller could plausibly write — not-a-number is not.
+		if strings.Contains(domain, "array") {
+			return `[{"host":"pi"}]`, "[not json]"
+		}
+		return `{"X-Api-Key":"k"}`, "{not json}"
 	default: // number
 		return "3", "not-a-number"
 	}

@@ -671,6 +671,21 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		case "host":
+			// FOUR FLAGS ARE DECLARED ON create/edit BUT ONLY `ext` READS THEM.
+			//
+			// The flag list is per-VERB, not per-kind, so `--headers`, `--targets`,
+			// `--forwards` and `--values` parse on a host and then reach a handler that
+			// never looks at them: the resource was saved, the reply said 200, and the
+			// value was gone. That silent drop is the same failure the ext handler's own
+			// comments describe (`--headers` "used to be in the parser's flag list and read
+			// by nobody at all, which is worse than not accepting it").
+			//
+			// IT MATTERS MORE NOW. A JSON flag written into the line is refused with three
+			// spelling to use instead, and one of them lands here — so a refusal would be
+			// pointing at a door that opens onto nothing. Named, before anything runs.
+			if bad := refuseExtensionOnlyFlags(stmt, "host"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveHost(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
 			}), win)}
@@ -709,6 +724,11 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "alias":
+			// The same four flags parse here and reach a handler that never reads them; see
+			// the note on the host branch above.
+			if bad := refuseExtensionOnlyFlags(stmt, "alias"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveAlias(ctx, aliasStatement(stmt, false), win)}
 		}
 		usage := ""

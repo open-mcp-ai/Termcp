@@ -966,6 +966,51 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 			}
 		}
 	}
+	// AND THE SAME RULE FOR EVERY FLAG THAT CARRIES A STRUCTURE.
+	//
+	// A flag whose value is JSON has the identical problem: the line is split into words
+	// before anything reads it, so `--headers {"A":"b"}` loses its quotes to the splitter
+	// and arrives as `{A:b}`. Single quotes repair it, and the repair is the trap — a
+	// caller that learned `--headers '{"A":"b"}'` has learned a spelling it must get
+	// right TWICE, and the next object with an apostrophe in a value is where it fails.
+	//
+	// WHICH FLAGS: the declaration says so (`headers:json=object`, `forwards:json=array`),
+	// read from the same list the parser already walks, so there is no second table of
+	// JSON-valued flags to keep true. A flag that declares no domain is untouched.
+	//
+	// THE THREE DOORS ARE REAL, WHICH IS THE ONLY REASON TO REFUSE: `$F`/`$1` through the
+	// substitution tables, and `@<path>` through jsonFlagValue. A refusal is worth its
+	// turn only when every spelling it names actually works.
+	for _, f := range op.Flags {
+		base, rest, ok := strings.Cut(f, ":")
+		if !ok {
+			continue
+		}
+		kind, shape, _ := strings.Cut(rest, "=")
+		if kind != "json" {
+			continue
+		}
+		v, ok := st.Flags[base]
+		if !ok || v == nil {
+			continue
+		}
+		spelled := strings.TrimSpace(holes.spell(*v))
+		if !strings.ContainsAny(spelled, "{[") {
+			continue
+		}
+		return &Error{
+			Op: op.Name,
+			Msg: "a JSON " + shape + " written into the command line is refused: this line is split into words " +
+				"first, so the quotes that make it JSON are eaten on the way in — " + refusalFirstLine(spelled) +
+				" is not JSON by the time a reader sees it. Pass it as DATA, three ways that quote nothing:\n" +
+				"  cmd \"" + op.Name + " … --" + base + " $F\"     vars:  {\"F\": " + jsonShapeValue(shape) + "}\n" +
+				"  cmd \"" + op.Name + " … --" + base + " $1\"     args:  [" + jsonShapeValue(shape) + "]\n" +
+				"  cmd \"" + op.Name + " … --" + base + " @/tmp/f.json\"   a file — for one too long to write down",
+			// NO EXAMPLE: the verb's own example is a host or a file, and printing it
+			// beside a flag refusal hands the caller an unrelated line to reconcile.
+			NoExample: true,
+		}
+	}
 	if op.PayloadType != PayloadVar {
 		return nil
 	}
@@ -1840,4 +1885,18 @@ func toolArgsShape(spelled string) bool {
 		return false
 	}
 	return isSingleRef(fields[1])
+}
+
+// jsonShapeValue is the smallest WHOLE value of the shape a JSON flag declares, for the
+// refusal that has to show one.
+//
+// IT IS THE VALUE, BRACKETS AND ALL, because the two shapes are not interchangeable and
+// the refusal is where a caller learns which one they hold: a headers map is {"a":"b"},
+// while a targets list is [{"host":"pi"}]. A message that showed the object for both would
+// teach `vars: {"F": {"host":"pi"}}` to a caller who then gets "must be a JSON array".
+func jsonShapeValue(shape string) string {
+	if shape == "array" {
+		return `[{"host":"pi"}]`
+	}
+	return `{"X-Api-Key":"..."}`
 }

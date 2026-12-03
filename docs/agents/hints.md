@@ -72,6 +72,11 @@ call <session> mcp:<index>    # 帧放 args:[{"jsonrpc":"2.0","id":1,"method":"p
 在切分中就丢了；`call <peer> <tool>` 用 `args:[{…}]` 带参数、`call <peer> $F` 用命名值带帧、
 帧太大时用 `--file <path>` —— 这三种都不用转义任何东西。
 
+**同一条规则覆盖四个携带结构的 flag：`--headers`、`--forwards`、`--targets`、`--values`。**
+`--headers '{"X-Api-Key":"k"}'` 能过，不是设计，是单引号恰好让它成了一个词；去掉引号就
+散成多个词（`--headers {"a":"b"}` → `{a:b}`）。所以它也走数据：`--headers $F` 配
+`vars`，或 `--headers @/tmp/h.json` 从文件读。写进命令行会被点名拒绝，拒绝正文里带这三条拼法。
+
 第一条协议调用是 CDP peer 的原生方法调用；第二条是 MCP peer 的原始 JSON-RPC 调用，适用于工具调用以外的协议方法或通知。它们不是普通 MCP 工具调用的写法。实际支持的参数和返回形态以 `help call`、`help mcp` 为准。
 
 ## 5. 写进 MCP `instructions` 的原则

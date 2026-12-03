@@ -89,8 +89,13 @@ func TestEditingAnExtensionsHeadersReplacesTheMountedPeer(t *testing.T) {
 	}
 
 	// 2. The fix: add the header. `edit ext` rebuilds the instance and says so.
+	//
+	// THE HEADER ARRIVES AS DATA, not as a quoted object in the line: a JSON value written
+	// into `cmd` is refused now (see checkPayloadType), because the line is split into
+	// words before anything reads it. `$F` is the spelling that carries it.
 	if got := termText(t, s, map[string]any{
-		"cmd": `edit ext tok --headers '{"Authorization":"` + token + `"}'`,
+		"cmd":  `edit ext tok --headers $F`,
+		"vars": map[string]any{"F": map[string]any{"Authorization": token}},
 	}); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("edit ext failed:\n%s", got)
 	}

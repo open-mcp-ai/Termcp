@@ -287,9 +287,9 @@ var ops = []Op{
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"source", "target", "targets", "command", "args", "url", "headers", "termcp-tool",
-			"allow", "paths", "notes", "enabled", "resident", "forwards", "link-path", "mode", "op",
-			"idle-timeout", "template", "values"},
+			"source", "target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool",
+			"allow", "paths", "notes", "enabled", "resident", "forwards:json=array", "link-path", "mode", "op",
+			"idle-timeout", "template", "values:json=object"},
 		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "resident"},
 		RestValue: []string{"args"},
 		Usage:     "create host|ext|alias <name> [flags]   |   create <session> file <path> [--target <path-it-points-at> [--op link]]",
@@ -300,8 +300,8 @@ var ops = []Op{
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"target", "targets", "command", "args", "url", "headers", "termcp-tool", "allow", "paths",
-			"notes", "enabled", "forwards", "restart", "resident", "idle-timeout", "template", "values"},
+			"target", "targets:json=array", "command", "args", "url", "headers:json=object", "termcp-tool", "allow", "paths",
+			"notes", "enabled", "forwards:json=array", "restart", "resident", "idle-timeout", "template", "values:json=object"},
 		Valueless: []string{"trust-unknown-host", "default-approval", "enabled", "restart", "resident"},
 		RestValue: []string{"args"},
 		Usage:     "edit host|ext|alias <name> [flags]",
@@ -1755,9 +1755,22 @@ Which flags each action uses:
 A PACKAGE IS INSTALLED, NOT RETYPED. --template takes the TOML a repository ships
 (holes and all) and --values fills its holes, so a document written once can be
 installed anywhere without being translated into flags and back:
-  ext create k8s --template @config.toml --values '{"targets":[{"host":"pi"}]}'
+  ext create k8s --template @config.toml --values $F
+      vars: {"F": {"targets": [{"host": "pi"}]}}
 The values are this machine's; the template is the package's. Replacing the
 template keeps the values, which is what makes an upgrade safe.
+
+FOUR FLAGS TAKE A STRUCTURE, AND A STRUCTURE IS DATA — never text in the line:
+--headers, --forwards, --targets, --values. The line is split into words before
+anything reads it, so an object written into it loses its quotes on the way in
+(--headers {"a":"b"} arrives as {a:b}), and the single-quoted repair has to
+be got right twice — in the line and in the JSON. All four take their value one of
+three ways instead, none of which quotes anything:
+  --headers $F        vars: {"F": {"X-Api-Key": "..."}}     one named value
+  --headers $1        args: [{"X-Api-Key": "..."}]            one positional value
+  --headers @/tmp/h.json                                    a file, when it is long
+Writing one into the line is refused by name, with these three spellings in the
+refusal.
 
 --target is the connection everything this extension does travels through ("internal" =
 this machine's loopback). For a --url template it is the EGRESS, not a place a process
@@ -1783,8 +1796,8 @@ extension's own connection — true for every ordinary template, and the reason 
 the default. A template that mounts an outbound endpoint AND has to LISTEN on a
 machine it does not run on needs the tunnel somewhere else:
   --url http://127.0.0.1:18890/mcp --target internal
-  --forwards '[{"kind":"remote","via":"vps","local_port":18890,
-                "remote_host":"127.0.0.1","remote_port":18890}]'
+  --forwards $F   vars: {"F": [{"kind": "remote", "via": "vps", "local_port": 18890,
+                            "remote_host": "127.0.0.1", "remote_port": 18890}]}
 Now the relay dials 127.0.0.1:18890 from INSIDE the container (the extension's own
 connection), while the listener stands on vps. One template, two directions, one
 card. The extension still has ONE target, so its handle and "open ext" are unchanged;
@@ -1851,7 +1864,9 @@ the one the /ext route talks to when it is the http one.
 the shell's, and an argument may contain a comma or a space. It takes the REST of
 the line, so it goes LAST:
   ext create srv --target internal --mode pipe --command node --args /srv/mcp.js
---headers is a JSON object for an HTTP template, e.g. --headers '{"X-Api-Key":"k"}'.
+--headers is a JSON object for an HTTP template, and it arrives as DATA: --headers $F
+with vars:{"F":{"X-Api-Key":"k"}}, or --headers @/tmp/h.json. Writing the object into
+the line is refused — see the four-flags note above.
 
 --allow and --paths are the two gates that make a file window safe to hand to an
 agent: the first says WHAT it may do, the second says WHERE. Declaring --paths and
