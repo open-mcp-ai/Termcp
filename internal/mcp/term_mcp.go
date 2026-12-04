@@ -320,12 +320,72 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		next++
 	}
 	s.setRecvCursor(handle, next)
+	// A NOTIFICATION READ HERE IS A NOTIFICATION DELIVERED, not only handed to the caller.
+	//
+	// THE PUMP IS NOT THE ONLY READER OF AN EXTENSION'S CHANNEL. A `call` waiting for an id
+	// reads the same bytes through its own cursor, and so does `read --frame`; whichever one
+	// consumes a notification is the only party that will ever see it, because the read
+	// advanced past it. Until this, the pump's route() was the single caller of
+	// publishExtEvent, so a peer that spoke while a call was in flight was heard by exactly
+	// one caller and by no subscriber — the frame was parked for `read --frame` and dropped
+	// from the event stream. Making the pump exist earlier would not have closed it: this
+	// path does not go through the pump at all.
+	s.publishReadNotification(ctx, handle, frame)
 
 	return envelope.Slot{
 		Code:    200,
 		Headers: map[string]string{"Path": stmt.Path, "Content-Range": envelope.ContentRange(start, end-1, end)},
 		Body:    frame,
 	}
+}
+
+// publishReadNotification hands a frame this reader consumed to the main endpoint's
+// subscribers, when it is a notification and the pump did not already do it.
+//
+// WHO PUBLISHES IS DECIDED BY WHO READ IT, and exactly one of them publishes:
+//
+//	a pump exists   its reader has its own cursor over the same buffer and sees every
+//	                frame, so it publishes — publishing here as well would deliver the same
+//	                notification twice, and a subscriber cannot tell a duplicate from the
+//	                peer having said it again
+//	no pump         nobody else is reading this channel, so this reader is the only party
+//	                that saw the frame, and the frame is already behind the cursor
+//
+// The check is a moment rather than a transaction, and the race is bounded on one side: a
+// pump that starts between the check and the publish registers its reader at the CURRENT
+// end of the buffer, so it cannot see the frame this read already consumed. The worst case
+// is a duplicate, never a second reader of the same bytes.
+//
+// A REPLY IS NOT AN EVENT. Only a frame with a method and no id is a notification; the
+// same reader handles replies and server-initiated requests, and neither belongs on the
+// subscriber's stream.
+func (s *Server) publishReadNotification(ctx context.Context, handle, frame string) {
+	if s.extEvents == nil || frame == "" {
+		return
+	}
+	var env struct {
+		ID     *json.RawMessage `json:"id"`
+		Method string           `json:"method"`
+		Params json.RawMessage  `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(frame), &env); err != nil {
+		return // a banner or a log line, not a message
+	}
+	if env.Method == "" || env.ID != nil {
+		return
+	}
+	// THE PUMP, IF THERE IS ONE, OWNS THIS CHANNEL'S STREAM.
+	if _, hasPump := s.extPumps.Load(handle); hasPump {
+		return
+	}
+	// A CHANNEL NO EXTENSION OWNS IS NOT AN EXTENSION'S: a plain stdio peer started with
+	// `open --argv` reads through the same path, and its frames have no extension to be
+	// attributed to. NameOfShell answers "" for it, and publishing would invent a name.
+	name := s.extNameOfShell(handle)
+	if name == "" {
+		return
+	}
+	s.publishExtEvent(ctx, name, env.Method, env.Params)
 }
 
 // mcpAwaitReply waits for the frame that answers ONE id, and parks what it passes.
