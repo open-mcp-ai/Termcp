@@ -228,13 +228,7 @@ func (st *extState) renewSession(sessionID string) bool {
 		}
 		matched = true
 		d.lastUse = now
-		// A SNAPSHOT'S ELEMENTS ARE VALUES: the lastUse of a matching instance is
-		// written by replacing it, never by mutating shared memory.
-		for i := range d.extra {
-			if d.extra[i].sessionID == sessionID {
-				d.extra[i].lastUse = now
-			}
-		}
+		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.sessionID == sessionID }, now)
 	})
 	return matched
 }
@@ -429,16 +423,40 @@ func (st *extState) renew(shellID string) bool {
 	now := time.Now()
 	matched := false
 	st.update(func(d *extStateData) {
-		for i := range d.extra {
-			if d.extra[i].shellID == shellID {
-				d.extra[i].lastUse = now
-				d.lastUse = now
-				matched = true
-				return
+		found := false
+		for _, ex := range d.extra {
+			if ex.shellID == shellID {
+				found = true
+				break
 			}
 		}
+		if !found {
+			return
+		}
+		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.shellID == shellID }, now)
+		d.lastUse = now
+		matched = true
 	})
 	return matched
+}
+
+// stampUse returns the instances with the matching ones stamped, as a NEW slice.
+//
+// A NEW SLICE, NOT AN ELEMENT WRITE. update() copies the record but not the array behind
+// it, so writing d.extra[i] in place changes memory a snapshot another goroutine is
+// reading — a real data race, measured by the detector, between a tool call renewing its
+// instance and a status read folding the same one. The comment here used to claim the
+// elements were replaced rather than mutated; the code did the opposite, and the claim was
+// what made it look checked.
+func stampUse(src []extraChannel, keep func(extraChannel) bool, now time.Time) []extraChannel {
+	out := make([]extraChannel, len(src))
+	copy(out, src)
+	for i := range out {
+		if keep(out[i]) {
+			out[i].lastUse = now
+		}
+	}
+	return out
 }
 
 // dropExtra forgets one instance and reports whether it had it.

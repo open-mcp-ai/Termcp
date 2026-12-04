@@ -11,6 +11,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -541,5 +542,92 @@ func TestABurstOfChangesStillEndsOnTheTruth(t *testing.T) {
 				"subscriber is left believing a deleted extension is still there", frames, before)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A peer that ANSWERS and then SPEAKS, in that order, so "the call succeeded" and "the
+// event arrived" are two facts a test can observe separately. The notification comes
+// first in the stream so a `call` waiting for its id is the reader that consumes it —
+// which is exactly the case the pump cannot cover.
+const speakingPeerStub = `
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case "$line" in
+    *tools/call*)
+      printf '{"jsonrpc":"2.0","method":"notifications/acme/job","params":{"why":"channel came up"}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id" ;;
+    *initialize*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"speaking","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+
+// TestACallInFlightDoesNotSwallowThePeersNotification pins the second reader's door.
+//
+// THE PUMP IS NOT THE ONLY READER OF AN EXTENSION'S CHANNEL. A `call` waiting for its id
+// reads the same bytes through its own cursor, and a frame it passes is behind the cursor
+// afterwards: whichever reader consumed a notification is the only party that will ever
+// see it. `publishExtEvent` had exactly one caller — the pump — so a peer that spoke
+// while a call was in flight was heard by that one caller and by no subscriber. Making the
+// pump exist earlier would not have closed it, because this path never touches the pump.
+//
+// NOTHING IS ATTACHED TO /ext/{name}/stream HERE, on purpose: that is the shape of a
+// downstream peer that only speaks to the main endpoint, and it must not need the
+// extension endpoint to exist in order to hear its extension.
+func TestACallInFlightDoesNotSwallowThePeersNotification(t *testing.T) {
+	s := newExtensionTestServer(t)
+	script := writeScript(t, speakingPeerStub)
+	callExtension(t, s, map[string]any{
+		"action": "create", "name": "speaking", "target": "internal",
+		"command": "sh", "args": []any{script}, "enabled": true,
+	})
+	info := useExtension(t, s, "speaking")
+
+	sess := &recordingSession{id: "s-14"}
+	subscribeAs(t, s, sess, "speaking")
+
+	handle, _ := info["session_id"].(string)
+	shell, _ := info["shell_id"].(string)
+	addr := handle + ":1"
+	if h, ok := info["index"].(float64); ok {
+		addr = fmt.Sprintf("%s:%d", handle, int(h))
+	}
+	if shell != "" {
+		// `call` takes the channel address; the shell id is what the reconciler filed.
+		if a := s.addressOf(handle, shell); a != "" {
+			addr = a
+		}
+	}
+
+	// THE CALL IS THE ONLY READER. It answers 200 with the reply, and the notification it
+	// passed on the way must still reach the subscriber.
+	got := termText(t, s, map[string]any{
+		"cmd":     "call " + addr + ` $1`,
+		"args":    []any{`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"job"}}`},
+		"timeout": 25,
+	})
+	if !strings.HasPrefix(got, "TERM/1 200") {
+		t.Skipf("this host cannot drive a stdio peer here: %s", got)
+	}
+	if !strings.Contains(got, `"ok":true`) {
+		t.Fatalf("the call did not answer its own id:\n%s", got)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, n := range sess.got() {
+			if n.method != extEventMethod {
+				continue
+			}
+			if n.params["extension"] != "speaking" || n.params["method"] != "notifications/acme/job" {
+				t.Fatalf("the wrap lost the provenance: %v", n.params)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the call read the peer's notification and dropped it: the subscriber "+
+				"heard nothing, and the frame is past the cursor now. delivered=%v", sess.got())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
