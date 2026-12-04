@@ -71,7 +71,7 @@ type Store struct {
 // New creates a Store rooted at dataDir.
 func New(dataDir string) *Store {
 	s := &Store{
-		dataDir:      dataDir,
+		dataDir: dataDir,
 	}
 	// One owner goroutine per Store, started here rather than on first append so
 	// that "who may write a log" has one answer from construction onward.

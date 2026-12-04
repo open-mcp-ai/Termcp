@@ -36,8 +36,8 @@ const (
 	/* activationHeaderSize is everything the AAD covers: magic through the ADK
 	   nonce, i.e. offsets 0–109 as the format table numbers them. The 48-byte ADK
 	   ciphertext after it is what that AAD authenticates. */
-	activationHeaderSize = 110
-	activationSaltOffset = 70
+	activationHeaderSize  = 110
+	activationSaltOffset  = 70
 	activationNonceOffset = 86
 	activationADKOffset   = 110
 	activationNonceSize   = chacha20poly1305.NonceSizeX

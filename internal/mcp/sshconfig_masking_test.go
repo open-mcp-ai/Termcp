@@ -35,7 +35,9 @@ password = "not-a-real-password"
 func TestListingMasksTheTargetWhenTheStoreIsMasked(t *testing.T) {
 	s := maskTestServer(t)
 
-	unmasked := parseResult(t, mustCall(t, func(ctx context.Context) (*sdkmcp.CallToolResult, error) { return s.handleListSSHConfigs(ctx, makeRequest(nil)) }))
+	unmasked := parseResult(t, mustCall(t, func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
+		return s.handleListSSHConfigs(ctx, makeRequest(nil))
+	}))
 	where := findWhere(t, unmasked, "masked-one")
 	if !strings.Contains(where, "mask-host.example") || !strings.Contains(where, "maskuser") {
 		t.Fatalf("with masking off the listing should show the target, got %q", where)
@@ -44,7 +46,9 @@ func TestListingMasksTheTargetWhenTheStoreIsMasked(t *testing.T) {
 	if err := s.sshConfigs.SetMasked(true); err != nil {
 		t.Fatalf("set masked: %v", err)
 	}
-	masked := parseResult(t, mustCall(t, func(ctx context.Context) (*sdkmcp.CallToolResult, error) { return s.handleListSSHConfigs(ctx, makeRequest(nil)) }))
+	masked := parseResult(t, mustCall(t, func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
+		return s.handleListSSHConfigs(ctx, makeRequest(nil))
+	}))
 	where = findWhere(t, masked, "masked-one")
 	/* EVERY part of the address, the port included. Masking the host and printing
 	   `:2222` narrows down which machine this is through the one field the mask

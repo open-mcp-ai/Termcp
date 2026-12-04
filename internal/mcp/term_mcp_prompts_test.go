@@ -104,7 +104,7 @@ func TestAPromptIsReadOnBothKindsOfMCPAddress(t *testing.T) {
 			// object typed into the line loses its quotes on the way in — the refusal the
 			// other test pins. Nothing here quotes anything.
 			withArgs := termText(t, s, map[string]any{
-				"cmd":     `get ` + door.addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
+				"cmd": `get ` + door.addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
 				"timeout": 20,
 			})
 			if !strings.HasPrefix(withArgs, "TERM/1 200") {
@@ -277,7 +277,7 @@ func TestAPromptArgumentMustArriveAsAValue(t *testing.T) {
 		}
 		// AND THE VALUE FORM WORKS, which is what makes the refusal a door.
 		ok := termText(t, s, map[string]any{
-			"cmd":     `get ` + addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
+			"cmd": `get ` + addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
 			"timeout": 20,
 		})
 		if strings.Contains(ok, "400") || !strings.Contains(ok, "world") {

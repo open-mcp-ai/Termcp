@@ -100,7 +100,6 @@ func (a *aliasTable) lookup(name string) (string, bool, []string) {
 	return expansion, true, []string{ext}
 }
 
-
 // set writes one entry.
 func (a *aliasTable) set(name, expansion string) {
 	a.m.Store(name, expansion)

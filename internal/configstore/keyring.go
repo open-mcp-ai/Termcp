@@ -880,4 +880,3 @@ func isZeroBytes(value []byte) bool {
 	}
 	return zero == 0
 }
-

@@ -69,7 +69,6 @@ func forgetPeersOfSession(sessionID string) {
 	})
 }
 
-
 // forgetPeer drops the memory of one address: the caller said "not now" in the only way
 // that is unambiguous — `close`. A close that left the address revivable would make
 // `close` a lie, and the tests that pin it ("closing an already-closed channel is a 404",
