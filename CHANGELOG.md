@@ -82,6 +82,13 @@
   `create <session> file --op` names the one word it takes instead of accepting any word and
   making a directory.
 
+- **The help pages stopped teaching calls that get refused, and the truncation notice tells
+  you what to type.** Four pages printed examples the parser rejects after the flags they used
+  were deleted (`create ext … --command`, `edit ext … --restart`, `ext --action list`), and
+  the notice on a cut reply raised only `bytes_limit` — so following it re-issued the same
+  request and got cut again at `lines_limit`. The notice now names whichever axis actually
+  cut, and the pages list the keys a `config.toml` may hold, which was written down only in a
+  refusal.
 - **An extension has no field flags any more: it is a document.** The fifteen flags that
   rewrote `config.toml` from their values (`--command`, `--headers`, `--targets`,
   `--forwards`, `--allow` and the rest) are gone, not deprecated: each one went through a
