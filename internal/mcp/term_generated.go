@@ -1315,6 +1315,15 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		return held.slot(stmt.Path)
 	}
 	if action == "list" {
+		if boolFlag(stmt, "json") {
+			// THE TABLE IS FOR READING, AND ITS COLUMNS ARE NOT SPLITTABLE. The handle column
+			// holds an address, which may itself contain a space (`<session> mcp:2`), so a
+			// caller that parsed the tab-separated form with a regex was reading it wrong and
+			// would sometimes cut a handle in half. This is the same reply as the tool's,
+			// unchanged — the reason `--json` exists is that the shape was already right and
+			// only the rendering stood between the caller and it.
+			return envelope.Slot{Code: 200, Body: toolResultText(res)}
+		}
 		// The boot manifest: one extension per line, with its state and handle, so
 		// a caller that lost its context gets its toolset back in one call. Capped like
 		// the rest: a host with twenty installed extensions is a reply, not a receipt.
