@@ -258,6 +258,16 @@ func (p *extPump) run(ctx context.Context) {
 // already answered it while the pump was not there, and answering twice is a protocol
 // error. Notifications are replayed; replies find no waiter and are dropped either way.
 func (p *extPump) route(ctx context.Context, frame []byte, replay bool) {
+	// NOBODY WATCHING MAY NOT STOP THE CHANNEL. Everything this function does that leaves
+	// the process — a subscriber's Notify, a frame written back to the peer — used to run
+	// on the pump's own context, which can only be cancelled. A subscriber that stopped
+	// reading blocks Notify, and the pump then waited for ever: the entry stayed in
+	// extPumps, so the `call` path kept yielding to a reader that was not reading
+	// (publishReadNotification), and the whole channel went silent with no timeout, no log
+	// and no count. The status publisher one door over was already bounded by
+	// extPublishTimeout; this is the same rule for the same reason.
+	opCtx, stopOP := context.WithTimeout(ctx, extPublishTimeout)
+	defer stopOP()
 	var env struct {
 		ID     *json.RawMessage `json:"id"`
 		Method string           `json:"method"`
@@ -284,7 +294,7 @@ func (p *extPump) route(ctx context.Context, frame []byte, replay bool) {
 		// AND TO WHOEVER SUBSCRIBED ON THE MAIN ENDPOINT (#275's narrow half), which is
 		// the same event wrapped with the extension's name — the extension endpoint
 		// cannot tell a client which extension spoke, because each endpoint serves one.
-		p.s.publishExtEvent(ctx, p.name, env.Method, env.Params, only)
+		p.s.publishExtEvent(opCtx, p.name, env.Method, env.Params, only)
 	case env.Method != "" && hasID:
 		if replay {
 			return
@@ -293,7 +303,7 @@ func (p *extPump) route(ctx context.Context, frame []byte, replay bool) {
 		// requests (no client here declared sampling or elicitation), so answering with an
 		// error is the honest reply — silently dropping it would leave the peer waiting for
 		// a response that never comes, which is how a stdio server deadlocks.
-		p.s.extWriteLine(ctx, p.shell, string(extErrorFrame(*env.ID, extCodePeer,
+		p.s.extWriteLine(opCtx, p.shell, string(extErrorFrame(*env.ID, extCodePeer,
 			"this endpoint does not accept server-initiated requests: attach with `call`/`recv` on the "+
 				"directive surface, where a request from the extension can be answered")))
 	case hasID:

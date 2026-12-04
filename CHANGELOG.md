@@ -89,6 +89,16 @@
   request and got cut again at `lines_limit`. The notice now names whichever axis actually
   cut, and the pages list the keys a `config.toml` may hold, which was written down only in a
   refusal.
+- **A `call` to a stdio extension waits as long as a `call` to an HTTP peer.** The two had
+  different defaults for the same verb — two seconds against fifteen — so the same request
+  failed against a peer that had been started rather than mounted. A call that runs out of
+  window also answers 504 `peer_timeout` instead of `200 OK` with an empty body, which a
+  caller could not tell from a peer that answered with nothing.
+- **An extension whose process died stops being reported as `available`.** The reaper
+  checked only the on-demand instances, so a resident extension's own channel was never
+  tested: `ls ext` kept printing a handle no `call` accepts while `get ext` reported
+  `alive: false` in the same breath. A status read now finds that and asks the reconciler
+  to look, so the handle is replaced without waiting for an unrelated event.
 - **Subscribing to an extension now reads its channel.** Nothing used to read it except a
   client attached to `/ext/<name>/stream`, so an extension that spoke with nobody attached
   was heard only when some later `call` happened to walk past its output: a subscriber sat

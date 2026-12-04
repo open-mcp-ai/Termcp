@@ -76,6 +76,23 @@ func TestOpenRecoversAnExitedResidentChannel(t *testing.T) {
 	if code := old.Info().ExitCode; code == nil || *code != 23 {
 		t.Fatalf("expected a process exit with code 23, got %v", code)
 	}
+	// A READ IS ENOUGH TO NOTICE. The word `available` is remembered while the liveness in
+	// the same reply is measured, so a row can point at a channel whose process is gone —
+	// and it used to, for as long as the daemon ran, because the reaper returned early for
+	// anything that was not lazy and then walked only the on-demand instances. The read
+	// asks the walk (reapEnded), so the handle is replaced without waiting for an unrelated
+	// event; nothing here calls `open` until this wait is over.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		st, _ := r.Status("worker")
+		if st.ShellID != first.ShellID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the row still names the dead channel after a read: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	open := func() Status {
 		t.Helper()
 		got, err := r.Acquire("worker", 30*time.Second)

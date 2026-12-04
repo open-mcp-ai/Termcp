@@ -436,27 +436,36 @@ func TestASubscriberHearsTheStateWithoutEverTouchingTheExtensionEndpoint(t *test
 	// what an `rm ext` does, the store queues the name for the run loop, the loop forgets
 	// it and fires the change signal, and that signal reaches this subscriber. No pump was
 	// ever created for this extension, so nothing else could have delivered the frame.
+	// WHAT WAS SAID BEFORE THE DELETE IS NOT THE SUBJECT. Subscribing publishes the current
+	// word (`disabled` for this fixture's parked template), and under a full test binary
+	// that frame can still be in flight when the delete lands — so the assertion is about
+	// the LAST word, not about the only one. Asserting on the first frame here made the
+	// test pass alone and fail under load, which is a test that measures its own timing.
 	if err := s.extensions.Store().Delete("peer"); err != nil {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
-		for _, n := range sess.got() {
+		notes := sess.got()
+		for _, n := range notes {
 			if n.method != extStateMethod {
 				continue
 			}
 			if n.params["extension"] != "peer" {
 				t.Fatalf("the state frame names the wrong extension: %v", n.params)
 			}
-			if word, _ := n.params["state"].(string); word != "ended" {
-				t.Fatalf("a deleted template should be reported as %q, not %q", "ended", word)
+		}
+		if n := len(notes); n > 0 {
+			if last := notes[n-1]; last.method == extStateMethod {
+				if word, _ := last.params["state"].(string); word == "ended" {
+					return
+				}
 			}
-			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the subscriber was never told anything about the state, so a peer that "+
-				"only speaks to the main endpoint is back to silence: %v", sess.got())
+			t.Fatalf("the subscriber was never told the template was deleted, so a peer that "+
+				"only speaks to the main endpoint is back to silence: %v", notes)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -733,5 +742,82 @@ func TestTheEndOfAnExtensionIsAnnouncedOnce(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("the same `ended` was announced %d times, want 1: %v", count, sess.got())
+	}
+}
+
+// A peer that says two things as it comes up, so a reader that stalls on the first frame
+// is visible: the second one cannot arrive unless the first delivery finished.
+const doubleSpeakerStub = `
+printf '{"jsonrpc":"2.0","method":"notifications/acme/one","params":{"n":1}}\n'
+printf '{"jsonrpc":"2.0","method":"notifications/acme/two","params":{"n":2}}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case "$line" in
+    *initialize*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"double","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+
+// stalledSession is a subscriber that stopped reading: its Notify waits for the context,
+// which is what a real client's write does once its stream buffer is full and nobody is
+// draining it. IT MUST HONOUR THE CONTEXT — a stub that ignored it would model a client
+// that can never be given up on, and the bound being tested would have nothing to act on.
+type stalledSession struct {
+	*recordingSession
+}
+
+func (b *stalledSession) Notify(ctx context.Context, _ string, _ any) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestASubscriberThatStoppedReadingDoesNotStopTheChannel pins the unbounded wait.
+//
+// EVERYTHING THE PUMP DID THAT LEFT THE PROCESS RAN ON A CONTEXT THAT COULD ONLY BE
+// CANCELLED. A subscriber that stopped reading blocks its Notify, so the pump waited for
+// ever — and a pump that is present but not reading is worse than no pump at all: the
+// entry stays in extPumps, so the `call` path keeps yielding to it
+// (publishReadNotification) and the whole channel goes silent with no timeout, no log and
+// no count. The status publisher one door over was already bounded by extPublishTimeout.
+//
+// THE SECOND FRAME IS THE TEST. The stalled subscriber may or may not be visited first for
+// the first frame, but the pump cannot reach the second frame until the first delivery
+// returns — so a reader that arrives for both, while one subscriber never reads, is the
+// only way that second frame exists.
+func TestASubscriberThatStoppedReadingDoesNotStopTheChannel(t *testing.T) {
+	s := newExtensionTestServer(t)
+	script := writeScript(t, doubleSpeakerStub)
+	callExtension(t, s, map[string]any{
+		"action": "create", "name": "double", "target": "internal",
+		"command": "sh", "args": []any{script}, "enabled": true,
+	})
+
+	stalled := &stalledSession{&recordingSession{id: "s-stalled"}}
+	s.mcpServer.RegisterSession(context.Background(), stalled)
+	raw, _ := json.Marshal(map[string]any{"ext": "double"})
+	if _, rpcErr := s.handleExtSubscribe(mcp.WithSessionContext(context.Background(), stalled), raw); rpcErr != nil {
+		t.Fatalf("subscribe(stalled): %s", rpcErr.Message)
+	}
+
+	reading := &recordingSession{id: "s-reading"}
+	subscribeAs(t, s, reading, "double")
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		seen := map[string]bool{}
+		for _, n := range reading.got() {
+			if n.method == extEventMethod {
+				seen[n.params["method"].(string)] = true
+			}
+		}
+		if seen["notifications/acme/one"] && seen["notifications/acme/two"] {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a subscriber that stopped reading stopped the channel: the second frame "+
+				"never arrived, and neither did anything else. delivered=%v", reading.got())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

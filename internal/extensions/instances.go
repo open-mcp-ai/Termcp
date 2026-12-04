@@ -25,15 +25,35 @@ import (
 // listing fresh.
 func (r *Reconciler) reapEnded(name string, st *extState) {
 	d := st.load()
-	empty, lazy := len(d.extra) == 0, d.lazy
-	if empty || !lazy {
-		return
-	}
 	sess := r.attachedSession(st)
 	if sess == nil {
 		return
 	}
 	changed := false
+	// THE EXTENSION'S OWN CHANNEL IS TESTED FOR EVERY TEMPLATE, and a read that finds it
+	// gone asks the walk to look. This function used to return immediately unless the
+	// template was lazy and held on-demand instances, so the channel the RECONCILER brought
+	// up — a resident template, or one that declares a forward — was never tested at all.
+	// After its process died the row kept saying `available` for as long as the daemon ran,
+	// while the very same reply carried `alive: false`: the word is remembered, the
+	// liveness is measured, and nothing made them meet.
+	//
+	// THE READ ASKS, IT DOES NOT RETIRE. Archiving the channel, keeping the labels straight
+	// and bringing up a replacement is the walk's job, and a reader doing it by hand left
+	// the state in a shape the recovery path could not use (a dead process still owning its
+	// label, or a snapshot erased by a hand-rolled close). Same shape as the unreconciled
+	// template above: the read that finds the gap is the read that closes it.
+	if shellID := d.shellID; shellID != "" && liveShell(sess, shellID) == nil {
+		r.syncNamed(name)
+	}
+	empty, lazy := len(d.extra) == 0, d.lazy
+	if empty || !lazy {
+		if changed {
+			r.settle(name, st)
+			r.notifyChange()
+		}
+		return
+	}
 	for _, shellID := range st.extraShells() {
 		if shellID == "" || liveShell(sess, shellID) != nil {
 			// A template with no shell (a read-only file window) is served by the

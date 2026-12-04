@@ -417,7 +417,7 @@ func (s *Server) mcpAwaitReply(ctx context.Context, stmt directive.Statement, ha
 	if slot, ok := s.takePendingFrame(handle, id); ok {
 		return slot
 	}
-	deadline := time.Now().Add(recvWindow(win))
+	deadline := time.Now().Add(peerCallWindow(win))
 	skipped := 0
 	for {
 		slot := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
@@ -428,8 +428,18 @@ func (s *Server) mcpAwaitReply(ctx context.Context, stmt directive.Statement, ha
 				// lost, and where they are.
 				return noContentSaying(headers, fmt.Sprintf(
 					"no frame for id %s within %s; %d parked frame(s) answer other ids, and `read %s --frame` hands them out",
-					id, recvWindow(win), skipped, handle))
+					id, peerCallWindow(win), skipped, handle))
 			}
+			// A CALL THAT RAN OUT OF WINDOW IS NOT A CALL THAT SUCCEEDED WITH NOTHING IN IT.
+			// Every one of these three callers is a `call` (the `recv` directive reads
+			// through mcpRecvFrame, which keeps its own two-second default), so the answer
+			// to "no reply arrived" is the one the peer door already gives: a 504 that
+			// names the timeout. It used to be the read path's 204, which reaches the
+			// caller as `TERM/1 200 OK` with an empty body — indistinguishable from a peer
+			// that answered with nothing.
+			callCtx, stopCall := context.WithDeadline(ctx, deadline)
+			slot = namePeerTimeout(callCtx, slot)
+			stopCall()
 			return slot
 		}
 		if frameID(slot.Body) == id {

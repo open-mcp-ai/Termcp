@@ -484,8 +484,17 @@ func peerCallWindow(win termArgs) time.Duration {
 }
 
 // namePeerTimeout turns a deadline expiry into a 504 that names the peer.
+//
+// 204 IS A TIMEOUT TOO when the caller asked a request/response QUESTION: a `call` whose
+// window ended is not a `call` that succeeded with an empty body, and the difference
+// reached the caller as `TERM/1 200 OK` with nothing in it. `recv` never comes through
+// here with a 204 — it reads through mcpRecvFrame — so the only slots this rewrites are
+// calls that waited their whole budget.
 func namePeerTimeout(ctx context.Context, slot envelope.Slot) envelope.Slot {
-	if ctx.Err() == context.DeadlineExceeded && (slot.Code == 500 || slot.Code == 0) {
+	if ctx.Err() == context.DeadlineExceeded && (slot.Code == 500 || slot.Code == 0 || slot.Code == 204) {
+		if slot.Headers == nil {
+			slot.Headers = map[string]string{}
+		}
 		slot.Code = 504
 		slot.Headers["Error-Code"] = "peer_timeout"
 		slot.Body = "the peer did not answer within the window. `call` waited its full budget; " +
