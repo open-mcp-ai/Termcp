@@ -693,6 +693,10 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "ext":
+			// Two facts `--apply` needs across the call below: whether the file had moved
+			// before it ran, and whether it ran at all.
+			var applyWasPending, applyRan bool
+
 			// AN EXTENSION HAS FOUR FLAGS AND FIFTEEN IT DOES NOT.
 			//
 			// Its fields live in config.toml, and every one of them used to have a flag
@@ -714,7 +718,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			if act == "edit" {
 				act = "update"
 			}
-			// --restart REBUILDS THE SESSION, and it is the one thing on this node that is
+			// --apply RE-READS THE DOCUMENT, and it is the one thing on this node that is
 			// not a configuration change. An edit already rebuilds when it changes the
 			// session template — the reconciler compares a fingerprint — but not when the
 			// template reads the same and only the FILE it names has changed, which is
@@ -722,6 +726,11 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// DSL is the only entrance an agent gets, so without this it had no way to say
 			// "rebuild it": the reconciler's action was reachable from the MCP tool and the
 			// admin API, but not from the language the agent actually speaks.
+			//
+			// IT IS ALSO THE ONLY DOOR A FILE-WRITE CALLER HAS. `write <session> file
+			// ext:<name>/config.toml` puts bytes in the right place and the store — the only
+			// writer that notifies the reconciler — was not involved. So this is what makes
+			// the two layers compose instead of one being a trap.
 			if boolFlag(stmt, "apply") {
 				if other := firstFlagOtherThan(stmt, "apply"); other != "" {
 					return []envelope.Slot{badRequest(stmt,
@@ -729,6 +738,13 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 							other+"; send the edit and the apply as two calls")}
 				}
 				act = "retry"
+				// WHAT IT WAS BEFORE, so the answer can say what changed. `success: true`
+				// cannot: nothing rebuilt and everything rebuilt are the same word, and the
+				// caller's actual question is "did it pick up my edit".
+				if st, ok := s.extensions.Status(stmt.Key); ok {
+					applyWasPending = st.PendingChange
+				}
+				applyRan = true
 			}
 			// --values WITHOUT --template IS THE INSTALLATION STEP, not an edit of the
 			// document. The two are different questions (what the extension IS, versus what
@@ -739,9 +755,13 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 					act = "set"
 				}
 			}
-			return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{
+			slot := s.directiveExtension(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
-			}), win)}
+			}), win)
+			if applyRan && slot.Code == 200 {
+				slot.Body = applyNote(applyWasPending) + slot.Body
+			}
+			return []envelope.Slot{slot}
 		case "alias":
 			if bad := refuseExtensionFlagsOnKind(stmt, "alias"); bad != nil {
 				return []envelope.Slot{*bad}

@@ -128,6 +128,28 @@ type Status struct {
 	// up" and "how long have I got" are facts rather than guesses.
 	IdleTimeoutMs int64 `json:"idle_timeout_ms,omitempty"`
 	IdleForMs     int64 `json:"idle_for_ms,omitempty"`
+	// PendingChange is true when config.toml says something the running extension is not
+	// doing yet.
+	//
+	// THE FILE IS WRITABLE FROM MORE THAN ONE PLACE. `edit ext` goes through the store and
+	// the reconciler is told, so nothing is ever pending through that door. But the
+	// extension's directory is a directory: `write <session> file ext:<name>/config.toml`
+	// puts bytes there, and so does an editor, a git pull or a script. None of those can
+	// notify this process, and a caller that changed a document and saw 200 has no way to
+	// know whether what it is talking to is the old one.
+	//
+	// IT COMPARES, RATHER THAN REMEMBERING WHO WROTE. The reconciler already records the
+	// fingerprint of the template each extension was brought up from, so "is something
+	// waiting" is that value against the file as it is now — which covers every way the
+	// file could have changed, including ones nobody has thought of. A warning attached to
+	// the write path would only cover writes that went through that path.
+	//
+	// ONLY WHILE IT IS UP. An extension that is not running has nothing holding the old
+	// template: the next ask reads the file and gets the new one, so nothing is out of date
+	// and saying otherwise would train a caller to ignore the field. The fact reported here
+	// is narrow and worth trusting — a live thing is running yesterday's configuration.
+	PendingChange bool `json:"pending_change,omitempty"`
+
 	// Instances is how many callers this extension is currently serving: one
 	// channel each, all on the group's connection (issue #183).
 	Instances int `json:"instances,omitempty"`
@@ -653,6 +675,13 @@ func (r *Reconciler) Status(name string) (Status, bool) {
 		// A template that no longer parses has no targets to walk; the state the
 		// reconciler recorded on it is the whole answer.
 		st := r.state(name)
+		// AND IF IT HAS RECORDED NOTHING, IT WAS NEVER TOLD. A file that arrived by editor,
+		// git pull or scp raised no event, so its row would read `unavailable` with no
+		// reason for as long as the daemon ran — the same gap statusOf closes for a file
+		// that does parse, closed the same way.
+		if st.askOnce() {
+			r.syncNamed(name)
+		}
 		return st.snapshot(), true
 	}
 	return r.statusOf(name, ext), true
@@ -672,17 +701,42 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 	parts := make([]Status, 0, len(targets))
 	for _, t := range targets {
 		st := r.stateFor(name, t.Host)
+		// A TEMPLATE NOBODY HAS RECONCILED IS PICKED UP BY THE FIRST CALLER THAT ASKS
+		// ABOUT IT. The walk is event-driven on purpose (see run), and every event is a
+		// write that went through the store — but an extension's directory is a directory:
+		// config.toml can arrive by editor, by git pull, by scp, by `write <session> file
+		// ext:<name>/config.toml`. None of those raise an event.
+		//
+		// UNTIL THIS, the row for such a template said `probing`, which is a promise that
+		// an attempt is in flight. Nothing was in flight and nothing was coming, so the
+		// word was false for as long as the daemon ran. Asking here is the same shape as
+		// reapEnded above and startWatchedExtension elsewhere: the read that finds the
+		// gap is the read that closes it, and no timer had to be added to do it.
+		//
+		// IT REUSES THE STORE'S QUEUE, so the work still happens serialized in the run
+		// loop: a read never reconciles inline, and two readers cannot race into two
+		// passes.
+		if st.askOnce() {
+			r.syncNamed(name)
+		}
 		r.reapEnded(name, st)
 		parts = append(parts, st.snapshot())
 	}
 	if len(parts) == 1 {
 		out := parts[0]
+		out.PendingChange = parts[0].Status == StatusAvailable && r.stateFor(name, targets[0].Host).pending(ext)
 		out.Lazy = ext.Lazy()
 		out.Channels = r.channelStatuses(ext, r.stateFor(name, targets[0].Host))
 		out.Liveness = r.livenessOf(r.stateFor(name, targets[0].Host))
 		return out
 	}
 	out := foldStatus(parts)
+	for i, t := range targets {
+		if parts[i].Status == StatusAvailable && r.stateFor(name, t.Host).pending(ext) {
+			out.PendingChange = true
+			break
+		}
+	}
 	out.Lazy = ext.Lazy()
 	out.Channels = r.channelStatuses(ext, r.stateFor(name, targets[0].Host))
 	for i, t := range targets {

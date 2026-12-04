@@ -324,3 +324,84 @@ func TestAnExtensionDirectoryHasAName(t *testing.T) {
 		}
 	}
 }
+
+// TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold pins the check that makes the two
+// layers compose.
+//
+// `edit ext` goes through the store, and the store notifies the reconciler, so nothing is
+// ever waiting behind that door. But an extension's directory is a DIRECTORY: `write
+// <session> file ext:<name>/config.toml` puts bytes there, and so does an editor, a git
+// pull or a script. None of those can notify this process, and a caller that wrote a file
+// and saw 200 has no way to tell whether what it is talking to is the old template.
+//
+// THE ALTERNATIVE WAS TO GUARD THE WRITE PATH, which is why this test exists in this shape.
+// A warning attached to `write` would cover writes that went through `write` — and the
+// reconciler already records the fingerprint of the template each extension was brought up
+// from, so comparing that against the file covers every way the file could have changed,
+// including ways nobody has thought of yet.
+//
+// IT IS ALSO A COMPARISON AND NOT A FLAG, which the second half of this test pins: reading
+// the state must not consume it. `changed()` — the reconciler's own "did this move" — does
+// consume it, and a reader built on that would silently clear the thing it was asked about.
+func TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	// A template that stays up, so there is something running the old configuration. A
+	// lazy one that never started has nothing to be out of date with.
+	doc := extDoc(`target = "internal"`, `mode = "pty"`, `command = "ping"`,
+		`args = ["-t", "127.0.0.1"]`, `allow = ["shell.input", "shell.output", "session.info"]`)
+	if got := termText(t, s, map[string]any{
+		"cmd":  `create ext live --template $F`,
+		"vars": map[string]any{"F": doc},
+	}); !strings.Contains(got, "TERM/1 200") {
+		t.Fatalf("create answered %q", got)
+	}
+	if got := termText(t, s, map[string]any{"cmd": "open ext live", "timeout": 20}); !strings.Contains(got, "TERM/1 200") {
+		t.Skipf("this host cannot keep the template up, so there is no old configuration to be stale: %s", got)
+	}
+
+	if got := termText(t, s, map[string]any{"cmd": "get ext live"}); strings.Contains(got, "pending_change") {
+		t.Errorf("nothing was written yet, and the reply already claims a pending change:\n%s", got)
+	}
+
+	// THE FILE CHANGES WITHOUT THE STORE. This is the whole point: a write that the
+	// reconciler is never told about.
+	if got := termText(t, s, map[string]any{
+		"cmd":  `write internal file ext:live/config.toml --data $D`,
+		"vars": map[string]any{"D": strings.Replace(doc, `"-t"`, `"-n"`, 1)},
+	}); !strings.Contains(got, "TERM/1 200") {
+		t.Fatalf("the file write was refused: %s", got)
+	}
+
+	first := termText(t, s, map[string]any{"cmd": "get ext live"})
+	if !strings.Contains(first, "pending_change") {
+		t.Fatalf("the document moved and the reply does not say so:\n%s", first)
+	}
+	if !strings.Contains(first, "--apply") {
+		t.Errorf("the reply notices the change but does not name the way to apply it:\n%s", first)
+	}
+
+	// READING DID NOT CONSUME IT. A second read has to say the same thing, or a caller
+	// that glanced once would find the warning gone and believe the change had landed.
+	second := termText(t, s, map[string]any{"cmd": "get ext live"})
+	if !strings.Contains(second, "pending_change") {
+		t.Errorf("the first read consumed the pending state, so a caller that looked twice "+
+			"would think it had been applied:\n%s", second)
+	}
+
+	// AND --apply CLEARS IT, saying which of the two things happened.
+	applied := termText(t, s, map[string]any{"cmd": "edit ext live --apply"})
+	if !strings.Contains(applied, "had changed") {
+		t.Errorf("--apply did not say it picked up the change:\n%s", applied)
+	}
+	if after := termText(t, s, map[string]any{"cmd": "get ext live"}); strings.Contains(after, "pending_change") {
+		t.Errorf("--apply did not clear the pending state:\n%s", after)
+	}
+
+	// APPLYING AGAIN SAYS THE OTHER THING, because "nothing rebuilt" and "everything
+	// rebuilt" are the two answers `success: true` cannot tell apart.
+	again := termText(t, s, map[string]any{"cmd": "edit ext live --apply"})
+	if !strings.Contains(again, "nothing was rebuilt") {
+		t.Errorf("a second --apply did not say the document was already current:\n%s", again)
+	}
+}

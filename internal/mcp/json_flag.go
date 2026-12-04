@@ -165,3 +165,19 @@ func refuseExtensionFlagsOnKind(stmt directive.Statement, kind string) *envelope
 	}
 	return nil
 }
+
+// applyNote is what `edit ext <name> --apply` says about what it just did.
+//
+// THE CALL ANSWERS A QUESTION THE REPLY HAS TO ANSWER TOO: "did it pick up my change?"
+// `success: true` cannot, because it is the same word for "the document had moved and the
+// extension was rebuilt from it" and "the document was already what it is, so nothing
+// happened" — and those are the two answers a caller is trying to tell apart. Which one it
+// was is known before the call, so it is stated rather than implied.
+func applyNote(wasPending bool) string {
+	if wasPending {
+		return "applied: config.toml had changed since this extension was brought up, so it was re-read " +
+			"and what it holds was rebuilt from the new template.\n\n"
+	}
+	return "applied: config.toml already said what this extension is doing, so nothing was rebuilt. " +
+		"(A change that does not affect behaviour — a comment, a key reordered — is this answer too.)\n\n"
+}

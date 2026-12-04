@@ -673,6 +673,23 @@ func (s *Server) extensionRuntimeFields(entry map[string]any, st extensions.Stat
 			}
 		}
 	}
+	if st.PendingChange {
+		// THE DOCUMENT MOVED AND NOTHING REBUILT FROM IT. This is the answer to a question
+		// a caller otherwise has to remember asking: `write <session> file
+		// ext:<name>/config.toml` puts bytes in the right place and answers 200, and the
+		// store — the only writer that tells the reconciler — was not involved. So does an
+		// editor, a git pull, a script. Rather than guard one write path, this compares the
+		// file against the fingerprint the extension was brought up from, which covers all
+		// of them.
+		//
+		// IT IS A FACT, NOT A REFUSAL: the file is legitimately writable and a caller may
+		// be assembling a change across several writes. What is not acceptable is silence.
+		entry["pending_change"] = true
+		entry["next"] = "config.toml has changed since this extension was brought up, and the running " +
+			"one is still the old template. `edit ext " + name + " --apply` re-reads it and rebuilds only " +
+			"if the change is real. (`edit ext " + name + " --old-text` makes the change and the " +
+			"notification in one call, so it never lands here.)"
+	}
 	if st.Lazy {
 		// HOW LONG IT HAS BEEN IDLE, AND HOW LONG IT HAS LEFT. Both are facts the
 		// caller cannot derive: the clock starts at the last ask, which may have been
