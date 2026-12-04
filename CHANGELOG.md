@@ -82,6 +82,36 @@
   `create <session> file --op` names the one word it takes instead of accepting any word and
   making a directory.
 
+- **An extension has no field flags any more: it is a document.** The fifteen flags that
+  rewrote `config.toml` from their values (`--command`, `--headers`, `--targets`,
+  `--forwards`, `--allow` and the rest) are gone, not deprecated: each one went through a
+  struct and back, which deleted keys it could not see. `--template` writes the bytes it is
+  given, and a flag from another kind is now refused by name rather than dropped.
+- **`get ext <name> --template` returns the bytes on disk, exactly**, so the document can be
+  read, changed and sent back without rewriting it from memory. `get ext` also names the keys
+  it did not decode, which is the difference between a table that is stored and one that works.
+- **`edit ext <name> --old-text $1 --new-text $2` changes one place**, reusing the matcher
+  `write --op replace` uses: a pattern that matches twice or nowhere is refused with the count
+  and "Nothing was changed".
+- **`--restart` is `--apply`**, and it answers what it did — rebuilt from a changed document,
+  or nothing to do — instead of `success: true`, which is the same word for both.
+- **`ext:<name>/…` is an address**, so `read`, `write`, `ls` and `--op replace` reach an
+  extension's own files directly instead of going through a session.
+- **A change made behind the store's back is reported.** `write … ext:<name>/config.toml`,
+  an editor and a `git pull` all leave the running extension on the old document; `get ext`
+  now says `pending_change` and names the call that applies it.
+- **A template nothing has read is reconciled by the first read of it**, instead of sitting in
+  `probing` — a word that promises an attempt nothing was going to make.
+- **A subscriber hears the whole lifecycle, and hears the peer's own words.** `ext_state` used
+  to be published only from the extension endpoint's pump, which exists only while a client is
+  attached there, so a subscriber on the main endpoint heard nothing; and a notification the
+  peer emitted while a `call` was in flight was read by that call and dropped from the event
+  stream. Both are delivered now, and exactly once.
+- **`ls ext --json`** answers the tool's own reply, for callers that need the list as data.
+- **A rejected `--host` names the command that was meant.** `daemon stdio --host <remote>` was
+  refused with the requirement for a server that binds there; it now also points at
+  `termcp stdio <url>`, which is what that caller was trying to do.
+
 ## v0.2.10-rc.2 — 2026-11-30
 
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
