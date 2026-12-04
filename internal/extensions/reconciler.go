@@ -62,6 +62,14 @@ type Reconciler struct {
 	// onChange is atomic so the callback fires without any lock held.
 	onChange atomic.Pointer[func()]
 
+	// onState is a second, independent subscriber to the same "something moved" signal.
+	//
+	// IT IS A SEPARATE SLOT BECAUSE onChange HOLDS ONE CALLBACK, and it is already taken:
+	// the Web UI's panel stores itself there. A layer that overwrote it would silently
+	// stop the panel from updating, which is the kind of second-writer bug that shows up
+	// as "the UI is stale sometimes".
+	onState atomic.Pointer[func()]
+
 	// watched answers "is somebody listening to this extension's events" (see
 	// SetWatched). Nil means nobody set one, and then the idle window is the whole rule.
 	//
@@ -316,8 +324,21 @@ func (r *Reconciler) SetOnChange(fn func()) {
 	r.onChange.Store(&fn)
 }
 
+// SetOnState subscribes to the same signal as SetOnChange, in its own slot.
+//
+// It carries no payload on purpose: a transition has many shapes (a probe that failed, an
+// instance that was reaped, a template that was deleted) and threading one through every
+// path that can move a status is how a new path gets added without its notification. A
+// subscriber that is told "something moved" and reads the status itself cannot miss one.
+func (r *Reconciler) SetOnState(fn func()) {
+	r.onState.Store(&fn)
+}
+
 func (r *Reconciler) notifyChange() {
 	if p := r.onChange.Load(); p != nil && *p != nil {
+		(*p)()
+	}
+	if p := r.onState.Load(); p != nil && *p != nil {
 		(*p)()
 	}
 }
