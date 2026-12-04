@@ -141,9 +141,9 @@ var ops = []Op{
 		Detail:    openDetail},
 	{Name: "ls", Core: true, Kind: KindFlags, Target: true, TargetOptional: true, NoPositional: true,
 		Kinds:     []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
-		Flags:     []string{"all"},
-		Valueless: []string{"all"},
-		Usage:     "ls [--all]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Flags:     []string{"all", "json"},
+		Valueless: []string{"all", "json"},
+		Usage:     "ls [--all] [--json]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -1223,6 +1223,13 @@ index — so a1f3:1 and a1f3 1 are the same node.
 // data: a dash in the address column is the difference between "copy this" and "open it
 // first", and `--all` is four different questions on four different verbs.
 const lsColumnsNote = `
+
+--json ON ` + "`ls ext`" + ` ANSWERS THE TOOL'S OWN REPLY, unchanged, for a caller that wants to
+read the list as data. The table is for reading and its columns are not splittable: the
+address column holds an address, and an address may itself contain a space
+(` + "`<session> mcp:2`" + `), so a caller parsing the tab-separated form with a regex reads it
+wrong and sometimes cuts a handle in half. The shape was already right; only the
+rendering stood between the caller and it.
 
 THE COLUMNS ARE NAME, STATE, ADDRESS, NOTES, and a dash is a fact rather than a blank:
 it means there is nothing of that kind to report. On ` + "`ls ext`" + ` an extension that is not
