@@ -404,7 +404,7 @@ func applySlotWindows(slots []envelope.Slot, win termArgs) []envelope.Slot {
 		if slot.Code != 200 || slot.Body == "" {
 			continue
 		}
-		body, code, cut, total := capGeneratedCounted(slot.Body, win)
+		body, code, cut, total, totalLines := capGeneratedCounted(slot.Body, win)
 		// A slot that already went through a window is 206/204 with its own headers, and
 		// re-running the cap on it finds nothing further to withhold (200, cut 0). Acting
 		// on that would overwrite the 206 with a 200 and erase the truncation the reply
@@ -417,7 +417,7 @@ func applySlotWindows(slots []envelope.Slot, win termArgs) []envelope.Slot {
 		if slot.Headers == nil {
 			slot.Headers = map[string]string{}
 		}
-		noteTruncated(slot.Headers, code, cut, total, win)
+		noteTruncated(slot.Headers, code, cut, total, totalLines, win)
 		slots[i] = slot
 	}
 	return slots

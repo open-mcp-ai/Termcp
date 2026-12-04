@@ -376,13 +376,13 @@ func (s *Server) addressOf(sessionID, shellID string) string {
 // three axes that bound a stream bound a listing or a document.
 
 func generatedSlot(stmt directive.Statement, win termArgs, body string) envelope.Slot {
-	capped, code, cut, total := capGeneratedCounted(body, win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 
-func noteTruncated(headers map[string]string, code, cut, total int, win termArgs) {
+func noteTruncated(headers map[string]string, code, cut, total, totalLines int, win termArgs) {
 	if code != 200 && total > 0 {
 		// The same Content-Range a streamed read uses, saying only how long the reply
 		// would have been. A generated reply has no cursor, so `bytes */N` is the whole
@@ -400,16 +400,42 @@ func noteTruncated(headers map[string]string, code, cut, total int, win termArgs
 	// needed are already here: the whole reply's size (`total`) and the caller's own
 	// `total_bytes_limit`, so the next call can be spelled out instead of described.
 	// A generated reply has no cursor, so re-issuing is the only move — say it.
-	next := fmt.Sprintf("re-issue with bytes_limit=%d", total)
-	if limit := win.TotalBytesLimit; limit > 0 && total > limit {
-		next += fmt.Sprintf(" and total_bytes_limit=%d", total)
+	//
+	// BOTH WINDOWS HAVE TO BE NAMED, because either one can be the binding one and the
+	// caller cannot tell which from the reply. Measured: `help ext --all` is 264 lines /
+	// 18 KB, and a call that raised bytes_limit to 20000 still came back cut, because
+	// lines_limit was 200 — the advice named only the byte window and re-issuing with it
+	// changed nothing. So each axis is raised only if it is the one that cut, and the
+	// arithmetic is done here rather than left to the caller.
+	next := ""
+	raiseBytes, raiseLines := 0, 0
+	if win.BytesLimit > 0 && total > win.BytesLimit {
+		raiseBytes = total
+	}
+	if win.LinesLimit > 0 && totalLines > win.LinesLimit {
+		raiseLines = totalLines
+	}
+	if raiseBytes > 0 || raiseLines > 0 {
+		parts := make([]string, 0, 2)
+		if raiseBytes > 0 {
+			parts = append(parts, fmt.Sprintf("bytes_limit=%d", raiseBytes))
+		}
+		if raiseLines > 0 {
+			parts = append(parts, fmt.Sprintf("lines_limit=%d", raiseLines))
+		}
+		next = "re-issue with " + strings.Join(parts, " and ")
+		if limit := win.TotalBytesLimit; limit > 0 && raiseBytes > 0 && raiseBytes > limit {
+			next += fmt.Sprintf(" and total_bytes_limit=%d", raiseBytes)
+		}
+	} else {
+		next = "re-issue with a larger window"
 	}
 	headers["Truncated"] = fmt.Sprintf("%d bytes withheld by this call's window (bytes_limit %d, lines_limit %d); next: %s — a generated reply has no cursor to continue from",
 		cut, win.BytesLimit, win.LinesLimit, next)
 }
 
 func capGenerated(body string, win termArgs) (string, int) {
-	capped, code, _, _ := capGeneratedCounted(body, win)
+	capped, code, _, _, _ := capGeneratedCounted(body, win)
 	return capped, code
 }
 
@@ -427,14 +453,15 @@ func capGenerated(body string, win termArgs) (string, int) {
 // foldOrTruncate already appends its own notice to a truncated body; this number is for
 // the reply's headers, which is where a caller looks before reading the body at all.
 
-func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, total int) {
+func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, total, totalLines int) {
 	total = len(body)
+	totalLines = strings.Count(body, "\n")
 	if win.BytesLimit == 0 {
 		// The schema's zero-byte window: streamed replies hand back a handle and
 		// consume nothing; a generated reply has no stream, so it is simply empty.
 		// The total still travels, because "how big is this page" is the one fact a
 		// caller needs before deciding to spend a window on it.
-		return "", 204, 0, total
+		return "", 204, 0, total, totalLines
 	}
 	code = 200
 	cut = 0
@@ -456,7 +483,7 @@ func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, t
 			}
 		}
 	}
-	return body, code, cut, total
+	return body, code, cut, total, totalLines
 }
 
 // setFlagString copies a string flag into a handler argument.

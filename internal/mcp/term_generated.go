@@ -167,8 +167,8 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 	// A generated reply is capped by the same window as a byte stream: a listing is
 	// exactly as capable of flooding a context as a log is, and the directives with
 	// no stream to continue are the ones with no other protection.
-	body, code, cut, total := capGeneratedCounted(body, win)
-	noteTruncated(headers, code, cut, total, win)
+	body, code, cut, total, totalLines := capGeneratedCounted(body, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -243,9 +243,9 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 		writeKV(&b, "shell", fmt.Sprintf("%s %s %s %s",
 			handleOf(info.ID, sh.Index), sh.Status, dash(string(sh.Mode)), dash(sh.Name)))
 	}
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -285,9 +285,9 @@ func (s *Server) channelSlot(stmt directive.Statement, win termArgs, cs *session
 	// address cannot describe a stream two ways.
 	writeKV(&b, "bytes", fmt.Sprint(s.streamLen(cs)))
 	writeKV(&b, "created", ageOf(info.CreatedAt))
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -1638,22 +1638,22 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// time a binary was rebuilt.
 			if name := stmt.Args[0]; name == "version" || name == "about" {
 				body := versionPage(s.version)
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			if name := stmt.Args[0]; name == "capability" || name == "capabilities" || name == "allow" {
 				body := capabilityPage()
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			if page, ok := directive.TopicPage(stmt.Args[0], boolFlag(stmt, "errors")); ok {
-				capped, code, cut, total := capGeneratedCounted(page, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(page, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			// A NOUN IS NOT A VERB, BUT IT IS A WORD IN THE GRAMMAR.
@@ -1724,9 +1724,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				if decl.DocNote != "" {
 					body += "\n" + decl.DocNote + "\n"
 				}
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			// 400, NOT 404 — AND THE SAME 400 THE BARE WORD GETS.
@@ -1800,9 +1800,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			body += "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n" +
 				"`help " + decl.Name + "` is its own page (--all for the whole contract).\n"
 		}
-		capped, code, cut, total := capGeneratedCounted(body, win)
+		capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 		headers := map[string]string{"Path": stmt.Path}
-		noteTruncated(headers, code, cut, total, win)
+		noteTruncated(headers, code, cut, total, totalLines, win)
 		return envelope.Slot{Code: code, Headers: headers, Body: capped}
 	}
 	var b strings.Builder
@@ -1821,9 +1821,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 	b.WriteString(versionLine + strings.Repeat(" ", 2+len("help ")+directive.TopicNameWidth()+2-len(versionLine)) +
 		"which build this instance is serving\n")
 	b.WriteString(directive.TopicList() + "\n")
-	capped, code, cut, total := capGeneratedCounted(b.String(), win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 
@@ -2012,9 +2012,9 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 			b.WriteString("  " + line + "\n")
 		}
 	}
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return termReply{win: win, slots: []envelope.Slot{{Code: code, Headers: headers, Body: body}}}
 }
 

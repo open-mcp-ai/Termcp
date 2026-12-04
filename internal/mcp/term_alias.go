@@ -528,8 +528,8 @@ func (s *Server) listAliases(stmt directive.Statement, win termArgs) envelope.Sl
 	if b.Len() == 0 {
 		return envelope.Slot{Code: 200, Headers: headers, Body: "(no aliases)\n"}
 	}
-	capped, code, cut, total := capGeneratedCounted(b.String(), win)
-	noteTruncated(headers, code, cut, total, win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 
