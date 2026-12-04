@@ -288,13 +288,15 @@ func TestThePumpDeliversToASubscriberOfTheMainEndpoint(t *testing.T) {
 	// on the first observation, so a slow machine costs iterations rather than a delay.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		notes := sess.got()
-		if len(notes) > 0 {
-			if notes[0].method != extEventMethod {
-				t.Fatalf("method = %q, want %q", notes[0].method, extEventMethod)
+		// THE STATE FRAME MAY ARRIVE FIRST, and that is not what this test is about: a
+		// subscriber is also told what its extension's status is, so the peer's own event is
+		// found rather than assumed to be the first thing delivered.
+		for _, n := range sess.got() {
+			if n.method != extEventMethod {
+				continue
 			}
-			if notes[0].params["extension"] != "chatty" || notes[0].params["method"] != "notifications/acme/job" {
-				t.Fatalf("the wrap lost the provenance: %v", notes[0].params)
+			if n.params["extension"] != "chatty" || n.params["method"] != "notifications/acme/job" {
+				t.Fatalf("the wrap lost the provenance: %v", n.params)
 			}
 			return
 		}
@@ -407,5 +409,137 @@ func TestSubscribersAreToldWhenTheExtensionsChannelEnds(t *testing.T) {
 	// frame as something the peer said.
 	if _, looksLikeEvent := notes[0].params["method"]; looksLikeEvent {
 		t.Fatalf("a state frame carries a peer method: %v", notes[0].params)
+	}
+}
+
+// TestASubscriberHearsTheStateWithoutEverTouchingTheExtensionEndpoint pins the door that
+// was missing.
+//
+// THE ONLY SOURCE OF A `state` FRAME USED TO BE THE PUMP, and a pump exists only while a
+// client is attached to /ext/<name>/stream. So a subscriber that speaks to the MAIN
+// endpoint — which is the case for every downstream peer, dsh-termcp included — could
+// subscribe, have its extension deleted, and hear nothing at all. The frame whose entire
+// purpose is to make "the peer is gone" distinguishable from "the peer said nothing" was
+// delivered only to the clients that never needed it.
+//
+// WHAT IS PINNED HERE IS THE DOOR, NOT A DURATION: the reconciler's change signal reaches
+// the subscribers of the main endpoint, carrying the status word as the transition rather
+// than only `ended`, so a subscriber that learns `available` no longer has to poll
+// `ls ext` to find out whether what it is talking to came up.
+func TestASubscriberHearsTheStateWithoutEverTouchingTheExtensionEndpoint(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-11"}
+	subscribeAs(t, s, sess, "peer")
+
+	// THE REAL TRIGGER, not the publisher called by hand: deleting through the store is
+	// what an `rm ext` does, the store queues the name for the run loop, the loop forgets
+	// it and fires the change signal, and that signal reaches this subscriber. No pump was
+	// ever created for this extension, so nothing else could have delivered the frame.
+	if err := s.extensions.Store().Delete("peer"); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, n := range sess.got() {
+			if n.method != extStateMethod {
+				continue
+			}
+			if n.params["extension"] != "peer" {
+				t.Fatalf("the state frame names the wrong extension: %v", n.params)
+			}
+			if word, _ := n.params["state"].(string); word != "ended" {
+				t.Fatalf("a deleted template should be reported as %q, not %q", "ended", word)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the subscriber was never told anything about the state, so a peer that "+
+				"only speaks to the main endpoint is back to silence: %v", sess.got())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestTheSameStateIsNotAnnouncedTwice pins the other half: a transition is news once.
+//
+// The reconciler says "something moved" for every reason it has, and most of them do not
+// change the word a subscriber reads. Publishing on each would turn a busy instance into a
+// stream of frames that say the same thing, which is how a subscriber learns to ignore
+// them.
+func TestTheSameStateIsNotAnnouncedTwice(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-12"}
+	subscribeAs(t, s, sess, "peer")
+
+	s.PublishExtensionStatus()
+	waitForStateFrame(t, sess)
+	first := len(stateFrames(sess))
+
+	s.PublishExtensionStatus()
+	time.Sleep(200 * time.Millisecond)
+	if got := len(stateFrames(sess)); got != first {
+		t.Fatalf("the same state was announced %d times; only a change is news", got)
+	}
+}
+
+func stateFrames(sess *recordingSession) []recordedNote {
+	var out []recordedNote
+	for _, n := range sess.got() {
+		if n.method == extStateMethod {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func waitForStateFrame(t *testing.T, sess *recordingSession) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(stateFrames(sess)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no state frame arrived")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestABurstOfChangesStillEndsOnTheTruth pins the window the busy flag could open.
+//
+// One sweep at a time is right, but "drop the extra request" is not: a pass that read the
+// statuses just before a change would publish the old word and stop, and the subscriber
+// would sit on a state that is no longer true. So the flag must not lose the LAST request —
+// the one whose answer is the current truth.
+func TestABurstOfChangesStillEndsOnTheTruth(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-13"}
+	subscribeAs(t, s, sess, "peer")
+
+	// The first frame is the starting state, whatever it is.
+	s.PublishExtensionStatus()
+	waitForStateFrame(t, sess)
+	before := stateFrames(sess)[len(stateFrames(sess))-1].params["state"]
+
+	// A BURST, then a change that lands inside it. Every request here is one the reconciler
+	// would fire; the point is that the last one must not be discarded.
+	for i := 0; i < 20; i++ {
+		s.PublishExtensionStatus()
+	}
+	if err := s.extensions.Store().Delete("peer"); err != nil {
+		t.Fatal(err)
+	}
+	s.PublishExtensionStatus()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		frames := stateFrames(sess)
+		if len(frames) > 0 && frames[len(frames)-1].params["state"] == "ended" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the burst swallowed the last change: last state is %v (was %v), so a "+
+				"subscriber is left believing a deleted extension is still there", frames, before)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

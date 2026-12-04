@@ -78,6 +78,10 @@ const (
 // and a delivery therefore cannot block each other, and a delivery never holds anything
 // while it writes to a client.
 type extEventSubs struct {
+	// last is the status word each name was last announced with, so a change is
+	// published once rather than on every reconcile.
+	last sync.Map // name -> string
+
 	sessions sync.Map // session id → *extEventSub
 	// delivered and dropped are counters, so they are atomics. A drop is a client that
 	// was not reading (the transport's own bound) or has just gone; a subscriber reading
@@ -93,6 +97,15 @@ type extEventSub struct {
 }
 
 func newExtEventSubs() *extEventSubs { return &extEventSubs{} }
+
+// extStateEnded is the word for a subscriber whose extension is no longer configured: the
+// template was deleted. A live-but-down extension reports its own status word, because
+// "the file is gone" and "the process is gone" are different news with different repairs.
+const extStateEnded = "ended"
+
+// extPublishTimeout bounds the sweep. A subscriber that cannot be told does not get to
+// hold the pass open: its failure is counted, and the next change tries again.
+const extPublishTimeout = 5 * time.Second
 
 // names is the snapshot for one session (nil when it has no subscription).
 func (t *extEventSubs) names(sessionID string) []string {
@@ -172,6 +185,40 @@ func (t *extEventSubs) targets(extName string) []*extEventSub {
 		return true
 	})
 	return out
+}
+
+// subscribedNames is every name somebody asked about, with the wildcard left out: it
+// stands for "all of them", and the names it covers are read from the store.
+func (t *extEventSubs) subscribedNames() (names []string, wildcard bool) {
+	seen := map[string]bool{}
+	var out []string
+	t.sessions.Range(func(_, v any) bool {
+		sub := v.(*extEventSub)
+		if list := sub.names.Load(); list != nil {
+			for _, n := range *list {
+				if n == extSubWildcard {
+					wildcard = true
+					continue
+				}
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+		return true
+	})
+	sort.Strings(out)
+	return out, wildcard
+}
+
+// claimStatus reports whether this word is news for this name.
+func (t *extEventSubs) claimStatus(name, word string) bool {
+	if v, ok := t.last.Load(name); ok && v.(string) == word {
+		return false
+	}
+	t.last.Store(name, word)
+	return true
 }
 
 // publishExtEvent hands one notification from an extension to every subscriber.
@@ -356,6 +403,94 @@ func (s *Server) publishExtState(ctx context.Context, extName, state string) {
 			continue
 		}
 		s.extEvents.delivered.Add(1)
+	}
+}
+
+// PublishExtensionStatus is the reconciler's subscriber: it fires whenever the runtime
+// changed, which is the moment a status word a subscriber was told could have become
+// untrue.
+//
+// WHY THIS EXISTS AT ALL. The `state: ended` frame was published from the extension
+// endpoint's pump, and the pump is created by a client POSTing to /ext/<name>/stream. So
+// a subscriber that only speaks to the MAIN endpoint — which is what dsh-termcp is —
+// never got one: it subscribed, the extension ended, and it heard nothing. The one frame
+// that exists to make "the peer is gone" distinguishable from "the peer said nothing"
+// was only delivered to clients that did not need it.
+//
+// IT COMPARES INSTEAD OF BEING TOLD. The reconciler knows it changed, not what changed,
+// so this asks for the current status of each subscribed name and publishes the
+// difference against the last one sent. That is one status read per watched extension per
+// event, which is the price of not threading a transition through every path that can
+// move a status — and a status read is a memory snapshot, not a probe.
+//
+// THE WORD IS THE TRANSITION, not only "ended": a subscriber that learns `available` no
+// longer has to poll `ls ext` to find out whether what it is talking to came up.
+func (s *Server) PublishExtensionStatus() {
+	if s.extensions == nil || s.extEvents == nil {
+		return
+	}
+	// NOT ON THE CALLER'S GOROUTINE: this runs from the reconciler, and a subscriber's
+	// Notify must not be able to hold up a reconcile. It is the same shape as
+	// startWatchedExtension's background start, for the same reason.
+	// THE LAST REQUEST MUST BE SERVED, not merely dropped as a duplicate. A sweep that
+	// read the statuses a moment before a change would otherwise publish the old word and
+	// stop, and the subscriber would be left on a state that is no longer true — the same
+	// silence this whole path exists to remove, in a smaller window. So: claim the right to
+	// run, and keep running while anybody still wants a pass.
+	s.extPublishPending.Store(true)
+	if !s.extPublishBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.extPublishBusy.Store(false)
+		for s.extPublishPending.Swap(false) {
+			s.publishExtensionStatuses()
+		}
+	}()
+}
+
+func (s *Server) publishExtensionStatuses() {
+	ctx, cancel := context.WithTimeout(context.Background(), extPublishTimeout)
+	defer cancel()
+	names, wildcard := s.extEvents.subscribedNames()
+	if wildcard {
+		// "EVERY EXTENSION" INCLUDES ONE CREATED AFTER THE SUBSCRIPTION, so the names it
+		// covers come from the store rather than from the subscription.
+		if all, err := s.extensions.Store().List(); err == nil {
+			seen := map[string]bool{}
+			for _, n := range names {
+				seen[n] = true
+			}
+			for _, n := range all {
+				if !seen[n] {
+					names = append(names, n)
+				}
+			}
+			sort.Strings(names)
+		}
+	}
+	for _, name := range names {
+		st, ok := s.extensions.Status(name)
+		word := ""
+		if ok {
+			word = st.Status
+		} else {
+			// THE NAME IS GONE, which is the "ended" the pump used to be the only source
+			// of: the template was deleted, and a subscriber that hears nothing would keep
+			// talking to a peer that is not there.
+			word = extStateEnded
+		}
+		if !s.extEvents.claimStatus(name, word) {
+			continue
+		}
+		body := map[string]any{"extension": name, "state": word}
+		for _, sub := range s.extEvents.targets(name) {
+			if err := sub.sess.Notify(ctx, extStateMethod, body); err != nil {
+				s.extEvents.dropped.Add(1)
+				continue
+			}
+			s.extEvents.delivered.Add(1)
+		}
 	}
 }
 

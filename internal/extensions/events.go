@@ -67,6 +67,7 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 		// forgetting a broken extension leaves "unavailable forever, reason unknown".
 		if r.store.Exists(name) {
 			for _, st := range r.statesOfName(name) {
+				st.answered()
 				st.leaveGroup()
 				st.mark(StatusUnavailable)
 				st.recordFailure("target", "extension config is no longer valid: "+err.Error())
@@ -80,6 +81,7 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 	idleLimit, idleErr := ext.IdleTimeoutDuration()
 	if idleErr != nil {
 		for _, st := range r.statesOfName(name) {
+			st.answered()
 			st.leaveGroup()
 			st.mark(StatusUnavailable)
 			st.recordFailure("target", idleErr.Error())
@@ -105,6 +107,10 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 	for _, t := range targets {
 		view := forTarget(ext, t.Host)
 		st := r.stateFor(name, t.Host)
+		// THE RECONCILER HAS NOW READ THIS TEMPLATE, so a reader that finds the state
+		// afterwards must not enqueue the same pass again. Without this, the first `ls ext`
+		// of a running instance would queue one redundant Sync per template.
+		st.answered()
 		st.setRun(ctx)
 		st.setLazy(view.Lazy(), idleLimit)
 
