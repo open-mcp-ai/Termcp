@@ -89,6 +89,13 @@
   request and got cut again at `lines_limit`. The notice now names whichever axis actually
   cut, and the pages list the keys a `config.toml` may hold, which was written down only in a
   refusal.
+- **Subscribing to an extension now reads its channel.** Nothing used to read it except a
+  client attached to `/ext/<name>/stream`, so an extension that spoke with nobody attached
+  was heard only when some later `call` happened to walk past its output: a subscriber sat
+  in silence, which is indistinguishable from a peer with nothing to say. The reader the
+  subscription creates also starts at the beginning of the channel, so the line a peer
+  writes as it comes up — the one no `call` exists for yet — is delivered rather than
+  stranded. A subscriber that arrives later still gets nothing from before it asked.
 - **An extension has no field flags any more: it is a document.** The fifteen flags that
   rewrote `config.toml` from their values (`--command`, `--headers`, `--targets`,
   `--forwards`, `--allow` and the rest) are gone, not deprecated: each one went through a

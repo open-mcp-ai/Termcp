@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -226,19 +227,30 @@ func (t *extEventSubs) claimStatus(name, word string) bool {
 // IT IS CALLED FROM THE PUMP, with the channel's context: the frame's own bytes are
 // forwarded to the extension endpoint unchanged (see ext_pump.route), and this is the
 // second destination — the same event, wrapped so the receiver knows whose it is.
-func (s *Server) publishExtEvent(ctx context.Context, extName, method string, params json.RawMessage) {
+// `only`, when it is not nil, narrows the delivery to the sessions named in it. It is how a
+// replay reaches the subscribers that were already waiting and nobody else: the frames in
+// the buffer when a pump starts were written for them, and a subscriber that arrives
+// afterwards is owed `from_now`, not a back catalogue.
+func (s *Server) publishExtEvent(ctx context.Context, extName, method string, params json.RawMessage, only map[string]bool) {
 	if s.extEvents == nil || extName == "" || method == "" {
 		return
 	}
 	targets := s.extEvents.targets(extName)
-	if len(targets) == 0 {
+	var out []*extEventSub
+	for _, sub := range targets {
+		if only != nil && !only[sub.sess.SessionID()] {
+			continue
+		}
+		out = append(out, sub)
+	}
+	if len(out) == 0 {
 		return
 	}
 	body := map[string]any{"extension": extName, "method": method}
 	if len(params) > 0 {
 		body["params"] = params
 	}
-	for _, sub := range targets {
+	for _, sub := range out {
 		if err := sub.sess.Notify(ctx, extEventMethod, body); err != nil {
 			s.extEvents.dropped.Add(1)
 			continue
@@ -396,6 +408,13 @@ func (s *Server) publishExtState(ctx context.Context, extName, state string) {
 	if s.extEvents == nil || extName == "" {
 		return
 	}
+	// THE WORD IS CLAIMED HERE TOO, not only in publishExtensionStatuses. Two publishers
+	// observe the same end — this one from closeExtSessions, that one from the reconciler
+	// seeing the name disappear — and without a shared claim a subscriber got the same
+	// `ended` frame twice, which reads as "it ended, and then something else ended".
+	if !s.extEvents.claimStatus(extName, state) {
+		return
+	}
 	for _, sub := range s.extEvents.targets(extName) {
 		body := map[string]any{"extension": extName, "state": state}
 		if err := sub.sess.Notify(ctx, extStateMethod, body); err != nil {
@@ -471,6 +490,12 @@ func (s *Server) publishExtensionStatuses() {
 	}
 	for _, name := range names {
 		st, ok := s.extensions.Status(name)
+		// BEFORE THE CLAIM, because the claim is about what the subscriber is TOLD and this
+		// is about somebody reading the channel at all: an unchanged word is not news, but
+		// a channel that has no reader is still mute.
+		if ok {
+			s.watchExtChannel(name, st)
+		}
 		word := ""
 		if ok {
 			word = st.Status
@@ -509,7 +534,40 @@ func (s *Server) startWatchedExtension(name string) {
 	if st, ok := s.extensions.Status(name); !ok || st.Status == extensions.StatusAvailable {
 		return
 	}
-	_, _ = s.extensions.Acquire(name, extWatchStartWait)
+	started, err := s.extensions.Acquire(name, extWatchStartWait)
+	if err != nil {
+		return
+	}
+	// THE SUBSCRIPTION IS WHAT MAKES SOMEBODY READ THE CHANNEL. Acquiring brings the
+	// process up; without this the peer's notifications land in a buffer no reader walks
+	// until some unrelated `call` happens to pass through it.
+	s.watchExtChannel(name, started)
+}
+
+// watchExtChannel gives a subscribed extension a reader of its channel.
+//
+// A SUBSCRIBER IS A READER, and it used not to be one. The only thing that ever created
+// an extPump was a client POSTing to /ext/{name}/stream, so an extension that spoke with
+// nobody attached said it into a buffer nobody read: the frames were not lost, they were
+// delivered late — whenever the next `call` happened to read the channel — and a
+// subscriber heard nothing in the meantime, which is indistinguishable from a peer with
+// nothing to say. The frame that matters most is the first one: a peer that comes up says
+// so immediately, before any state callback has run.
+//
+// THE SHELL COMES FROM THE CALLER. Status() reads the store and enqueues a reconcile pass,
+// which is not something an event callback should be doing to a status it already has.
+func (s *Server) watchExtChannel(name string, st extensions.Status) {
+	if s.extensions == nil || !s.hasExtEventSubscribers(name) {
+		return
+	}
+	shell := extMCPChannelShell(st)
+	if shell == "" {
+		return
+	}
+	if _, err := s.extPumpFor(shell); err != nil {
+		slog.Debug("a subscribed extension's channel cannot be read yet",
+			"name", name, "shell", shell, "err", err)
+	}
 }
 
 // extWatchStartWait bounds the background start, not the subscribe reply.

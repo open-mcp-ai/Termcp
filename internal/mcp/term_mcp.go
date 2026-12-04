@@ -385,7 +385,7 @@ func (s *Server) publishReadNotification(ctx context.Context, handle, frame stri
 	if name == "" {
 		return
 	}
-	s.publishExtEvent(ctx, name, env.Method, env.Params)
+	s.publishExtEvent(ctx, name, env.Method, env.Params, nil)
 }
 
 // mcpAwaitReply waits for the frame that answers ONE id, and parks what it passes.
