@@ -695,3 +695,18 @@ func coveredByPrefix(key toml.Key, seen map[string]bool) bool {
 	}
 	return false
 }
+
+// Dir is the directory that holds one extension: its config.toml, its values file, and
+// whatever the author keeps beside them.
+//
+// IT IS EXPORTED BECAUSE THE FILE VERBS NEED AN ADDRESS, not because a caller should build
+// paths by hand. `read/write <session> file ext:<name>/notes.md` resolves here, so the
+// directory a template lives in is reachable the same way every other file is — with the
+// verbs that already exist for reading, listing (a directory target walks it) and editing
+// one place in it.
+//
+// THE NAME IS VALIDATED, so a caller cannot use this to walk out of the extensions tree:
+// `..` and separators are refused by ValidateName before the join.
+func (s *Store) Dir(name string) (string, error) {
+	return s.dir(strings.TrimSpace(name))
+}

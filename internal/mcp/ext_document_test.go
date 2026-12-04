@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/open-mcp-ai/termcp/internal/capability"
 )
 
 // TestTheDocumentComesBackAsTheBytesOnDisk pins the read half of "edit the file".
@@ -243,6 +245,82 @@ func TestAnExtensionFlagOnAHostIsRefusedRatherThanDropped(t *testing.T) {
 		}
 		if !strings.Contains(body, "is an extension flag") {
 			t.Errorf("the refusal for %q does not say why:\n%s", flag, body)
+		}
+	}
+}
+
+// TestEveryFileActionHasACapabilityRow is the check that would have caught `file_replace`.
+//
+// `fileToolForAction` maps a `file --action` onto a tool AND a capability, but the tool
+// name only becomes reachable through `capability.toolIDs`. A tool missing from that map
+// answers `known: false` at admission, and checkSession refuses an operation with no
+// capability row — so the action is unreachable from any restricted session even when the
+// template granted the capability it names. On an unrestricted session it runs without the
+// path work PathArgs does, which is how it escaped notice: the second kind of session
+// answers 200 and hides the first kind's 403.
+func TestEveryFileActionHasACapabilityRow(t *testing.T) {
+	for _, action := range []string{"read", "write", "replace", "stat", "delete", "rename",
+		"mkdir", "urls", "perm", "link", "fs", "getwd"} {
+		tool, _, ok := fileToolForAction(action)
+		if !ok {
+			t.Errorf("file --action %s maps to no tool", action)
+			continue
+		}
+		if _, known := capability.ForTool(tool); !known {
+			t.Errorf("file --action %s uses tool %q, which has no capability row: a restricted "+
+				"session cannot reach it at all, and an unrestricted one skips its path arguments",
+				action, tool)
+		}
+	}
+}
+
+// TestAnExtensionDirectoryHasAName pins the address, not the verbs.
+//
+// Every operation a caller wants on an extension's own files already existed — `read` on a
+// directory lists it and walks it with --depth, `write` puts bytes, `--op replace` edits one
+// place — and the directory sits on this machine where all of them reach. What a caller
+// could not do was NAME it: the data directory is a startup flag, and nobody can write down
+// an absolute path they were never told.
+//
+// THE RESOLUTION HAPPENS BEFORE ADMISSION, which is the part worth pinning: a template's
+// whitelist compares against the path the handler will open, so a rule written for the real
+// path has to admit `ext:<name>/…` too. Resolving inside a handler would leave the
+// whitelist reading a string no rule could match.
+func TestAnExtensionDirectoryHasAName(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	dir := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(dir, []byte(extDoc(`target = "internal"`, `command = "node"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := termText(t, s, map[string]any{
+		"cmd":  `create ext named --template $F`,
+		"vars": map[string]any{"F": extDoc(`target = "internal"`, `command = "node"`)},
+	}); !strings.Contains(got, "TERM/1 200") {
+		t.Fatalf("create answered %q", got)
+	}
+
+	// The address resolves to the store's own directory for that name, and nothing else.
+	resolved, ok := s.resolveExtPath("ext:named/notes.md")
+	if !ok {
+		t.Fatal("ext:<name>/<file> did not resolve")
+	}
+	wantDir, err := s.extensions.Store().Dir("named")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(wantDir, "notes.md"); resolved != want {
+		t.Errorf("resolved to %q, want %q", resolved, want)
+	}
+	if bare, _ := s.resolveExtPath("ext:named"); bare != wantDir {
+		t.Errorf("ext:<name> resolved to %q, want the directory %q", bare, wantDir)
+	}
+
+	// AN ORDINARY PATH IS LEFT ALONE, and so is a name that would walk out of the tree:
+	// the prefix must not become a way to reach anything the store would refuse.
+	for _, raw := range []string{"/srv/app/x", `C:\tc\x`, "ext:", "ext:../etc/passwd"} {
+		if got, ok := s.resolveExtPath(raw); ok {
+			t.Errorf("resolveExtPath(%q) resolved to %q; it is not an extension path", raw, got)
 		}
 	}
 }

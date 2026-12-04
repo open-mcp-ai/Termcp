@@ -1539,6 +1539,19 @@ a server recognises as absolute; written C:/tc/x it is RELATIVE to a server that
 resolves paths against a working directory, which then joins the two and fails with a
 system error about the file NAME — a sentence that says nothing about the spelling.
 
+AN EXTENSION'S OWN DIRECTORY HAS A NAME, so its files need no absolute path:
+  read  a1f3 file ext:k8s --depth 2             what is in there
+  read  a1f3 file ext:k8s/config.toml           the document
+  write a1f3 file ext:k8s/notes.md --data hi    a file of your own beside it
+  write a1f3 file ext:k8s/notes.md --op replace --old-text hi --new-text yo
+ext:<name> is the directory of that extension — config.toml, the values file, and
+whatever the author keeps beside them — and the rest of the path is relative to it. It
+resolves where every other path is settled, before the session's whitelist sees it, so a
+rule written for the real path admits it. A directory target lists; a file target reads,
+writes or replaces one place in it. Changing config.toml THIS way does not tell the
+reconciler, because the store was not the writer: follow it with edit ext <name> --apply
+to make a running extension read it again. edit ext <name> --old-text does both.
+
 The preferred spelling is forward slashes with the leading slash:
   read  a1f3 file /C:/tc/x/a.txt
   write a1f3 file /C:/tc/x/a.txt --data hi
