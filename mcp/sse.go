@@ -86,7 +86,7 @@ type SSEServer struct {
 	// stopped is closed by the first Shutdown, so a second one returns instead of
 	// waiting for a state that has already been reached. Created in the constructor
 	// so no Shutdown ever races the channel into existence.
-	stopped    chan struct{}
+	stopped     chan struct{}
 	stoppedOnce sync.Once
 }
 

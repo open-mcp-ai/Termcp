@@ -511,13 +511,13 @@ func checkParamDomains(st Statement, op Op) error {
 				// failure this message has to head off, because the fix is invisible from
 				// the value alone.
 				_, shape, _ := strings.Cut(values, "=")
-		return &Error{Op: op.Name,
-			Msg: "--" + name + " takes " + jsonShapeWords(shape) + ", and the value it received is not JSON: " +
-				strconv.Quote(refusalFirstLine(*v)) +
-				"\nThe value arrives as DATA, so these are the CALLER's bytes, and they have to be JSON. " +
-				"A string in vars is sent VERBATIM — outer quotes included — so pass the object itself " +
-				"(vars: {\"F\": {\"host\": \"pi\"}}), not a string holding one.",
-			Usage: op.Usage}
+				return &Error{Op: op.Name,
+					Msg: "--" + name + " takes " + jsonShapeWords(shape) + ", and the value it received is not JSON: " +
+						strconv.Quote(refusalFirstLine(*v)) +
+						"\nThe value arrives as DATA, so these are the CALLER's bytes, and they have to be JSON. " +
+						"A string in vars is sent VERBATIM — outer quotes included — so pass the object itself " +
+						"(vars: {\"F\": {\"host\": \"pi\"}}), not a string holding one.",
+					Usage: op.Usage}
 			}
 		}
 	}

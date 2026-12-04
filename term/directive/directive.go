@@ -480,7 +480,7 @@ type Error struct {
 	// underneath it, which is a different verb's example.
 	NoExample bool
 	NoUsage   bool
-	Hint string
+	Hint      string
 	// Rest is the statement after Op, verbatim, so a caller-defined directive can
 	// be re-parsed once its meaning is known.
 	Rest string

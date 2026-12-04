@@ -52,6 +52,7 @@ func (s Subst) empty() bool { return len(s.Named) == 0 && len(s.Pos) == 0 }
 //	a word list (--argv, alias)      each word is syntax, the rest is boundaries
 //	an identifier (target)           never a shell word, so never quoted
 //	a protocol frame (cdp/jrpc/mcp)  quotes are JSON syntax, so never shell's
+//
 // SpanMode says how a reference inside a directive's payload reaches its destination.
 //
 // EXPORTED BECAUSE Op.PayloadSpan IS (#297). An exported field typed with an unexported
