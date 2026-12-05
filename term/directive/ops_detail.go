@@ -64,10 +64,17 @@ A DOCUMENT THAT DECLARES NO CAPABILITY IS REFUSED — command, url, paths, forwa
 mode = "pty" — and the refusal spells that list out, so a first attempt that misses it
 learns the rule from the error rather than from this page.
 
-AN ABSENT allow IS NOT "NOTHING ALLOWED": it is no whitelist at all, so the extension
-can do everything its session can. That is the opposite of what the word suggests, and
-it is the one thing here worth checking twice. ` + "`paths`" + ` is the file window the
-file capabilities need.
+THREE SPELLINGS OF allow, THREE MEANINGS, and they are worth telling apart:
+
+  (no allow key)          the set the SHAPE needs, worked out for you. A command or url
+                          gets type/read/key; paths gets read-only file access. This is
+                          what you want almost always: no capability names to learn.
+  allow = []              NOTHING. The extension runs (its channels come up) and the
+                          agent may not touch it. This is how you say "operator only".
+  allow = ["file.read"]   exactly these, and nothing the shape would have added.
+
+The derived set is deliberately NARROW: writing, opening peers, terminating, and the
+forward tunnel are not implied by any shape. Add what you need.
 
 ` + "`help capability`" + ` is the vocabulary and ` + "`get ext <name> --all`" + ` is one instance's own manual.
 
@@ -1818,13 +1825,14 @@ anything, so it is not worth storing.
 TWO THINGS TO KNOW BEFORE YOU WRITE ONE, because this page is longer than the reply that
 carries it and the second half is where they are argued:
 
-1. AN ABSENT allow IS NOT "NO CAPABILITIES" — it is NO WHITELIST AT ALL. A document is
-   stored as written, so paths with no allow is a session that may do everything and
-   merely writes inside the window. Say allow = ["file.read", "file.stat"] when the
-   window is meant to be a window; there is no spelling for "nothing" (an empty list is
-   still no whitelist). A directory listing and a name search are BOTH file.read — the
-   window is the paths rule, not a separate list/search capability. "help ext --all" has
-   the long version, past the point most replies cut.
+1. allow HAS THREE SPELLINGS AND THEY ARE NOT THE SAME GATE. Leave the key out and the
+   extension gets the narrow set its SHAPE implies — paths gives read-only file access,
+   a command or url gives type/read/key, a forward gives only the tunnel listing. Write
+   allow = [] and the extension may do NOTHING (its channels still come up; this is
+   "operator only"). Write a list and that list is the whole set. The derived set is
+   narrow on purpose: no shape implies writing, opening peers or terminating. A
+   directory listing and a name search are BOTH file.read — the window is the paths
+   rule, not a separate list/search capability.
 2. IT HAS NO FIELD FLAGS. The document is the write: --template, --values, --old-text,
    --new-text, --apply. There is no --command, --url, --allow, --paths, --forwards or
    --resident to type, and any of them is refused by name rather than parsed and dropped.
@@ -2026,15 +2034,24 @@ headers IS A TABLE IN THE FILE, one string per header, for an HTTP template:
 allow and paths ARE THE TWO GATES that make a file window safe to hand to an agent: the
 first says WHAT it may do, the second says WHERE.
 
-AN ABSENT allow IS NOT "NO CAPABILITIES" — it is NO WHITELIST AT ALL, and that is the
-one thing on this page worth reading twice. A document is stored as written: the field
-path used to fill a narrow allow in when the author said nothing, and a document does
-not go through it, so paths with no allow is a session that may do everything and
-merely writes inside the window. If the window is meant to be a window, say so:
-  allow = ["file.read", "file.stat"]
-AN EMPTY LIST IS STILL NO WHITELIST (see "help capability" + "get ext <name> --all" for
-the vocabulary), so there is no spelling for "nothing"; the set above is what a
-read-only window is.
+THREE SPELLINGS OF allow, AND THE DIFFERENCE IS THE WHOLE GATE:
+
+  (the key is absent)     THE SHAPE DECIDES. Every shape this file format accepts derives
+                          a narrow set: command/url -> type, key, read, and a reader
+                          cursor; paths -> read-only file access; expose -> read-only
+                          file access; forward -> the tunnel LISTING only; pty -> type,
+                          key, read, resize-free; channels -> the union of their kinds.
+                          Nothing else. Writing, opening a peer, terminating, resizing
+                          and the tunnel's own open/close are NOT implied by any shape.
+  allow = []              NOTHING IS PERMITTED. The channels still come up (that is the
+                          operator's doing, not the agent's); no agent call gets through.
+                          This is the spelling for "operator only".
+  allow = ["file.read"]   exactly that, and none of the derived set.
+
+So you never have to name a capability to get a safe extension; you only write allow when
+you want something NARROWER than the shape (a read-only MCP server), WIDER than it (the
+agent may also write the files this extension produces), or EMPTY. See "help capability"
+for the vocabulary.
 
 create and edit are gated by review mode (they change what the agent can reach
 from then on), so expect a 202 and wait rather than retrying. The DSL verb is

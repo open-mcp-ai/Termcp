@@ -57,10 +57,10 @@ func capabilityPage() string {
 	b.WriteString(`
 WHAT A GATE IS MADE OF
 
-  allow  = ["..."]     an extension's list — a key in config.toml, not a flag. ABSENT
-                       OR EMPTY MEANS NO WHITELIST AT ALL, not "nothing allowed", so a
-                       document with paths but no allow may do everything inside that
-                       window. See help ext.
+  allow  = ["..."]     an extension's list — a key in config.toml, not a flag. THREE
+                       SPELLINGS: absent means the narrow set the extension's shape
+                       implies (see help ext --all); [] means NOTHING; a list means
+                       exactly that list. See help ext.
   paths  = ["..."]     the second gate, matched against the POSIX wire path. A path
                        outside it is refused EVEN WHEN the capability is allowed: the
                        two gates are AND, not OR.

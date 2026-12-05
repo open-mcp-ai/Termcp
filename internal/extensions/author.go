@@ -22,6 +22,13 @@ import (
 // field, because "no whitelisted tools" and "no restriction" are different
 // templates.
 //
+// WHAT A CLEARED allow MEANS HERE: `toml:"allow,omitempty"` writes no key for an empty
+// list, and a document with no allow key gets the narrow set its shape implies
+// (DerivedAllow). So clearing the field through this path returns the extension to its
+// shape's default rather than opening it. An explicit `allow = []` — the spelling for
+// "nothing" — is preserved by the DOCUMENT path, which stores bytes as written; the field
+// path cannot produce it, and does not pretend to.
+//
 // update distinguishes the two call shapes: a create starts from the conventional
 // defaults and takes them for anything left out, while an update already has the
 // stored template behind it and must not gain defaults the author did not ask for.

@@ -33,6 +33,14 @@ import (
 // Building one through NewRestriction is the only supported route, because path
 // patterns must be validated once, at extension-load time, rather than failing
 // mid-conversation on a pattern nobody has looked at.
+//
+// AN EMPTY LIST IS NOT THE ZERO VALUE. `allow = []` in an extension's config says "this
+// extension may do nothing", which is a statement someone can mean; an absent key says
+// nothing at all and gets the set its shape needs (extensions.ApplyDerivedAllow). The two
+// used to be the same value — `len(allow) == 0` meant unrestricted — because a plain slice
+// cannot tell nil from empty, and the result was a file that read as "nothing allowed"
+// while the process treated it as "everything allowed". Nil is the ordinary-session
+// default; non-nil empty is a whitelist with no entries.
 type Restriction struct {
 	allow []string
 	paths []pathRule
@@ -50,7 +58,13 @@ type Restriction struct {
 // translates a tool name onto its capability id, so those templates keep
 // granting exactly what they always granted.
 func NewRestriction(allow []string, paths []string) (Restriction, error) {
-	r := Restriction{allow: append([]string(nil), allow...)}
+	// NIL AND EMPTY ARE DIFFERENT REQUESTS and the copy has to keep them apart:
+	// `append([]string(nil), allow...)` on an empty list returns nil, which would turn
+	// "may do nothing" back into "unrestricted" one line after it was read.
+	r := Restriction{}
+	if allow != nil {
+		r.allow = append([]string{}, allow...)
+	}
 	for _, p := range paths {
 		p = strings.TrimSpace(p)
 		if p == "" {
@@ -65,9 +79,13 @@ func NewRestriction(allow []string, paths []string) (Restriction, error) {
 	return r, nil
 }
 
-// Allows reports whether a capability may run against this session. An empty
-// allow list is the unrestricted default; any other list is an exact-id
-// whitelist, so a restricted session is a strict subset of an unrestricted one.
+// Allows reports whether a capability may run against this session. A NIL allow list is
+// the unrestricted default (the zero value, which every ordinary session carries); a
+// NON-NIL list is an exact-id whitelist, so an explicitly empty list allows nothing.
+//
+// Both spellings exist because both are meanable: "nobody said" and "somebody said none".
+// Collapsing them into one value — which `len(allow) == 0` did — made `allow = []` in a
+// config file read as a closed door while behaving as an open one.
 //
 // id is normally a capability id. A tool name is accepted as well and translated
 // first, and an entry that holds a tool name (a template written before the
@@ -75,7 +93,7 @@ func NewRestriction(allow []string, paths []string) (Restriction, error) {
 // capability that name belongs to. Both spellings resolve to the same operation,
 // so a template grants exactly what it always granted — see NewRestriction.
 func (r Restriction) Allows(id string) bool {
-	if len(r.allow) == 0 {
+	if r.allow == nil {
 		return true
 	}
 	canonical, toolName := id, id
@@ -174,10 +192,16 @@ func ForbiddenToolOn(toolName, extName, capID string) string {
 	if capID != "" {
 		what = " (capability `" + capID + "`)"
 	}
+	// THE WAY TO CHANGE THIS IS THE DOCUMENT, and this hint used to teach `edit ext …
+	// --allow`, a flag that no longer exists: the reader followed the refusal and got
+	// `unknown flag for edit: --allow`. An extension is its config.toml, so the fix is to
+	// read that file, put the capability in its allow list, and send it back.
 	return "tool " + toolName + what + " is not permitted on this session: it is an extension session whose capability list does not include it.\n" +
-		"Next: `get ext " + who + "` (`extension` with `action=get`) lists what it does allow. " +
-		"If the task needs this one, an operator can add `" + capIDOr(capID, toolName) + "` to its `--allow` " +
-		"(`edit ext " + who + " --allow <the list plus this>`, or the Web UI Extensions panel) and restart it."
+		"Next: `get ext " + who + " --all` says what it does allow (and whether its allow is an empty list, which permits nothing). " +
+		"To change it: `get ext " + who + " --template`, add `" + capIDOr(capID, toolName) + "` to its allow, " +
+		"`edit ext " + who + " --template $F`, then `edit ext " + who + " --apply` so the running extension matches the file. " +
+		"A missing allow key is not the cause: an extension with no allow key gets the narrow set its shape implies, " +
+		"so the list you are reading was either made narrower by hand or derived from that shape."
 }
 
 func capIDOr(capID, toolName string) string {
