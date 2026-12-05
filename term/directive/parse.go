@@ -118,6 +118,14 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 	parser := syntax.NewParser()
 	file, err := parser.Parse(strings.NewReader(src), "")
 	if err != nil {
+		// A LINE THAT FAILS TO PARSE IS THE ONE PLACE A SOURCE SCAN IS SAFE: nothing
+		// legitimate reaches here, so finding `<name>` in the text cannot mistake a
+		// caller's data for a page's metasyntax. This is where `connect <host>` and
+		// `open <session> mcp <url>` die — the shell parser sees `<` as an input
+		// redirect and then has no word for the `>` that follows.
+		if ph, ok := firstPlaceholder(src); ok {
+			return nil, placeholderError(Op{Name: "cmd"}, ph)
+		}
 		return nil, &Error{Msg: "cannot parse cmd: " + err.Error() + quoteLayerHint(src, g)}
 	}
 	// THE FIRST PASS'S OFFSETS ARE NOT REUSED: a raw value is a sentinel of a
@@ -757,8 +765,28 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 // directives are exempt because their payload IS the rest of the line — `call` sends a
 // frame verbatim and `run`/`input` take a reference, where a redirect is not reachable
 // through a spelling this table documents.
-func checkNoRedirect(stmt *syntax.Stmt, op Op) error {
-	if len(stmt.Redirs) == 0 || op.hasPayload() {
+func checkNoRedirect(src string, stmt *syntax.Stmt, op Op) error {
+	if len(stmt.Redirs) == 0 {
+		return nil
+	}
+	// A PLACEHOLDER IS NOT A REDIRECT, and the pages are made of them. Every usage line
+	// and half the examples spell the variable part as `<host>`, `<session>`, `<a>` — and
+	// `<` is the shell's input redirect, so a reader who types the page's own template
+	// verbatim is told that their command "does not take a redirect", or (on a verb that
+	// takes a payload, where the redirect is skipped) that it "needs a target" — a true
+	// sentence about a line nobody meant to write, sending them after a quoting problem
+	// instead of a name to fill in.
+	//
+	// THIS IS ASKED BEFORE THE PAYLOAD EXEMPTION. `run <channel> $1` is exactly the line
+	// the exemption hides: the redirect swallows the target, the payload survives, and the
+	// caller is told the target is missing when they can see it in the line.
+	// THE WORD IS GONE BY NOW: `run <channel> $1` parses as an input redirect on the word
+	// `channel` followed by an output redirect on `$1`, so the token the caller wrote does
+	// not survive in the AST. The source offset does, and `<` is where it starts.
+	if ph, ok := placeholderAt(src, int(stmt.Redirs[0].OpPos.Offset())); ok {
+		return placeholderError(op, ph)
+	}
+	if op.hasPayload() {
 		return nil
 	}
 	r := stmt.Redirs[0]
@@ -767,6 +795,80 @@ func checkNoRedirect(stmt *syntax.Stmt, op Op) error {
 		Msg: op.Name + " does not take a redirect, and " + strconv.Quote(r.Op.String()) + " was read as one by the " +
 			"shell grammar — so everything after it was cut off the value you wrote.\n" +
 			"Shell operators belong inside a VALUE: quote it (--data \"a>b\"). A command line belongs in args.",
+		Usage: op.Usage,
+	}
+}
+
+// placeholderAt reads a `<name>` starting at a byte offset, if one is there.
+//
+// THE SOURCE IS THE ONLY PLACE THE TOKEN STILL EXISTS: the shell parser turns `<x>` into
+// two redirects and keeps neither the brackets nor the whole word, so reconstructing it
+// from the AST means guessing which pair of redirects belonged together. Reading the bytes
+// the caller sent cannot guess wrong.
+func placeholderAt(src string, off int) (string, bool) {
+	if off < 0 || off >= len(src) || src[off] != '<' {
+		return "", false
+	}
+	end := strings.IndexByte(src[off:], '>')
+	if end < 0 {
+		return "", false
+	}
+	word := src[off : off+end+1]
+	if !isPlaceholder(word) {
+		return "", false
+	}
+	return word, true
+}
+
+// firstPlaceholder finds the first `<name>` in a line, for the failure path where the
+// whole line could not be parsed and every token in it is suspect.
+func firstPlaceholder(src string) (string, bool) {
+	for i := 0; i < len(src); i++ {
+		if src[i] != '<' {
+			continue
+		}
+		if word, ok := placeholderAt(src, i); ok {
+			return word, true
+		}
+	}
+	return "", false
+}
+
+// isPlaceholder reports whether a word is an angle-bracketed metasyntax token.
+//
+// IT IS DELIBERATELY NARROW: `<` followed by a name-shaped body and `>`. A real redirect
+// to a file (`a>out.txt`, `2>/dev/null`) never has that shape — its body holds a dot or a
+// slash, and it usually has text in front of the `<` — so the narrow reading cannot
+// mistake a caller's redirect for a page's placeholder.
+func isPlaceholder(word string) bool {
+	if len(word) < 3 || word[0] != '<' || word[len(word)-1] != '>' {
+		return false
+	}
+	body := word[1 : len(word)-1]
+	for i, c := range body {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+		case i > 0 && c >= '0' && c <= '9':
+		case i > 0 && (c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return body != ""
+}
+
+// placeholderError says the one thing the caller needs: this word is a hole, not syntax.
+//
+// The usage line is included because it is where the caller copied it from, and a filled-in
+// example is not offered here — the shape is one substitution away, and a wrong guess about
+// which name to use is worse than being sent back to `ls`.
+func placeholderError(op Op, word string) error {
+	return &Error{
+		Op: op.Name,
+		Msg: word + " is a PLACEHOLDER, not something to send: the usage lines spell the variable part " +
+			"in angle brackets, and \"<\" is the shell's input redirect, so the parser read it as one. " +
+			"Replace it with a real name — `ls` lists the sessions and channels you have, `ls host` the saved " +
+			"hosts — and send the line again.",
 		Usage: op.Usage,
 	}
 }
@@ -1222,7 +1324,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	}
 
 	// A REDIRECT ON A VERB THAT RUNS NOTHING IS A CUT-OFF VALUE, not a shell command.
-	if err := checkNoRedirect(stmt, op); err != nil {
+	if err := checkNoRedirect(src, stmt, op); err != nil {
 		return Statement{}, false, err
 	}
 

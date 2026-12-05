@@ -1846,12 +1846,19 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// grammar arrives; everything below is for the second visit.
 	b.WriteString("SHORTEST PATH — `run` does the whole loop, one call:\n")
 	b.WriteString("  ls host                      what is there (local and ssh, in columns)\n")
-	b.WriteString("  connect <host>               opens a channel, answers its channel (a1f3:1)\n")
+	// STEP ONE HAS A NAME THE READER ALREADY HAS. `connect <host>` is a template, and the
+	// one page a blank session reads gave no filled-in version of it anywhere: `ls host`
+	// lists names, but a reader who has not called it yet has nothing to type. The local
+	// machine is a built-in entry, so it is always the answer to "which name?" — and saying
+	// so costs one parenthetical instead of one round trip.
+	b.WriteString("  connect internal             opens a channel on THIS machine; answers its\n")
+	b.WriteString("                               address (a1f3:1). `internal` is always there;\n")
+	b.WriteString("                               `ls host` lists it beside your saved profiles.\n")
 	b.WriteString("  run a1f3:1 $1                types the line, presses Enter, reads what came back\n")
 	// THE SHORT-CIRCUIT FORM, one line after the channel form so the two are read
 	// together: most calls are one command whose only product is its output, and
 	// connect + run + close both costs two extra turns and leaves an archive tile.
-	b.WriteString("  run use:<host> $1            or, with no session of yours: uses a pooled\n")
+	b.WriteString("  run use:internal $1          or, with no session of yours: uses a pooled\n")
 	b.WriteString("                               connection, runs one command, answers with its\n")
 	b.WriteString("                               output and exit code. The pool keeps ONE session\n")
 	b.WriteString("                               per host, visible in ls and reaped when idle —\n")
@@ -1871,7 +1878,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// THE ONE-KEY SHORTCUT, named where the shortest path is named: a single shell line
 	// is the most common request a caller has, and the DSL shape for it costs a
 	// placeholder, an args array and a parse it did not ask for.
-	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"<session>\"}   skips the DSL: one shell line,\n")
+	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"a1f3\"}       skips the DSL: one shell line,\n")
 	b.WriteString("                               verbatim, no placeholders/flags (shell: <ch> for a\n")
 	b.WriteString("                               live shell that keeps cd/env).\n")
 	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
