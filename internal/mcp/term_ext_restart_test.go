@@ -65,7 +65,11 @@ func TestHelpExtSaysAnExtensionCanBeRebuilt(t *testing.T) {
 	s := newTestServer(t)
 	got := termText(t, s, map[string]any{"cmd": "help ext"})
 
-	for _, want := range []string{"is a node, not a verb", "edit ext <name> --apply", "torn down"} {
+	// "torn down" WAS THE WORD for what --apply does to the session. The page now says
+	// what the CALLER gets — the new code running — because "torn down" described the
+	// mechanism to a reader who wanted the outcome. The three things that must survive are
+	// the grammar hint, the flag, and the reason the flag exists.
+	for _, want := range []string{"is a node, not a verb", "edit ext <name> --apply", "git pull"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("help ext is missing %q:\n%s", want, got)
 		}

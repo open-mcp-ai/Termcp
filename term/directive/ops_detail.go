@@ -41,28 +41,34 @@ import ()
 // what #181 turned out to be, and why `edit ext <name> --apply` now exists.
 var nodeNotes = map[string]string{
 	"ext": `An extension is a PINNED, CAPABILITY-TRIMMED session that stays warm: saved
-configuration plus a process, not a plugin you write code against. Four shapes, chosen by
-flags at create/edit time:
+configuration plus a process, not a plugin you write code against.
 
-  --command with --mode pipe   a program on this machine, spoken to over a pipe (an MCP
-                               server, a skill, a tunnel)
-  --template with --values     a prepared kind: a skills tree (read-only SFTP), a file
-                               window, a tunnel — the template decides the flags
-  --termcp-tool                the extension's own name becomes a tool you can call
-  --resident / --idle-timeout  up from boot, or reaped after a window you set (no default)
+THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
 
-Its --allow list is the gate: a capability outside it is refused, and --paths narrows the
-file ones. ` + "`help capability`" + ` is the vocabulary, ` + "`get ext <name> --all`" + ` is one instance's own
-manual, and ` + "`help create`" + ` has the flag reference.
+  create ext <name> --template @config.toml    write it; --values fills the document's holes
+  get ext <name> --template                    read it back, byte for byte
+  edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
+  edit ext <name> --apply                      re-read it, rebuild only if something changed
 
-An extension can also be REBUILT, which is not a verb here because it changes
-nothing:
+There are NO field flags. command, allow, resident and the rest are KEYS in the
+document, not flags on the call: the flags that used to write them were deleted, because
+each one rewrote the file from the values it knew and dropped every key it did not. The
+full list of keys is in ` + "`help ext --all`" + `.
 
-  edit ext <name> --apply
+A DOCUMENT THAT DECLARES NO CAPABILITY IS REFUSED — command, url, paths, forward, or
+mode = "pty" — and the refusal spells that list out, so a first attempt that misses it
+learns the rule from the error rather than from this page.
 
-The process holds the script it started with, so a target whose extension script has
-been updated in place — a git pull changes the file and not the session template —
-needs the session torn down before the new code can run. Nothing else would notice.`,
+AN ABSENT allow IS NOT "NOTHING ALLOWED": it is no whitelist at all, so the extension
+can do everything its session can. That is the opposite of what the word suggests, and
+it is the one thing here worth checking twice. ` + "`paths`" + ` is the file window the
+file capabilities need.
+
+` + "`help capability`" + ` is the vocabulary and ` + "`get ext <name> --all`" + ` is one instance's own manual.
+
+The process holds the script it started with, so a target whose script was updated in
+place — a git pull changes the file and not the template — needs --apply before the new
+code can run. Nothing else would notice.`,
 
 	"peer": `A peer is a conversation with another protocol, mounted on a session and reached
 through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.

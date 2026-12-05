@@ -69,7 +69,6 @@ var flagSummaries = map[string]map[string]string{
 		"local-path": "on a download: where the bytes land, on THIS machine; only with --mode file. `write` refuses it — " +
 			"bytes going in come from --data or a pipeline",
 		"wait":    "spend the whole timeout on an empty window instead of ending it when the stream goes quiet (valueless)",
-		"verify":  "read the bytes back and compare their sha256 to what was written",
 		"depth":   "on a directory read: levels to walk, 1 by default; a SEARCH walks 5 and stops at 10",
 		"limit":   "on a directory read: entries to return, 200 by default",
 		"name":    "search FILE NAMES: a glob matched against the base name at any depth (`*.log`)",
@@ -81,6 +80,12 @@ var flagSummaries = map[string]map[string]string{
 	// as migrated is what makes `help create` print a table instead of a bare name list.
 	"create": {},
 	"edit":   {},
+	// write's own table. It holds --verify because that is the verb that accepts it: the
+	// line lived under `read`, where a caller looking for "did my bytes land" would never
+	// find it and `help read` advertised a flag it refuses.
+	"write": {
+		"verify": "read the bytes back and compare their sha256 to what was written",
+	},
 }
 
 // FlagSummary returns the one-line summary for one flag of one verb, if it has one.
@@ -129,24 +134,19 @@ var sharedFlagSummaries = map[string]string{
 	"jump-private-key":    "key file for the bastion",
 	"jump-key-passphrase": "passphrase for --jump-private-key; write-only",
 	// an extension
-	"target":       "the connection everything it does travels through; internal = this machine",
-	"targets":      "JSON list of {host} entries — the multi-host form of --target",
-	"command":      "the program it runs, with --mode pipe (a stdio MCP server)",
-	"args":         "arguments for --command; takes the rest of the line",
-	"url":          "an HTTP MCP endpoint termcp relays; no process runs here",
-	"headers":      "HTTP headers for --url, as a JSON object",
-	"mode":         "pipe (a program), pty (a terminal), or a template's own shape",
-	"allow":        "capability whitelist, comma-separated; `help capability` is the vocabulary",
-	"paths":        "path whitelist: a read-only window onto these paths, and nothing outside them",
-	"forwards":     "tunnels that come up with the session, JSON array of {kind, local_port, remote_host, remote_port, via}",
-	"termcp-tool":  "an MCP tool of this server that speaks TERM/1, making the extension routable",
-	"template":     "the TOML a repository ships, holes and all; --values fills them",
-	"values":       "JSON that fills the template's holes; replacing the template keeps them",
-	"resident":     "keep it warm instead of reaping it when idle (valueless)",
-	"idle-timeout": "seconds idle before reaping. NO DEFAULT: no window means it is never collected",
-	"enabled":      "whether the reconciler starts it at all (valueless)",
-	"notes":        "free text shown in the extension list",
-	"apply":        "edit ext: re-read the document and make reality match it (valueless)",
+	//
+	// THE FIELD FLAGS ARE NOT HERE ANY MORE, and their absence is the record: --command,
+	// --allow, --resident and the rest were deleted when the extension became a document,
+	// and a summary line for a flag no verb accepts describes something that cannot be typed.
+	// The same names live on as TOML keys, documented in `help ext --all`, which is where a
+	// caller writing a document looks.
+	"target":   "the connection everything it does travels through; internal = this machine",
+	"mode":     "pipe (a program), pty (a terminal), or a template's own shape",
+	"template": "the TOML a repository ships, holes and all; --values fills them",
+	"values":   "JSON that fills the template's holes; replacing the template keeps them",
+	"apply":    "edit ext: re-read the document and make reality match it (valueless)",
+	"old-text": "edit ext: the text to find in the document; must match EXACTLY once, or nothing is written",
+	"new-text": "edit ext: what --old-text becomes; an empty value deletes the match",
 	// the file shapes
 	"op":        "`create <session> file`: link, and nothing else (mkdir is the default action)",
 	"link-path": "create <session> file --op link: the link being made",
