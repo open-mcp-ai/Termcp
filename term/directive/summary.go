@@ -175,7 +175,7 @@ var summaryExamples = map[string]string{
 	"connect": "connect internal --name build                 # a session, then `ls` shows it",
 	"close":   "close a1f3:1                                  # one channel; the session stays",
 	"write":   `write a1f3:1 file app.log --data "line\n"     # append bytes to a file`,
-	"get":     "get a1f3:1 file app.log --tail 20             # read part of a file",
+	"get":     "get a1f3:1 file app.log                          # read a file; `read` is the windowed one",
 	"ls":      "ls                                           # everything this instance holds",
 	// THE REST OF THE VOCABULARY, because an error is exactly where a caller who does not
 	// know the shape ends up (issue #317): a verb with no example sent nothing at all, so

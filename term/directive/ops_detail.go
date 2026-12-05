@@ -50,6 +50,11 @@ THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
   edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
   edit ext <name> --apply                      re-read it, rebuild only if something changed
 
+@config.toml MEANS "READ THAT FILE ON THE HOST RUNNING TERMCP", not "the text
+@config.toml": it is the same door as ` + "`read <s> file config.toml | ...`" + `. A file that is
+not there is refused by name, and that refusal comes from the handler, so a dry_run of
+the same line answers 200 — it checked the grammar, not the disk.
+
 There are NO field flags. command, allow, resident and the rest are KEYS in the
 document, not flags on the call: the flags that used to write them were deleted, because
 each one rewrote the file from the values it knew and dropped every key it did not. The
@@ -2029,8 +2034,9 @@ AN EMPTY LIST IS STILL NO WHITELIST (see "help capability" + "get ext <name> --a
 the vocabulary), so there is no spelling for "nothing"; the set above is what a
 read-only window is.
 
-create and update are gated by review mode (they change what the agent can reach
-from then on), so expect a 202 and wait rather than retrying.
+create and edit are gated by review mode (they change what the agent can reach
+from then on), so expect a 202 and wait rather than retrying. The DSL verb is
+EDIT; "update" is the extension tool's action name, not a word this line takes.
 
 DRIVING ONE. ls ext gives each extension's status, its handle and the first
 line of its notes; get ext <name> gives the whole template, notes included. Read

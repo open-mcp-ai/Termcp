@@ -57,11 +57,18 @@ func capabilityPage() string {
 	b.WriteString(`
 WHAT A GATE IS MADE OF
 
-  --allow <ids>        an extension's list, comma-separated. Empty means the template
-                       declares none, and a call that needs one is refused.
-  --paths <globs>      the second gate, matched against the POSIX wire path. A path
+  allow  = ["..."]     an extension's list — a key in config.toml, not a flag. ABSENT
+                       OR EMPTY MEANS NO WHITELIST AT ALL, not "nothing allowed", so a
+                       document with paths but no allow may do everything inside that
+                       window. See help ext.
+  paths  = ["..."]     the second gate, matched against the POSIX wire path. A path
                        outside it is refused EVEN WHEN the capability is allowed: the
                        two gates are AND, not OR.
+
+  NOT FLAGS. "create ext x --allow ..." is refused, because an extension is a document
+  and its gate is written in the file; the only writers are --template, --values,
+  --old-text and --new-text. No directive declares --allow or --paths at all, so a line
+  carrying one is refused by name rather than quietly dropped.
 
 A REFUSAL NAMES BOTH SIDES: 403 with "Error-Code: forbidden" when the capability is not
 in the set, and the body quotes the capability id and the template's list. A path
