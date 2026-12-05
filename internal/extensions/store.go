@@ -135,6 +135,15 @@ func (s *Store) Load(name string) (*Extension, error) {
 	}
 	e.Name = name
 	e.Normalize()
+	// AN ABSENT allow GETS THE SET ITS SHAPE NEEDS, here as well as on the field path.
+	// This is the document path — the one every writer uses now — and leaving it out is
+	// what made a config.toml that says nothing about `allow` grant the extension
+	// everything its session could do, while the same absence through the tool's field
+	// path produced a narrow list. `allow = []` is untouched: an explicit empty list is
+	// somebody saying "none", and it is non-nil precisely so this line can tell.
+	if e.Allow == nil {
+		e.Allow = DerivedAllow(e)
+	}
 	if err := e.Validate(); err != nil {
 		// A template that no longer validates is reported rather than silently
 		// downgraded: the reconciler would otherwise keep failing to bring it

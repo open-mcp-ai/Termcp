@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -432,8 +433,11 @@ func TestExtensionCreateCustom(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("POST a bare terminal = %d, want 201", code)
 	}
-	// A terminal takes no conventional values, so it keeps only what the author
-	// sent — a pty shell with no whitelisted tools and no notes of its own.
+	// A TERMINAL GETS NO CONVENTIONAL NOTES, and the one conventional value it does get is
+	// its GATE: a pty with no `allow` key derives the narrow set its shape implies (type,
+	// key, read, session.info) instead of an unrestricted session. That is the whole point
+	// of the derivation — a document that says nothing about allow must not mean "an agent
+	// may do anything to this terminal".
 	ext, err := h.Extensions.Store().Load("scratch")
 	if err != nil {
 		t.Fatal(err)
@@ -441,8 +445,11 @@ func TestExtensionCreateCustom(t *testing.T) {
 	if ext.Mode != "pty" {
 		t.Errorf("mode = %q, want pty", ext.Mode)
 	}
-	if ext.Notes != "" || len(ext.Allow) != 0 {
-		t.Errorf("a bare terminal should carry no conventional values, got notes=%q allow=%v", ext.Notes, ext.Allow)
+	if ext.Notes != "" {
+		t.Errorf("a bare terminal should carry no conventional notes, got %q", ext.Notes)
+	}
+	if want := extensions.DerivedAllow(ext); !slices.Equal(ext.Allow, want) || len(want) == 0 {
+		t.Errorf("a bare terminal's allow = %v, want the set its shape implies (%v)", ext.Allow, want)
 	}
 }
 
@@ -486,10 +493,18 @@ func TestExtensionUpdate(t *testing.T) {
 		`{"allow":[]}`); code != http.StatusOK {
 		t.Fatalf("clearing allow = %d, want 200", code)
 	}
+	// CLEARING THE LIST PUTS THE SHAPE BACK IN CHARGE, it does not open the door. The
+	// field is written with omitempty, so an empty array and an absent key are the same
+	// document — and an absent key means "derive from the shape". Until this change the
+	// same request produced an UNRESTRICTED session, which is the reading that made
+	// clearing a list in a dashboard the most dangerous click on the page.
+	//
+	// A file can still say "nothing": `allow = []` typed into config.toml is preserved
+	// byte for byte by the document path, and it is non-nil when read back.
 	if after, err := h.Extensions.Store().Load("docs"); err != nil {
 		t.Fatal(err)
-	} else if len(after.Allow) != 0 {
-		t.Errorf("empty array should clear allow, got %v", after.Allow)
+	} else if len(after.Allow) == 0 || !slices.Equal(after.Allow, extensions.DerivedAllow(after)) {
+		t.Errorf("clearing allow should return the shape's set, got %v", after.Allow)
 	}
 
 	// A name that was never saved is a 404, not a create-by-another-name.

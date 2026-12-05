@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **An extension's `allow` has three spellings, and `allow = []` now means "nothing".**
+  It used to mean the opposite: a `Restriction` whose list is empty is unrestricted, which
+  is what an ordinary session carries, and a plain slice cannot tell that zero value from
+  an empty whitelist. So a config file that read `allow = []` granted the extension
+  everything its session could do, and there was no spelling at all for "this extension is
+  the operator's only" — `help ext` admitted it. The two are now different values: **absent**
+  means the narrow set the shape implies (a `command` or `url` gets type/read/key and a
+  reader cursor; `paths` gets read-only file access; `expose` the same; a `forward` only the
+  tunnel listing; `mode = "pty"` type/read/key), **`allow = []`** permits nothing, and
+  **a list** is exactly that list. The derivation is new on the document path, which is the
+  one every writer uses: `create ext <name> --template @config.toml` used to skip the
+  defaults the tool's field path applied, so the same "I did not write allow" was a narrow
+  extension through one door and an unrestricted session through the other. **Breaking**:
+  an extension saved with no `allow` key that relied on the old meaning will now be refused
+  calls it used to pass (file reads, opening peers, terminating its session) — write the
+  list you meant, or `allow = []` if you meant none. Clearing the allow list in the WebUI
+  returns an extension to its shape's set rather than opening it.
 - **A frame or a prompt's arguments go in `args`, never in the command line.** Writing
   JSON into `cmd` is refused on every door that took it (`call <peer> <tool> {…}`, `call
   <peer> {frame}`, `--send {frame}`, `get … prompts <name> {…}`). The line is split into

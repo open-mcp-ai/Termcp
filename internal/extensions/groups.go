@@ -123,6 +123,13 @@ func pickGroupKey(plan hostPlan, ext *Extension) string {
 // on the same connection.
 func restrictionKey(allow, paths []string) string {
 	var b strings.Builder
+	// NIL AND EMPTY ARE DIFFERENT SETS: one is "nobody said" (an unrestricted session) and
+	// the other is "nothing allowed". They render identically through writeSet, so the
+	// distinction is written here — otherwise two extensions with opposite gates would be
+	// pooled onto one connection.
+	if allow == nil {
+		b.WriteByte('-')
+	}
 	writeSet(&b, allow)
 	b.WriteByte('\x01')
 	writeSet(&b, paths)
