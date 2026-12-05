@@ -87,10 +87,43 @@ func (s *Server) runShortcut(ctx context.Context, args map[string]any, win termA
 	if derr != "" {
 		return shortcutRefusal(derr), true
 	}
+	// DRY RUN STOPS HERE, and it has to stop here rather than somewhere inside the two
+	// execution paths: both of them DO something — one opens a channel and runs the line,
+	// the other types into a shell — and a preview that runs the line is worse than no
+	// preview at all. A caller who checks a destructive command this way would find out by
+	// having run it.
+	//
+	// WHAT IS STILL CHECKED IS THE SHAPE, above: the line is a string, it is not empty,
+	// it does not come with `cmd`, and exactly one of session/shell says where it goes.
+	// That is the same boundary the DSL's dry run draws — everything that was parsed is
+	// validated, the dispatch is skipped — and the headers are the same two, so a harness
+	// reads one verdict shape from either entrance.
+	if win.DryRun {
+		return []envelope.Slot{shortcutDryRun(target, line, win.Secrets)}, true
+	}
 	if shellMode {
 		return s.runInShell(ctx, target, line, win), true
 	}
 	return []envelope.Slot{s.runOnce(ctx, target, line, win)}, true
+}
+
+// shortcutDryRun is the reply a preview gets: the shape is valid, nothing was done.
+//
+// The target is NOT resolved and no capability is consulted, which is the same line the
+// DSL draws — a name that does not exist is a runtime fact the preview does not own, and
+// answering 404 here would make a dry run indistinguishable from an attempt. The line is
+// echoed so the caller can see what WOULD run, masked the way the DSL masks its Expanded
+// header: a preview is a reply, and a reply must not be where a credential appears.
+func shortcutDryRun(target, line string, secrets map[string]string) envelope.Slot {
+	return envelope.Slot{
+		Code: 200,
+		Headers: map[string]string{
+			"Dry-Run":  "true",
+			"Verdict":  "valid-syntax",
+			"Target":   maskSecrets(target, secrets),
+			"Expanded": maskSecrets(line, secrets),
+		},
+	}
 }
 
 // shortcutTarget reads the pair that says where the line runs.

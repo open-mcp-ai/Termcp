@@ -1820,9 +1820,11 @@ carries it and the second half is where they are argued:
 
 1. AN ABSENT allow IS NOT "NO CAPABILITIES" — it is NO WHITELIST AT ALL. A document is
    stored as written, so paths with no allow is a session that may do everything and
-   merely writes inside the window. Say allow = ["file.read", "file.list"] when the window
-   is meant to be a window; there is no spelling for "nothing" (an empty list is still no
-   whitelist). "help ext --all" has the long version, past the point most replies cut.
+   merely writes inside the window. Say allow = ["file.read", "file.stat"] when the
+   window is meant to be a window; there is no spelling for "nothing" (an empty list is
+   still no whitelist). A directory listing and a name search are BOTH file.read — the
+   window is the paths rule, not a separate list/search capability. "help ext --all" has
+   the long version, past the point most replies cut.
 2. IT HAS NO FIELD FLAGS. The document is the write: --template, --values, --old-text,
    --new-text, --apply. There is no --command, --url, --allow, --paths, --forwards or
    --resident to type, and any of them is refused by name rather than parsed and dropped.
@@ -2029,7 +2031,7 @@ one thing on this page worth reading twice. A document is stored as written: the
 path used to fill a narrow allow in when the author said nothing, and a document does
 not go through it, so paths with no allow is a session that may do everything and
 merely writes inside the window. If the window is meant to be a window, say so:
-  allow = ["file.read", "file.list", "file.search"]
+  allow = ["file.read", "file.stat"]
 AN EMPTY LIST IS STILL NO WHITELIST (see "help capability" + "get ext <name> --all" for
 the vocabulary), so there is no spelling for "nothing"; the set above is what a
 read-only window is.
