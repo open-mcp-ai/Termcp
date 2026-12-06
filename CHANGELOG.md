@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The enable switch left the package's document: `enabled` now lives in
+  `<extension>/state.toml`.** `config.toml` belongs to whoever packaged the extension — it
+  is the file a repository ships and a `git pull` replaces — so an answer written into it
+  showed up as a modification, was lost by the next update, and would be pushed back to the
+  package as a change. The WebUI's switch (and `extension(action=update)` with `enabled`)
+  now writes a third file beside the package's and this installation's values, and the
+  package's file is left byte-for-byte as it shipped. `enabled` in `config.toml` still
+  means something — the author's default for a fresh install — and a person's answer, once
+  given, wins in both directions. An installation that has never touched the switch has no
+  `state.toml` at all, and deleting it returns to the package's default.
 - **`call ext:<name> <tool>` is the stable address of an extension's tools.** `open ext`
   hands back a handle — session id, channel index, peer number — and all three change when
   the extension restarts (a resident one whose peer died came back as `:2` a second later),
@@ -15,10 +25,9 @@
   conversation with an endpoint I name".
 - **`open ext` on a disabled extension is a 409, not a 200 with no handle.** It used to
   answer success with `status: disabled` and nothing to call, so a caller looked for a handle
-  it was never going to get. Nothing about that state changes by retrying — `enabled` is a key
-  in config.toml, so turning it on is a write that has to survive a restart, which means a
-  person. The refusal now says exactly that (WebUI panel, or the file), so a model can pass it
-  on instead of diagnosing it.
+  it was never going to get. Nothing about that state changes by retrying — the answer is a
+  file that survives a restart, so turning it on means a person. The refusal now says exactly
+  that (the WebUI panel writes it), so a model can pass it on instead of diagnosing it.
 - **An extension's `allow` has three spellings, and `allow = []` now means "nothing".**
   It used to mean the opposite: a `Restriction` whose list is empty is unrestricted, which
   is what an ordinary session carries, and a plain slice cannot tell that zero value from
