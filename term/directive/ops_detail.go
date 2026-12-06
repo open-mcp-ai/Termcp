@@ -57,8 +57,15 @@ address, so it survives a restart (the handle ` + "`open ext`" + ` prints does n
   get  ext:<name> tools                 what it offers (and ` + "`prompts`" + `)
 
 No session id, no channel index, no peer number — those are the reconciler's business and
-they change under you. ` + "`open ext`" + ` is still how a pty extension is driven
-(it has a terminal, not tools, and ` + "`call ext:<name>`" + ` says so).
+they change under you.
+
+NOT EVERY EXTENSION HAS TOOLS, and ` + "`ls ext`" + ` says which is which on every row:
+a ` + "`command`" + ` or ` + "`url`" + ` template IS a tool server (` + "`call`" + `/` + "`get … tools`" + `), a
+` + "`mode = \"pty\"`" + ` one is a TERMINAL (` + "`open ext`" + `, then ` + "`input`" + `/` + "`read`" + `), a ` + "`paths`" + ` one is a
+FILE WINDOW (` + "`read <s> file ext:<name>/<path>`" + `), and a ` + "`forward`" + `/` + "`expose`" + ` one publishes
+something (` + "`get ext <name> --all`" + `). ` + "`call ext:<name>`" + ` on a shape without tools refuses by
+naming that shape and the call that works; a bare ` + "`command`" + ` with no ` + "`mode`" + ` is a tool server
+(a pipe), which is the spelling most templates use.
 
 @config.toml MEANS "READ THAT FILE ON THE HOST RUNNING TERMCP", not "the text
 @config.toml": it is the same door as ` + "`read <s> file config.toml | ...`" + `. A file that is
@@ -168,10 +175,15 @@ var ops = []Op{
 		Usage:     "open <session> [--pty] --argv <cmd>   |   open <session> forward …   |   open <session> mcp|cdp|jrpc <url>   |   open ext <name> [--channel <ch>]   |   open <session> cdp:N --target <targetId>",
 		Detail:    openDetail},
 	{Name: "ls", Core: true, Kind: KindFlags, Target: true, TargetOptional: true, NoPositional: true,
-		Kinds:     []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
-		Flags:     []string{"all", "json"},
-		Valueless: []string{"all", "json"},
-		Usage:     "ls [--all] [--json]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Kinds: []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
+		// --tools IS FOR THE SHAPE OF A REAL TASK: an agent is told about ONE tool and has to
+		// find which extension publishes it. Asking one extension at a time costs a turn
+		// each, and turns are the expensive resource here (a call is milliseconds, a turn is
+		// seconds). This flag answers "what does each of them offer" in one reply, starting
+		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
+		Flags:     []string{"all", "json", "tools"},
+		Valueless: []string{"all", "json", "tools"},
+		Usage:     "ls [--all] [--json] [--tools]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -1272,6 +1284,14 @@ verb:
                      folds it away and reports the count so the rows you use stay visible)
   ls ext             lift the ten-row view; the cap is a view, not a limit on what is
                      addressable by name
+
+--tools ON ` + "`ls ext`" + ` ANSWERS "WHICH ONE PUBLISHES THE TOOL I WAS TOLD ABOUT", in one call.
+It prints each extension's tool names instead of a placeholder, starting the
+lazy ones to find out — which is the same start the eventual ` + "`call ext:<name>`" + ` would do,
+spent once instead of once per extension. It is a flag rather than the default because a
+plain ` + "`ls ext`" + ` is read constantly and must stay a cheap read. An extension that cannot
+answer says so in its own row (` + "`no tools to list: ...`" + `) instead of taking the listing
+down: you asked for a map, and a map with a hole in it is worth more than no map.
   get host|ext       the full manual for one entry instead of the summary
   help <node>        the reference page, flag by flag, instead of the verbs
 A VERB WITH NO --all REFUSES THE WORD rather than accepting one that changes nothing:

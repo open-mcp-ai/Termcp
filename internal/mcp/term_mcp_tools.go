@@ -287,10 +287,13 @@ func (s *Server) mcpToolList(ctx context.Context, stmt directive.Statement, h *j
 		return s.frameReply(ctx, stmt, h, reply, win)
 	}
 	addr := peerAddress(h.sessionID, h.kind, h.index)
-	// THE FOURTH ARGUMENT IS THE SPELLING THE CALLER USED, not the resolved one: this path
-	// already echoed `stmt.Target mcp:N`, so `get ext:notes tools` keeps saying `ext:notes`
-	// and the volatile address stays where it belongs — in the address column, not in a hint.
-	return renderToolTable(stmt, tools, addr, stmt.Target+" "+h.kind+":"+h.index, tool)
+	// THE FOURTH ARGUMENT IS THE SPELLING THE CALLER USED, not the resolved one.
+	//
+	// `stmt.Target` HAS ALREADY BEEN RESOLVED by the time this runs — `get ext:notes tools`
+	// arrives here as `5b073f1a4cdd mcp:1` — so reading the spelling off the statement echoed
+	// the volatile address back in every `->` line, from the very call that asked for the
+	// stable one. `stableRef` reads the PATH instead, which is still what the caller typed.
+	return renderToolTable(stmt, tools, addr, stableRef(stmt, addr), tool)
 }
 
 // toolEntry is one row of a peer's tools/list answer.

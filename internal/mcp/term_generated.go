@@ -1327,7 +1327,11 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		// The boot manifest: one extension per line, with its state and handle, so
 		// a caller that lost its context gets its toolset back in one call. Capped like
 		// the rest: a host with twenty installed extensions is a reply, not a receipt.
-		return generatedSlot(stmt, win, s.extensionListing(res, boolFlag(stmt, "all")))
+		//
+		// --tools ADDS THE TOOL NAMES, which is what makes the manifest answer "which of
+		// these publishes the tool I was told about" without one call per extension. It
+		// starts the lazy ones, so it is opt-in: `ls ext` stays a cheap read.
+		return generatedSlot(stmt, win, s.extensionListing(ctx, stmt, win, res, boolFlag(stmt, "all"), boolFlag(stmt, "tools")))
 	}
 	if action == "get" && boolFlag(stmt, "template") {
 		// THE DOCUMENT IS NOT A DOCUMENT-SHAPED REPLY. Every other branch here renders a

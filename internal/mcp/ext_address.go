@@ -25,6 +25,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
@@ -74,17 +75,34 @@ func (s *Server) resolveExtAddress(ctx context.Context, stmt directive.Statement
 			"(including the disabled ones, which say so); `ls ext --all` adds the details."}
 		return stmt, &slot
 	}
-	// A PTY EXTENSION IS A TERMINAL, NOT A TOOL SERVER: the repair is a channel to type
-	// into, and saying so is cheaper than letting the mount fail deeper down with a
-	// protocol error about a process that was never speaking JSON-RPC.
-	if ext.Mode == "pty" && strings.TrimSpace(ext.URL) == "" {
-		slot := envelope.Slot{Code: 400, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": CodeInvalidArgument,
-		}, Body: name + " is a pty extension: it has no tool surface to call, it has a terminal. " +
-			"`open ext " + name + "` returns the channel, then `input " + name + ":1 $1` types into it " +
-			"and `read " + name + ":1 --tail 20` reads what came back. Tool calls (`call <peer> <tool>`) " +
-			"belong to a `command` or `url` extension."}
-		return stmt, &slot
+	// WHETHER A CHANNEL IS A TOOL SERVER IS A FACT IN THE DOCUMENT, not a guess: `kind` is
+	// http, stdio or pty (inferKind derives it from url/mode/command), and only the first two
+	// speak a tool protocol. `mode = "pty"` is the spelling that catches most of them, but it
+	// is not the only one — a template may declare several channels and make a PTY the default,
+	// and then `call ext:<name>` was typing a JSON-RPC frame into an interactive shell. A 200
+	// with the frame echoed back is the worst answer here: it looks like a tool call.
+	//
+	// THE CHANNEL NAMED ON THE LINE WINS, so a multi-channel extension is reachable: without
+	// it the default answers, which is what every request before channels meant.
+	// WHETHER A CHANNEL IS A TOOL SERVER IS A FACT IN THE DOCUMENT, not a guess: `kind` is
+	// http, stdio or pty (inferKind derives it from url/mode/command), and only the first two
+	// speak a tool protocol. `mode = "pty"` catches most of them but is not the only spelling
+	// — a template may declare several channels and make a PTY the default, and then this
+	// call was typing a JSON-RPC frame into an interactive shell. A 200 with the frame echoed
+	// back is the worst answer here, because it looks like a tool call.
+	//
+	// ONLY THE DEFAULT CHANNEL ANSWERS HERE. `call` hands its payload over verbatim, so a
+	// `--channel` flag on it would land in the tool's arguments rather than in the grammar;
+	// picking a non-default channel is `open ext <name> --channel <ch>`, which already takes
+	// one and returns the handle to call. The refusal below says exactly that.
+	ch, ok := ext.ChannelNamed("")
+	if !ok {
+		// NO CHANNEL AT ALL IS A SHAPE, NOT A FAULT: a file window, a tunnel and an expose
+		// are declared without one, and they are the shapes that never had a tool surface.
+		return stmt, noToolSurface(name, ch, ext)
+	}
+	if !channelSpeaksTools(ch) {
+		return stmt, noToolSurface(name, ch, ext)
 	}
 
 	st, err := s.extensions.AcquireChannel(name, "", "", extensionUseBudget)
@@ -141,6 +159,75 @@ func (s *Server) resolveExtAddress(ctx context.Context, stmt directive.Statement
 	return out, nil
 }
 
+// channelSpeaksTools reports whether a channel is a tool server.
+//
+// IT READS THE DECLARED KIND rather than the fields that produced it: `kind` is the
+// document's own answer (inferKind fills it from url/mode/command when the author left it
+// out), and a second derivation here is how the two would start disagreeing about an
+// extension that declares the kind explicitly.
+func channelSpeaksTools(ch extensions.Channel) bool {
+	switch ch.Kind {
+	case extensions.ChannelHTTP, extensions.ChannelStdio:
+		return true
+	}
+	return false
+}
+
+// noToolSurface builds the refusal for a channel that is real but is not a tool server.
+//
+// EACH SHAPE GETS THE CALL THAT ACTUALLY WORKS, because "no tool surface" on its own leaves
+// the reader to guess whether it is broken, disabled, or simply a different thing. The four
+// sentences are the four shapes Validate accepts: a terminal, a file window, a tunnel, and
+// an HTTP expose.
+func noToolSurface(name string, ch extensions.Channel, ext *extensions.Extension) *envelope.Slot {
+	headers := map[string]string{"Error-Code": CodeInvalidArgument}
+	switch {
+	case ch.Kind == extensions.ChannelPTY || strings.EqualFold(ch.Mode, "pty"):
+		// A TERMINAL CAN COEXIST WITH A TOOL CHANNEL, and then the repair is to name the
+		// other one: `call` takes its payload verbatim, so `--channel` belongs on `open ext`,
+		// which already has the flag and returns the handle to call.
+		if names := toolChannelNames(ext); len(names) > 0 {
+			return &envelope.Slot{Code: 400, Headers: headers, Body: name + "'s default channel is a TERMINAL, " +
+				"which has no tools. This template also declares " + strings.Join(names, ", ") + ": " +
+				"`open ext " + name + " --channel " + names[0] + "` returns that handle, and `call <handle> <tool>` " +
+				"calls its tools. Leave the default off a tool call unless it is the one you want."}
+		}
+		return &envelope.Slot{Code: 400, Headers: headers, Body: name + " is a TERMINAL, not a tool server: " +
+			"there are no tools to call. `open ext " + name + "` returns the channel, `input <channel> $1` types " +
+			"into it, and `read <channel> --tail 20` reads what came back. (Tool calls belong to a `command` " +
+			"or a `url` extension; `ls ext` says which one each of yours is.)"}
+	case len(ext.Paths) > 0:
+		return &envelope.Slot{Code: 400, Headers: headers, Body: name + " is a FILE WINDOW, not a tool server: " +
+			"there are no tools to call, and there never will be. Its files are read and written by path — " +
+			"`read <session> file ext:" + name + "/<path>`, `write <session> file ext:" + name + "/<path> --data …` — " +
+			"which is where the window's own `paths` rule applies. `get ext " + name + " --all` lists the keys it holds."}
+	case len(ext.Exposes) > 0:
+		return &envelope.Slot{Code: 400, Headers: headers, Body: name + " PUBLISHES AN HTTP SURFACE, not a tool " +
+			"server: the thing to call is the published endpoint on the target, through a normal HTTP client or " +
+			"`call <session> jrpc <url>`. `get ext " + name + " --all` shows what it exposes and where."}
+	default:
+		return &envelope.Slot{Code: 400, Headers: headers, Body: name + " declares a FORWARD, not a tool server: " +
+			"there is nothing to call. `get ext " + name + " --all` shows the tunnels, and `ls <session> forward` " +
+			"shows the live ones."}
+	}
+}
+
+// toolChannelNames returns the channels that do speak a tool protocol, in declaration order,
+// so a refusal can name a spelling that works instead of describing the problem.
+func toolChannelNames(ext *extensions.Extension) []string {
+	var out []string
+	for _, ch := range ext.EffectiveChannels() {
+		if channelSpeaksTools(ch) {
+			out = append(out, ch.Name)
+		}
+	}
+	return out
+}
+
+// strconvQuote is strconv.Quote under a shorter name, so the refusal above reads as prose
+// rather than as a call to the standard library.
+func strconvQuote(s string) string { return strconv.Quote(s) }
+
 // extAddressRefusal is the capability check for `call ext:<name> <tool>`.
 //
 // IT IS A DOOR OF ITS OWN (`ext.call`) rather than `mcp.open`, because the two reach
@@ -178,4 +265,83 @@ func stableRef(stmt directive.Statement, resolved string) string {
 // thing.
 func isExtDisabled(err error) bool {
 	return errors.Is(err, extensions.ErrDisabled)
+}
+
+// extToolNames answers "what can this extension do" without the caller having to ask twice:
+// it brings the extension up if it is lazy and returns the tool names, or a sentence saying
+// why they are not available.
+//
+// IT EXISTS FOR ONE CALLER — `ls ext --tools` — and the reason is the shape of a real task:
+// an agent usually wants ONE tool it has been told about, and does not know which of ten
+// extensions publishes it. Asking one at a time costs a turn each (6-9s of model time for
+// 2-10ms of work), and turns are the scarce resource. This is the same work the eventual
+// `call ext:<name>` would do anyway, spent once to answer the question in a single reply.
+//
+// THE FAILURE IS A SENTENCE, NOT A SLOT. One extension that will not start must not take the
+// whole listing down: the caller asked for a map, and a map with a hole in it is worth more
+// than no map. Everything here is best-effort and bounded by the caller's own window.
+func (s *Server) extToolNames(ctx context.Context, stmt directive.Statement, name string, win termArgs) (string, string) {
+	ext, err := s.extensions.Store().Load(name)
+	if err != nil {
+		return "", ""
+	}
+	ch, ok := ext.ChannelNamed("")
+	if !ok || !channelSpeaksTools(ch) {
+		return "", ""
+	}
+	st, err := s.extensions.AcquireChannel(name, "", "", extensionUseBudget)
+	if err != nil {
+		if isExtDisabled(err) {
+			return "", "disabled — a person turns it on in the WebUI"
+		}
+		return "", "did not start: " + firstLineOf(err.Error())
+	}
+	if strings.TrimSpace(ext.URL) != "" {
+		h, _, slot, ok := s.mountExtPeer(ctx, ext, st.SessionID, name)
+		if !ok || slot.Code >= 400 || h == nil {
+			return "", "endpoint did not answer: " + firstLineOf(slot.Body)
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, peerCallWindow(win))
+		defer cancel()
+		if err := s.jrpcReady(waitCtx, h); err != nil {
+			return "", "endpoint did not finish its handshake"
+		}
+		reply, err := h.ch.Call(waitCtx, map[string]any{"jsonrpc": "2.0", "method": "tools/list"})
+		if err != nil {
+			return "", "endpoint did not answer tools/list"
+		}
+		return toolNamesFrom(reply)
+	}
+	handle := st.ShellID
+	if handle == "" {
+		return "", "came up without a channel"
+	}
+	cs, why := s.requireShell(handle)
+	if why != nil {
+		return "", "its channel is gone"
+	}
+	reply, slot := s.extStdioAsk(ctx, stmt, cs, handle, "tools/list", nil, win)
+	if slot != nil {
+		return "", "did not answer tools/list: " + firstLineOf(slot.Body)
+	}
+	return toolNamesFrom(reply)
+}
+
+// toolNamesFrom renders a tools/list answer as names, or the reason it is not one.
+func toolNamesFrom(reply string) (string, string) {
+	tools, ok := parseToolList(reply)
+	if !ok {
+		if msg := frameErrorMessage(reply); msg != "" {
+			return "", "answered with an error: " + firstLineOf(msg)
+		}
+		return "", "answered something that is not a tool table (it may not be an MCP server)"
+	}
+	if len(tools) == 0 {
+		return "", "publishes no tools"
+	}
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return strings.Join(names, " · "), ""
 }
