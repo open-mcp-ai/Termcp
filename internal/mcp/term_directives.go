@@ -75,6 +75,21 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	case "reader":
 		return []envelope.Slot{s.directiveReader(ctx, stmt, win)}
 	case "get":
+		// `get ext:<name> tools` IS THE DISCOVERY HALF OF `call ext:<name> <tool>`. Same name,
+		// same resolution, same restart transparency — and the words that follow `get` (`tools`,
+		// `prompts`) are the ones the address already answers, so nothing new is being taught.
+		//
+		// `get ext <name>` (no colon) stays the SAVED extension: its document, its fields, its
+		// status. The colon form is the one that is RUNNING. A caller that wanted the file and
+		// got the live instance has mixed up two words, so the refusal for a wrong word names
+		// both spellings.
+		if name, ok := extNameFromTarget(stmt.Target); ok {
+			resolved, bad := s.resolveExtAddress(ctx, stmt, name)
+			if bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			stmt = resolved
+		}
 		// --template NAMES A DOCUMENT, AND ONLY AN EXTENSION HAS ONE. On `get host` it
 		// would parse and be dropped, which is the failure this codebase keeps repeating:
 		// a flag accepted by the grammar and read by nobody. Refused by name, before the
@@ -634,6 +649,20 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	// "something that speaks JSON-RPC", and the caller should not have to know which
 	// kind of pipe it is talking through — so one verb covers both.
 	case "call":
+		// `call ext:<name> <tool>` IS THE STABLE ADDRESS: the name resolves to whatever
+		// instance exists now, so a restart does not hand the caller a dead handle. The
+		// resolution runs per call and only for this spelling — every other target is left
+		// exactly as written.
+		if name, ok := extNameFromTarget(stmt.Target); ok {
+			if bad := s.extAddressRefusal(ctx, stmt); bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			resolved, bad := s.resolveExtAddress(ctx, stmt, name)
+			if bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			stmt = resolved
+		}
 		return s.peerChannel(ctx, stmt, win, "call", nil)
 
 	// --- ls on a peer lists what it holds, not what the SSH side holds ---

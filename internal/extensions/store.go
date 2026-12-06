@@ -19,6 +19,20 @@ import (
 // Callers branch on it with errors.Is rather than matching a message.
 var ErrNotFound = errors.New("extension not found")
 
+// ErrDisabled is what a caller gets when it asks to use an extension whose own document says
+// enabled = false.
+//
+// IT IS AN ERROR AND NOT A STATUS because the caller's next move is not "poll", it is "ask a
+// person": the flag lives in config.toml, so turning it on is a write that survives a
+// restart, and no amount of waiting changes it. The text therefore names the two doors a human
+// actually has (the WebUI panel, the file) rather than the mechanism — a model that is told
+// "disabled" without being told what to say spends the turn guessing.
+var ErrDisabled = errors.New("this extension is DISABLED (its config.toml says enabled = false), so nothing is " +
+	"running and nothing will start on demand. ENABLING IT IS A PERSON'S ACTION, not something a call can do: " +
+	"the flag is a key in the document, and it has to survive a restart. Ask the operator to enable it — the " +
+	"Extensions panel in the WebUI, or `enabled = true` in ext:<name>/config.toml — and `ls ext` will show " +
+	"it as available afterwards. Use a different extension meanwhile.")
+
 // ErrExists reports a name collision, so a batch caller can present it as a
 // per-name outcome without re-reading the store.
 var ErrExists = errors.New("extension already exists")

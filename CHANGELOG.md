@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`call ext:<name> <tool>` is the stable address of an extension's tools.** `open ext`
+  hands back a handle — session id, channel index, peer number — and all three change when
+  the extension restarts (a resident one whose peer died came back as `:2` a second later),
+  so a caller that wrote the handle down held an address that expires. The name is what
+  survives: `call ext:k8s get_pods args:[{…}]` resolves the current instance on every call
+  and starts a lazy extension on the way, `get ext:<name> tools` is the same route for
+  discovery, and neither ever shows a handle. `ext <name>` stays the SAVED extension (its
+  document, `get ext k8s --template`); `ext:<name>` is the RUNNING one — one colon, and the
+  difference is file versus process. `ext.call` is a capability of its own rather than
+  `mcp.open`, because "use an extension the install declared" reaches less than "open a
+  conversation with an endpoint I name".
+- **`open ext` on a disabled extension is a 409, not a 200 with no handle.** It used to
+  answer success with `status: disabled` and nothing to call, so a caller looked for a handle
+  it was never going to get. Nothing about that state changes by retrying — `enabled` is a key
+  in config.toml, so turning it on is a write that has to survive a restart, which means a
+  person. The refusal now says exactly that (WebUI panel, or the file), so a model can pass it
+  on instead of diagnosing it.
 - **An extension's `allow` has three spellings, and `allow = []` now means "nothing".**
   It used to mean the opposite: a `Restriction` whose list is empty is unrestricted, which
   is what an ordinary session carries, and a plain slice cannot tell that zero value from

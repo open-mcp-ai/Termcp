@@ -162,6 +162,15 @@ var table = []Capability{
 	{ID: "ext.update", Kind: approval.KindExtensionUpdate, Gate: GateReview},
 	{ID: "ext.delete", Gate: GateDevice},
 	{ID: "ext.retry", Gate: GateDevice},
+	// ext.call is `call ext:<name> <tool>`: the extension's OWN tools, addressed by name.
+	//
+	// IT IS ITS OWN ROW AND NOT mcp.open, because the two answer different questions. mcp.open
+	// is "may this session open a conversation with an endpoint it names" — the peer address
+	// comes from the caller. This one is "may this session use the tool surface of an
+	// extension the install already declared", which is a narrower reach: the URL, the headers
+	// and the whitelist are the document's, and the caller only names a tool. Folding them
+	// together would mean a session granted `call ext:logs` could also `open mcp <any url>`.
+	{ID: "ext.call", Gate: GateReview},
 
 	// --- Frame channels: reaching a peer this process did not start ---
 	//
@@ -304,6 +313,7 @@ const (
 	ExtSet    = "ext.set"
 	ExtDelete = "ext.delete"
 	ExtRetry  = "ext.retry"
+	ExtCall   = "ext.call"
 
 	// The frame-channel doors. They are one capability each rather than one per
 	// subcommand: `open` is what reaches a new peer, and a caller that may open

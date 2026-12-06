@@ -442,6 +442,13 @@ func (s *Server) handleExtensionUse(ctx context.Context, request mcp.CallToolReq
 	}
 	st, err := s.extensions.AcquireChannel(name, target, channel, extensionUseBudget)
 	if err != nil {
+		// A PARKED EXTENSION IS A CONFLICT, NOT A FAILURE: nothing is broken and nothing will
+		// change by retrying, because the reason is a key in a file that only a person edits.
+		// 409 with the sentence intact is what lets the caller relay it instead of inventing
+		// a diagnosis — 500 says "the server tried and could not", which is the wrong news.
+		if errors.Is(err, extensions.ErrDisabled) {
+			return toolError(CodeConflict, "%s (%s)", err.Error(), name), nil
+		}
 		return toolError(CodeOperationFailed, "starting extension %q: %s", name, err), nil
 	}
 	entry := extensionConfigMap(ext)

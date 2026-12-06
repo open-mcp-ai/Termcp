@@ -123,12 +123,22 @@ func (r *Reconciler) AcquireTarget(name, target string, wait time.Duration) (Sta
 	}
 	targetHost := tDecl.Host
 	view := forTarget(ext, targetHost)
-	st, ok := r.Status(name)
-	if !ok {
+	// The status is still read first: "not found" and "disabled" are different news, and a
+	// template that does not validate is reported through its own status rather than as a
+	// missing extension.
+	if _, ok := r.Status(name); !ok {
 		return Status{}, fmt.Errorf("extension %q not found", name)
 	}
+	// A DISABLED EXTENSION IS REFUSED, NOT ANSWERED WITH A STATUS.
+	//
+	// It used to `return st, nil` — a SUCCESS carrying status=disabled and no handle — and
+	// that is the one reply shape a caller cannot act on: 200 says something happened, so
+	// the reader looks for the handle it did not get, guesses it is in the notes, and spends
+	// turns finding out that the extension is parked. Enabling an extension is a PERSON's
+	// action (it changes the file, so it survives a restart), and a model can only relay it
+	// if the reply says so in words. Same sentence as Retry's, because it is the same fact.
 	if !ext.IsEnabled() {
-		return st, nil
+		return Status{}, ErrDisabled
 	}
 	limit, err := ext.IdleTimeoutDuration()
 	if err != nil {
