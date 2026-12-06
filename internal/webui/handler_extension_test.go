@@ -963,3 +963,49 @@ func TestExtensionsTOMLViewRoutes(t *testing.T) {
 		t.Errorf("creating over a stored name = %d, want 409 (%s)", rr.Code, rr.Body.String())
 	}
 }
+
+// THE OFF DIRECTION IS THE ONE THAT HAS TO STICK. The panel's switch is the only door a
+// person has for parking an extension — the CLI has no verb for it, and `enabled` is a key
+// in the document, so "off" is a write that has to survive a restart. A test that only
+// clicked ON would pass while the OFF click silently did nothing, which is the worst shape
+// for a switch: the panel shows it off and the reconciler keeps the process running.
+//
+// It also pins that OFF does not rewrite the author's file: this is the same difference-only
+// path, and a disable that dropped an unmodelled table would be a one-click data loss.
+func TestExtensionToggleOffKeepsTheAuthorsDocument(t *testing.T) {
+	h := extensionTestHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	src := "target = \"internal\"\npaths = [\"/srv/\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	if err := h.Extensions.Store().SaveTemplate("parkme", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := callExtension(t, mux, http.MethodPut, "/api/extensions/parkme", `{"enabled":false}`); code != http.StatusOK {
+		t.Fatalf("parking the extension = %d, want 200", code)
+	}
+
+	raw, err := h.Extensions.Store().Template("parkme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := string(raw)
+	if !strings.Contains(after, "enabled = false") {
+		t.Errorf("the switch wrote no `enabled = false`, so the next start brings it back:\n%s", after)
+	}
+	for _, want := range []string{"[dsh]", `plugins = ["a"]`} {
+		if !strings.Contains(after, want) {
+			t.Errorf("parking the extension lost %q:\n%s", want, after)
+		}
+	}
+	// AND THE STORE AGREES, which is what the reconciler reads: a written key nobody parses
+	// is a switch that does nothing.
+	ext, err := h.Extensions.Store().Load("parkme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.IsEnabled() {
+		t.Errorf("the document says enabled = false but the loaded extension is still enabled")
+	}
+}

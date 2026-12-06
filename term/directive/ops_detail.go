@@ -50,6 +50,16 @@ THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
   edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
   edit ext <name> --apply                      re-read it, rebuild only if something changed
 
+ext <name> IS THE SAVED ONE; ext:<name> IS THE RUNNING ONE. The colon form is a stable
+address, so it survives a restart (the handle ` + "`open ext`" + ` prints does not):
+
+  call ext:<name> <tool>   args:[{…}]   call one of its tools; starts it if it is lazy
+  get  ext:<name> tools                 what it offers (and ` + "`prompts`" + `)
+
+No session id, no channel index, no peer number — those are the reconciler's business and
+they change under you. ` + "`open ext`" + ` is still how a pty extension is driven
+(it has a terminal, not tools, and ` + "`call ext:<name>`" + ` says so).
+
 @config.toml MEANS "READ THAT FILE ON THE HOST RUNNING TERMCP", not "the text
 @config.toml": it is the same door as ` + "`read <s> file config.toml | ...`" + `. A file that is
 not there is refused by name, and that refusal comes from the handler, so a dry_run of
