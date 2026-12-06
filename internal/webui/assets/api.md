@@ -2204,6 +2204,14 @@ routes are its REST twin.
 - `config.local.toml` is **this installation's values**: one entry per hole, keyed
   by the hole's name. Termcp writes it; nothing else does. It survives a template
   replacement, which is what makes an upgrade safe.
+- `state.toml` is **what a person decided about this installation**: today, whether
+  to run it. It is a third file rather than a key in either of the others because
+  the first one is the package's and the second one is its values — and because an
+  extension distributed as a git repository has its `config.toml` under version
+  control, where a local answer would show up as a modification, be lost by the next
+  pull, and be pushed back to the package as a change. An installation that has
+  never touched the switch has no `state.toml`; deleting it is how you return to the
+  package's default.
 
 The interface is the hole's name. `extension(action=set)` takes a `values` object,
 the panel shows one box per hole, and neither has to know which file the answer
@@ -2257,6 +2265,13 @@ from a broken template, which is a card that can only ever report itself broken.
 a half-typed port is never discarded; the answer says what is still missing.
 Setting a name the template does not ask for is refused, and so is a value of the
 wrong declared type.
+
+**The switch is not in the package's file.** `enabled` in `config.toml` is the
+author's default for a fresh install; a person's answer — the WebUI's switch, or
+`extension(action=update)` with `enabled` — is written to `state.toml` and wins in
+both directions, so a local "on" beats a package that ships off and a local "off"
+beats one that ships on. The package's document is never rewritten by a toggle: an
+extension pulled from a repository stays byte-identical to its upstream.
 
 **Export never carries values.** They are this installation's: its hosts, its
 ports, and whatever a header or a path holds. A package that shipped them would

@@ -258,26 +258,26 @@ func TestExtensionUpdatePatchSemantics(t *testing.T) {
 // extension, changed one field, and wrote the whole struct back.
 func TestAnUpdateKeepsAForeignTableInTheDocument(t *testing.T) {
 	s := newExtensionTestServer(t)
-	src := "target = \"internal\"\nenabled = false\npaths = [\"/tmp\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	src := "target = \"internal\"\nresident = false\npaths = [\"/tmp\"]\n\n[dsh]\nplugins = [\"a\"]\n"
 	if err := s.extensions.Store().SaveTemplate("demo", []byte(src)); err != nil {
 		t.Fatal(err)
 	}
 
-	callExtension(t, s, map[string]any{"action": "update", "name": "demo", "enabled": true})
+	callExtension(t, s, map[string]any{"action": "update", "name": "demo", "resident": true})
 
 	raw, err := s.extensions.Store().Template("demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"[dsh]", `plugins = ["a"]`, "enabled = true"} {
+	for _, want := range []string{"[dsh]", `plugins = ["a"]`, "resident = true"} {
 		if !strings.Contains(string(raw), want) {
-			t.Errorf("the update lost %q:\n%s", want, raw)
+			t.Errorf("the update lost %q: %s", want, raw)
 		}
 	}
 	// AND IT INVENTED NOTHING: no rows/cols, no notes paragraph.
 	for _, unwanted := range []string{"rows", "cols", "notes"} {
 		if strings.Contains(string(raw), unwanted) {
-			t.Errorf("the update invented %q:\n%s", unwanted, raw)
+			t.Errorf("the update invented %q: %s", unwanted, raw)
 		}
 	}
 }

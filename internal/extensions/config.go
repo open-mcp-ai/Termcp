@@ -72,9 +72,24 @@ type Extension struct {
 	// installed extensions goes into the MCP instructions, because the tool surface
 	// must not grow with what is installed (see docs/clients.md).
 	Description string `toml:"description,omitempty"`
-	// Enabled is *bool so that an explicit false survives a TOML round trip; a
-	// nil value means enabled, so a file that omits the key keeps working.
+	// Enabled is this installation's answer, and it is READ from config.toml but
+	// never written there: the package's file is replaced wholesale on an upgrade
+	// and committed to a repository, so a local switch kept in it would be lost by
+	// a pull and pushed back as a change. The writer is state.toml (SetEnabled).
+	//
+	// IT IS STILL DECODED HERE for two reasons: a package may ship `enabled = false`
+	// as its own default, and a template written before state.toml existed has to
+	// keep working rather than silently turning on.
+	//
+	// *bool so an explicit false survives; nil means enabled, so a file that omits
+	// the key keeps working.
 	Enabled *bool `toml:"enabled,omitempty"`
+
+	// enabledNamed records that THIS call's arguments named `enabled`, which is the
+	// only thing that should write it. Unexported so no TOML path can see it: the
+	// difference between "the document happens to say false" and "a person turned it
+	// off just now, so remember that" is exactly what must not be lost.
+	enabledNamed bool
 
 	// Session template — the fields of session.Config the author controls.
 	// Mode is the primary shell's mode: "pty", "pipe", or "" for no shell at
@@ -208,8 +223,14 @@ func (e *Extension) IsEnabled() bool {
 }
 
 // SetEnabled stores the flag in a form that round-trips through TOML.
+//
+// IT ALSO MARKS THE ANSWER AS CHOSEN, which is what routes the write to state.toml
+// instead of the package's document. Every caller that sets this field is choosing —
+// Load is the one exception, and it assigns the field directly rather than coming
+// through here, because reading a stored answer is not making one.
 func (e *Extension) SetEnabled(v bool) {
 	e.Enabled = &v
+	e.enabledNamed = true
 }
 
 // ForwardDecl is one port-forward the reconciler establishes on the extension's

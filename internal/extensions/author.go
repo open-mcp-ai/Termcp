@@ -128,6 +128,10 @@ func ApplyArgs(ext *Extension, args map[string]any, update bool) error {
 		if _, ok := args["enabled"].(bool); !ok {
 			return fmt.Errorf("enabled must be true or false, got %v", args["enabled"])
 		}
+		// THE SWITCH IS NOT THE DOCUMENT'S. The value is applied in memory so the
+		// rest of this call — the save, the reconciler — sees the new answer, and
+		// SetEnabled marks it as chosen, which is what routes the write to state.toml
+		// instead of into config.toml (Store.Save, SaveUpdate).
 		ext.SetEnabled(optBool(args, "enabled", true))
 	}
 	if hasOpt(args, "rows") {
@@ -181,6 +185,7 @@ func SaveStruct(store *Store, ext *Extension) error {
 	if err := ext.Validate(); err != nil {
 		return err
 	}
+	// Save carries the switch to state.toml itself, so there is no second write here.
 	return store.Save(ext)
 }
 
@@ -204,6 +209,12 @@ func DocMap(e *Extension) map[string]any {
 	if err := toml.Unmarshal(data, &doc); err != nil {
 		return nil
 	}
+	// THE SWITCH IS NOT PART OF THE DOCUMENT any more, so a difference in it must not
+	// reach the patch: SaveUpdate compares this snapshot with the extension as it now
+	// stands, and `enabled` moving would otherwise be written into the package's file.
+	// Dropping it here covers both sides at once — the snapshot and the "now" — so the
+	// comparison never sees the key at all.
+	delete(doc, "enabled")
 	return doc
 }
 
@@ -247,7 +258,10 @@ func SaveUpdate(store *Store, ext *Extension, before map[string]any) error {
 			changed[k] = nil
 		}
 	}
-	return store.Patch(ext.Name, changed)
+	if err := store.Patch(ext.Name, changed); err != nil {
+		return err
+	}
+	return store.saveNamedEnabled(ext)
 }
 
 // targetEntryKeys is the whole vocabulary of a targets object, in the order the

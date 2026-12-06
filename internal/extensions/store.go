@@ -19,19 +19,19 @@ import (
 // Callers branch on it with errors.Is rather than matching a message.
 var ErrNotFound = errors.New("extension not found")
 
-// ErrDisabled is what a caller gets when it asks to use an extension whose own document says
-// enabled = false.
+// ErrDisabled is what a caller gets when it asks to use an extension this installation has
+// turned off.
 //
 // IT IS AN ERROR AND NOT A STATUS because the caller's next move is not "poll", it is "ask a
-// person": the flag lives in config.toml, so turning it on is a write that survives a
-// restart, and no amount of waiting changes it. The text therefore names the two doors a human
-// actually has (the WebUI panel, the file) rather than the mechanism — a model that is told
-// "disabled" without being told what to say spends the turn guessing.
-var ErrDisabled = errors.New("this extension is DISABLED (its config.toml says enabled = false), so nothing is " +
+// person": the answer is a file that survives a restart, and no amount of waiting changes
+// it. The text therefore names the one door a human actually has (the WebUI panel) and where
+// the answer is kept, rather than the mechanism — a model that is told "disabled" without
+// being told what to say spends the turn guessing.
+var ErrDisabled = errors.New("this extension is DISABLED (this installation turned it off), so nothing is " +
 	"running and nothing will start on demand. ENABLING IT IS A PERSON'S ACTION, not something a call can do: " +
-	"the flag is a key in the document, and it has to survive a restart. Ask the operator to enable it — the " +
-	"Extensions panel in the WebUI, or `enabled = true` in ext:<name>/config.toml — and `ls ext` will show " +
-	"it as available afterwards. Use a different extension meanwhile.")
+	"the answer is kept outside the package, so it survives an upgrade. Ask the operator to enable it — the " +
+	"Extensions panel in the WebUI, which writes ext:<name>/state.toml — and `ls ext` will show it as " +
+	"available afterwards. Use a different extension meanwhile.")
 
 // ErrExists reports a name collision, so a batch caller can present it as a
 // per-name outcome without re-reading the store.
@@ -157,6 +157,16 @@ func (s *Store) Load(name string) (*Extension, error) {
 	// somebody saying "none", and it is non-nil precisely so this line can tell.
 	if e.Allow == nil {
 		e.Allow = DerivedAllow(e)
+	}
+	// THIS INSTALLATION'S ANSWER WINS OVER THE PACKAGE'S DEFAULT, applied here so every
+	// reader of IsEnabled — the reconciler, the listing, the refusals — sees one value.
+	// The template may say `enabled = false` as its author's opinion about a fresh
+	// install; a person turning it on for this machine is a different statement, and it
+	// lives in state.toml so that a package upgrade cannot take it away.
+	if st, stErr := s.State(name); stErr == nil {
+		if st.Enabled != nil {
+			e.Enabled = st.Enabled
+		}
 	}
 	if err := e.Validate(); err != nil {
 		// A template that no longer validates is reported rather than silently
@@ -503,10 +513,28 @@ func (s *Store) Save(e *Extension) error {
 	if err := s.save(e); err != nil {
 		return err
 	}
+	// THE SWITCH GOES TO ITS OWN FILE, and it goes from HERE rather than from the
+	// callers: Save is the one door every write passes through, so a path that
+	// forgot to call the state writer would silently drop a person's answer.
+	if err := s.saveNamedEnabled(e); err != nil {
+		return err
+	}
 	// ANNOUNCED WITHOUT ANY LOCK HELD: the subscriber reads the template back through
 	// this same store, and a callback under a lock is what this file must never do.
 	s.notifyChange(e.Name)
 	return nil
+}
+
+// saveNamedEnabled records the switch when THIS call chose it.
+//
+// IT IS SEPARATE FROM Save BECAUSE IT IS A DIFFERENT FILE. The template is the
+// package's; the answer is this installation's; a write that carried both would put
+// them back in one document, which is what state.toml exists to prevent.
+func (s *Store) saveNamedEnabled(e *Extension) error {
+	if !e.enabledNamed {
+		return nil
+	}
+	return s.SetEnabled(e.Name, e.IsEnabled())
 }
 
 // refuseHoledTemplate is the one rule both struct-shaped writes share: a hole is a
@@ -607,7 +635,14 @@ func (s *Store) save(e *Extension) error {
 	if err := e.Validate(); err != nil {
 		return err
 	}
+	// THE SWITCH IS NOT MARSHALLED. A struct write reaches here only for a new
+	// extension, and `enabled` in that file would be this installation's answer
+	// written into the package's recipe — the exact coupling state.toml removes.
+	// It is read back from config.toml for templates that already carry it.
+	held := e.Enabled
+	e.Enabled = nil
 	data, err := toml.Marshal(e)
+	e.Enabled = held
 	if err != nil {
 		return fmt.Errorf("marshal extension: %w", err)
 	}
@@ -641,6 +676,9 @@ func (s *Store) remove(p string) error {
 	// same name inherit a stranger's hosts — and a host list is the one thing here a
 	// user cannot re-derive from the template.
 	_ = fsutil.Retry(func() error { return os.Remove(filepath.Join(filepath.Dir(p), LocalFileName)) })
+	// SO DOES THE SWITCH, and for the same reason: an extension re-installed under a
+	// name that was parked before must come up, not inherit a stranger's "off".
+	_ = fsutil.Retry(func() error { return os.Remove(filepath.Join(filepath.Dir(p), StateName)) })
 	// Best effort: leftover empty dirs are harmless, but a directory holding an
 	// unrelated file must not be swept away by a delete.
 	_ = os.Remove(filepath.Dir(p))

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +24,18 @@ import (
 // extensionTestHandler stands up the panel's full backing stack: a loopback SSH
 // server, a session manager, both stores and a running reconciler, so the
 // endpoints answer with real state rather than a stub.
+// extStatePath is where an extension's local switch lives. The store owns the
+// directory; a test that joined the path by hand would keep passing after the layout
+// moved, and the assertion is about a file, so it has to name that file the same way.
+func extStatePath(t *testing.T, h *Handler, name string) string {
+	t.Helper()
+	dir, err := h.Extensions.Store().Dir(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, extensions.StateName)
+}
+
 func extensionTestHandler(t *testing.T) *Handler {
 	t.Helper()
 	srv := sshserver.New()
@@ -527,6 +541,12 @@ func TestExtensionUpdate(t *testing.T) {
 // list) and a field a newer termcp wrote. Writing the struct back deleted them, and
 // added `rows = 0` plus a preset notes paragraph the author never wrote — silently, on
 // one click.
+//
+// AND THE SWITCH ITSELF IS NO LONGER THE DOCUMENT'S. An extension distributed from a
+// repository has its config.toml under version control: a local answer written there
+// would show up as a modification, be lost by the next pull, and be pushed back to the
+// package as a change. So this asserts the file is BYTE-IDENTICAL after the click, and
+// that the answer landed in state.toml.
 func TestExtensionToggleKeepsTheAuthorsDocument(t *testing.T) {
 	h := extensionTestHandler(t)
 	mux := http.NewServeMux()
@@ -545,16 +565,24 @@ func TestExtensionToggleKeepsTheAuthorsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := string(raw)
-	for _, want := range []string{"[dsh]", `plugins = ["a"]`, "enabled = true"} {
-		if !strings.Contains(after, want) {
-			t.Errorf("the toggle lost %q:\n%s", want, after)
-		}
+	if string(raw) != src {
+		t.Errorf("the toggle rewrote the package's document:\n--- before ---\n%s\n--- after ---\n%s", src, raw)
 	}
-	for _, unwanted := range []string{"rows", "cols", "notes"} {
-		if strings.Contains(after, unwanted) {
-			t.Errorf("the toggle invented %q:\n%s", unwanted, after)
-		}
+	// THE ANSWER IS SOMEWHERE, or the click did nothing: the switch has to survive a
+	// restart, and the file it lives in is the one this asserts on.
+	ext, err := h.Extensions.Store().Load("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ext.IsEnabled() {
+		t.Errorf("the toggle wrote nothing that makes the extension enabled")
+	}
+	state, err := os.ReadFile(extStatePath(t, h, "demo"))
+	if err != nil {
+		t.Fatalf("reading the state the toggle wrote: %v", err)
+	}
+	if !strings.Contains(string(state), "enabled = true") {
+		t.Errorf("state.toml does not say enabled = true:\n%s", state)
 	}
 }
 
@@ -965,13 +993,13 @@ func TestExtensionsTOMLViewRoutes(t *testing.T) {
 }
 
 // THE OFF DIRECTION IS THE ONE THAT HAS TO STICK. The panel's switch is the only door a
-// person has for parking an extension — the CLI has no verb for it, and `enabled` is a key
-// in the document, so "off" is a write that has to survive a restart. A test that only
-// clicked ON would pass while the OFF click silently did nothing, which is the worst shape
-// for a switch: the panel shows it off and the reconciler keeps the process running.
+// person has for parking an extension — the CLI has no verb for it — so "off" is a write
+// that has to survive a restart. A test that only clicked ON would pass while the OFF
+// click silently did nothing, which is the worst shape for a switch: the panel shows it
+// off and the reconciler keeps the process running.
 //
-// It also pins that OFF does not rewrite the author's file: this is the same difference-only
-// path, and a disable that dropped an unmodelled table would be a one-click data loss.
+// It also pins that OFF does not rewrite the author's file: the answer belongs to this
+// installation, and the package's document is left byte-for-byte as it shipped.
 func TestExtensionToggleOffKeepsTheAuthorsDocument(t *testing.T) {
 	h := extensionTestHandler(t)
 	mux := http.NewServeMux()
@@ -990,14 +1018,15 @@ func TestExtensionToggleOffKeepsTheAuthorsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := string(raw)
-	if !strings.Contains(after, "enabled = false") {
-		t.Errorf("the switch wrote no `enabled = false`, so the next start brings it back:\n%s", after)
+	if string(raw) != src {
+		t.Errorf("parking the extension rewrote the package's document:\n--- before ---\n%s\n--- after ---\n%s", src, raw)
 	}
-	for _, want := range []string{"[dsh]", `plugins = ["a"]`} {
-		if !strings.Contains(after, want) {
-			t.Errorf("parking the extension lost %q:\n%s", want, after)
-		}
+	state, err := os.ReadFile(extStatePath(t, h, "parkme"))
+	if err != nil {
+		t.Fatalf("reading the state the toggle wrote: %v", err)
+	}
+	if !strings.Contains(string(state), "enabled = false") {
+		t.Errorf("the switch wrote no `enabled = false`, so the next start brings it back:\n%s", state)
 	}
 	// AND THE STORE AGREES, which is what the reconciler reads: a written key nobody parses
 	// is a switch that does nothing.

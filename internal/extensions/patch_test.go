@@ -53,7 +53,7 @@ func configOf(t *testing.T, st *Store, name string) string {
 func TestAnUpdateKeepsWhatTheBuildDoesNotModel(t *testing.T) {
 	st := NewStore(t.TempDir())
 	src := `target = "internal"
-enabled = false
+resident = false
 paths = ["/tmp"]
 
 [dsh]
@@ -64,10 +64,10 @@ hooks = ["tools/pre-execute"]
 		t.Fatal(err)
 	}
 
-	anUpdate(t, st, "demo", map[string]any{"enabled": true})
+	anUpdate(t, st, "demo", map[string]any{"resident": true})
 
 	after := configOf(t, st, "demo")
-	for _, want := range []string{"[dsh]", "plugins = [\"a\"]", "tools/pre-execute", "enabled = true"} {
+	for _, want := range []string{"[dsh]", "plugins = [\"a\"]", "tools/pre-execute", "resident = true"} {
 		if !strings.Contains(after, want) {
 			t.Errorf("the update lost %q:\n%s", want, after)
 		}
@@ -79,11 +79,11 @@ hooks = ["tools/pre-execute"]
 // it has its own test because its cause was a different line.)
 func TestAnUpdateWritesNoFieldTheCallerDidNotAskFor(t *testing.T) {
 	st := NewStore(t.TempDir())
-	if err := st.SaveTemplate("demo", []byte("target = \"internal\"\nenabled = false\npaths = [\"/tmp\"]\n")); err != nil {
+	if err := st.SaveTemplate("demo", []byte("target = \"internal\"\nresident = false\npaths = [\"/tmp\"]\n")); err != nil {
 		t.Fatal(err)
 	}
 
-	anUpdate(t, st, "demo", map[string]any{"enabled": true})
+	anUpdate(t, st, "demo", map[string]any{"resident": true})
 
 	after := configOf(t, st, "demo")
 	for _, unwanted := range []string{"rows", "cols", "allow"} {
@@ -91,7 +91,7 @@ func TestAnUpdateWritesNoFieldTheCallerDidNotAskFor(t *testing.T) {
 			t.Errorf("the update invented %q:\n%s", unwanted, after)
 		}
 	}
-	if !strings.Contains(after, "enabled = true") {
+	if !strings.Contains(after, "resident = true") {
 		t.Errorf("the update did not write the field it was asked for:\n%s", after)
 	}
 }
@@ -139,7 +139,7 @@ func TestAnUpdateStillRefusesATemplateWithHoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := DocMap(ext)
-	if err := ApplyArgs(ext, map[string]any{"enabled": true}, true); err != nil {
+	if err := ApplyArgs(ext, map[string]any{"resident": true}, true); err != nil {
 		t.Fatal(err)
 	}
 	err = SaveUpdate(st, ext, before)

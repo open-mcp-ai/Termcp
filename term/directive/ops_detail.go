@@ -1872,7 +1872,9 @@ this build, so a key from a newer termcp survives an edit.
   target = "internal"        the connection everything travels through (default internal)
   targets = [{host = "pi"}]  several machines: one row, one status, one set of handles each
   description = "..."        one line, for the list
-  enabled = false            a parked template: holds nothing, starts nothing
+  enabled = false            a package's DEFAULT for this key (see below): a fresh
+                             install obeys it, and a person turning it on or off
+                             afterwards writes ext:<name>/state.toml instead
   mode = "pipe" | "pty"      a program spoken to over a pipe, or an interactive terminal
   command, args              what to run, args as a TOML array of strings
   url, [headers]             an HTTP MCP endpoint instead of a program, plus its headers
@@ -1937,6 +1939,15 @@ So the document is the write, and it is written byte for byte:
   edit ext k8s --old-text $1 --new-text $2          change ONE place, keep the rest
 Three words, one file. What comes back from get is what edit accepts — so the loop is
 read, change the text, send it back, and nothing else in the file moves.
+
+ONE ANSWER IS NOT IN THE DOCUMENT: whether this installation runs it. It lives in
+ext:<name>/state.toml, which the WebUI's switch writes and nothing else does, and it is
+what makes a package distributed through a git repository safe to update: config.toml is
+the package's file (a pull replaces it, a push publishes it), so a local on/off written
+there would be lost by the pull and pushed back as a change. The rule is the one above —
+the package's enabled key is its DEFAULT for a fresh install, and a person's answer, once
+given, wins in both directions. An installation that has never touched the switch has no
+state.toml at all, and deleting it is how you go back to the package's default.
 
 --old-text/--new-text IS THE SHORTER HALF OF THAT LOOP, for a change you can name. It is
 the same pair the file verbs take, with the same rule: the old text must appear EXACTLY
