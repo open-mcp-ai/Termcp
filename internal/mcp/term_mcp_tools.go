@@ -286,8 +286,11 @@ func (s *Server) mcpToolList(ctx context.Context, stmt directive.Statement, h *j
 	if !ok {
 		return s.frameReply(ctx, stmt, h, reply, win)
 	}
-	return renderToolTable(stmt, tools, peerAddress(h.sessionID, h.kind, h.index),
-		stmt.Target+" "+h.kind+":"+h.index, tool)
+	addr := peerAddress(h.sessionID, h.kind, h.index)
+	// THE FOURTH ARGUMENT IS THE SPELLING THE CALLER USED, not the resolved one: this path
+	// already echoed `stmt.Target mcp:N`, so `get ext:notes tools` keeps saying `ext:notes`
+	// and the volatile address stays where it belongs — in the address column, not in a hint.
+	return renderToolTable(stmt, tools, addr, stmt.Target+" "+h.kind+":"+h.index, tool)
 }
 
 // toolEntry is one row of a peer's tools/list answer.

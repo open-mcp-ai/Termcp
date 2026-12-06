@@ -161,7 +161,7 @@ func (s *Server) extStdioToolList(ctx context.Context, stmt directive.Statement,
 			"Path": stmt.Path, "Hint": "this is not a tools/list answer; `read " + handle + " --frame` shows the frames as they arrive",
 		}, Body: reply}
 	}
-	return renderToolTable(stmt, tools, handle, handle, tool)
+	return renderToolTable(stmt, tools, handle, stableRef(stmt, handle), tool)
 }
 
 // extStdioAsk sends one request and waits for its answer.

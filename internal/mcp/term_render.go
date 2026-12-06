@@ -298,7 +298,7 @@ func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
 		// rule the line exists for is "this address is live, take it from here", and a
 		// dash is not an address.
 		if isLiveHandle(handle) {
-			if next := s.extNextCall(handle); next != "" {
+			if next := s.extNextCall(name, handle); next != "" {
 				b.WriteString("    → " + next + "\n")
 			}
 		}
@@ -329,9 +329,10 @@ func (s *Server) lsExtSummary(items []any) string {
 			continue
 		}
 		handle := getString(item, "session_id", "")
+		name := getString(item, "name", "")
 		if shell := getString(item, "shell_id", ""); shell != "" {
 			handle = s.addressOf(getString(item, "session_id", ""), shell)
-		} else if peer := s.extPeerHandleOf(getString(item, "session_id", ""), getString(item, "name", "")); peer != "" {
+		} else if peer := s.extPeerHandleOf(getString(item, "session_id", ""), name); peer != "" {
 			handle = peer
 		}
 		if !isLiveHandle(handle) {
@@ -341,7 +342,7 @@ func (s *Server) lsExtSummary(items []any) string {
 		// repeated the guess — `mcp:` meant the tool table, everything else meant a raw
 		// frame — and a stdio MCP extension's handle carries no suffix, so the trailer
 		// invited the frame its own row had just stopped inviting.
-		return "\nnext: " + s.extNextCall(handle) + "   (an address is live: re-run `ls ext` after opening or closing one)\n"
+		return "\nnext: " + s.extNextCall(name, handle) + "   (that is the LIVE address: it is renumbered when the extension restarts, so the `ext:<name>` form is the one to write down)\n"
 	}
 	return ""
 }
@@ -652,7 +653,7 @@ func isLiveHandle(handle string) bool {
 // and told every bare channel to "handshake first", so a stdio MCP extension's own row
 // invited the one call its notes say not to make. The kind is asked of the registry, which
 // already answers this question for `call` and `get`.
-func (s *Server) extNextCall(handle string) string {
+func (s *Server) extNextCall(name, handle string) string {
 	switch {
 	case strings.Contains(handle, " mcp:") || strings.Contains(handle, " jrpc:") || strings.Contains(handle, " cdp:"):
 		kind := "mcp"
@@ -662,6 +663,21 @@ func (s *Server) extNextCall(handle string) string {
 			kind = "cdp"
 		}
 		if kind == "mcp" {
+			// THE STABLE SPELLING FIRST, THE LIVE ADDRESS SECOND.
+			//
+			// This line used to hand out only the handle — a session id and a peer number —
+			// which is exactly the address `help ext` tells the reader NOT to write down,
+			// because a restart renumbers it. A witness run measured the cost: the page the
+			// guide calls the capability hub taught the volatile form, the durable one lived
+			// on a page the reader had to guess to ask for, and it took two extra turns to
+			// find `ext:<name>` while holding a working-but-expiring address.
+			//
+			// The handle stays, because it works right now and this row is about right now —
+			// it is named as the LIVE address rather than as the thing to remember.
+			if name != "" {
+				return "get ext:" + name + " tools   ·   call ext:" + name + " <tool>   (args:[{…}]; " +
+					"live address: " + handle + ")"
+			}
 			return "get " + handle + " tools   ·   call " + handle + " <tool>   (args:[{…}])"
 		}
 		if kind == "cdp" {
@@ -670,8 +686,14 @@ func (s *Server) extNextCall(handle string) string {
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: it answers only after the peer handshakes)"
 	case strings.Contains(handle, ":"):
 		if s.stdioMCPChannel(handle) != "" {
+			if name != "" {
+				return "get ext:" + name + " tools   ·   call ext:" + name + " <tool>   (args:[{…}]; " +
+					"live address: " + handle + ")"
+			}
 			return "get " + handle + " tools   ·   call " + handle + " <tool>   (args:[{…}])"
 		}
+		// A PTY EXTENSION HAS NO TOOL TABLE, so the name form does not exist for it: what
+		// a caller does next is type into a channel, and only the handle says which.
 		return "call " + handle + " '<json-rpc frame>'   (a pipe: handshake first; idle closes it and the index can drift)"
 	default:
 		return "run " + handle + " <idx> $1   ·   read " + handle + " <idx> --tail 40"

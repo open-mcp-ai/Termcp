@@ -154,6 +154,25 @@ func (s *Server) extAddressRefusal(ctx context.Context, stmt directive.Statement
 	return nil
 }
 
+// stableRef is the address a HINT should teach: the `ext:<name>` form the caller itself used,
+// when it used one, and the concrete handle otherwise.
+//
+// THE REPLY MUST NOT TEACH WHAT THE REQUEST JUST AVOIDED. `get ext:notes tools` resolves to a
+// session id and a peer number, and the table it returns used to end with `-> get
+// eeec9b6265b0 mcp:1 tools list_notes` — the volatile spelling, printed by the very call that
+// asked for the stable one. A witness run reported it as the way a reader ends up writing
+// down an address that expires. Echoing the caller's own spelling costs a word split and
+// cannot go stale.
+func stableRef(stmt directive.Statement, resolved string) string {
+	fields := strings.Fields(stmt.Path)
+	if len(fields) >= 2 {
+		if name, ok := extNameFromTarget(fields[1]); ok {
+			return ExtPrefix + name
+		}
+	}
+	return resolved
+}
+
 // extDisabledReason is the human-facing sentence for a parked extension, kept in one place
 // so the three doors that can meet it (`open ext`, `call ext:<name>`, `retry`) say the same
 // thing.
