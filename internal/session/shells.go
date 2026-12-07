@@ -166,12 +166,22 @@ func (s *Session) createChildShell(command string, args []string, line, pty bool
 	// what the old lock bought, expressed as a state transition instead of a critical
 	// section: the flag is set before the decision to close is made, so an open that
 	// started earlier always sees it here.
+	//
+	// THE GATE: this re-check and the reader registration at the end of this block are
+	// ONE step against the DEAD transition. The store read above and the WaitGroup Add
+	// inside startReaders used to be two, and markDead could set closing and sample the
+	// counter between them — leaving an Add on the far side of a Wait that had already
+	// seen zero, which is undefined and which the race detector reports. The section is
+	// memory only (no I/O, no callbacks); the callback follows after the token returns.
+	s.enterReaders()
 	if s.closing.Load() || s.closeLater.Load() {
+		s.leaveReaders()
 		_ = execSession.Close()
 		return nil, fmt.Errorf("%w: a deferred close (`close --later`) was requested while this channel was opening", ErrClosing)
 	}
 	running = s.liveStatus() == api.SessionRunning
 	if !running {
+		s.leaveReaders()
 		_ = execSession.Close()
 		return nil, fmt.Errorf("session has exited")
 	}
@@ -214,6 +224,7 @@ func (s *Session) createChildShell(command string, args []string, line, pty bool
 	s.shells.Store(id, cs)
 	s.shellHistory.Store(id, cs.Info())
 	cs.startReaders()
+	s.leaveReaders()
 	s.notifyChildChange()
 
 	slog.Debug("child shell created", "parent_id", s.ID, "child_shell_id", id)
