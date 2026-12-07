@@ -877,7 +877,7 @@ What it can do is show you. The reply is the terminal's own bytes, so a line tha
 eaten comes back with the prompt's output around it instead of the command's: if you
 see your own text answered by the other program, it was input, not a command. Check
 the echo when a reply makes no sense, and send the matching key (key <channel>
-ctrl-c, ctrl-d) or write the answer deliberately.
+ctrl+c, ctrl+d) or write the answer deliberately.
 
 THE INTERFACE IS IMPRECISE, AND THAT IS THE INTERFACE — not a defect waiting to be
 fixed. There is no precise state to ask for: a person at the same screen cannot tell
@@ -1278,8 +1278,9 @@ address column holds an address, and an address may itself contain a space
 wrong and sometimes cuts a handle in half. The shape was already right; only the
 rendering stood between the caller and it.
 
-THE COLUMNS ARE NAME, STATE, ADDRESS, NOTES, and a dash is a fact rather than a blank:
-it means there is nothing of that kind to report. On ` + "`ls ext`" + ` an extension that is not
+THE COLUMNS ARE NAME, STATE, MODE, ADDRESS, AGE and NOTES, and a row carries the ones its
+node has: a session has no mode, and a channel has no note unless something happened to it.
+A dash is a fact rather than a blank: it means there is nothing of that kind to report. On ` + "`ls ext`" + ` an extension that is not
 mounted has no address, so its column is a dash and its next call is ` + "`open ext <name>`" + ` —
 the row that does carry an address is the one ` + "`call`" + `, ` + "`get … tools`" + ` and the extension's
 own tool form accept verbatim.
