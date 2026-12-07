@@ -247,6 +247,10 @@ func (r *Reconciler) Forget(name string) {
 }
 
 // closeUnnamedGroups closes every connection no state names any more.
+//
+// A GROUP MID-DIAL IS MARKED, NOT CLOSED AND NOT FORGOTTEN. It names no session yet,
+// so there is nothing here to close; deleting it is what leaked the connection the
+// dial was about to make. The attempt closes what it built instead.
 func (r *Reconciler) closeUnnamedGroups() {
 	var groups []*extGroup
 	r.groups.Range(func(_, v any) bool {
@@ -255,6 +259,10 @@ func (r *Reconciler) closeUnnamedGroups() {
 	})
 	for _, g := range groups {
 		if r.groupNamed(g.key) {
+			continue
+		}
+		if g.dialing.Load() != nil {
+			g.abandoned.Store(true)
 			continue
 		}
 		r.closeGroup(g)
