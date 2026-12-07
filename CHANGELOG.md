@@ -66,6 +66,69 @@
 
 ### 修复
 
+- **`help run` taught a key spelling the parser refuses.** It said `key <channel> ctrl-c,
+  ctrl-d`; `key` accepts `ctrl+c, ctrl+d` and answers `unknown key "ctrl-c"` for the other.
+  The page a caller reads to unstick a foreground program was the page that sent it to a
+  refusal — the same class as the frame spellings above, and the last one in the tree.
+
+- **`ls --json` and `ls --tools` are refused where they change nothing.** Both belong to
+  `ls ext`, and both were accepted and ignored on every other listing: `ls --json` answered
+  prose to a caller waiting for JSON, which is exactly the "a flag that parses and does
+  nothing" the same page says it refuses (`read --all` is `unknown flag for read`).
+
+- **`help reply` says when `Completion` is absent, and lists `Status` and `Expanded`.**
+  The header table defined `Completion` as "the shell printed its prompt: the line
+  finished", which reads as a promise it is always there — a pty `run` never produces it,
+  and its absence means the state is unknown. Two headers a caller sees in replies
+  (`Status` / `Exit-Code` on a one-shot, `Expanded` on a `dry_run`) appeared in no table.
+
+- **A zero channel index is told where the counting starts.** `<session>:0` reads as "the
+  first channel" to anyone counting from zero, and a handle whose index is 0 names the
+  session — so the lookup fell through to `Shell 'x:0' not found`, a 404 about a name the
+  caller believes it copied correctly. The refusal now says the indexes start at 1 and
+  names the channel that exists.
+
+- **`help ls` names the columns a row actually has.** The legend said NAME, STATE, ADDRESS,
+  NOTES; a row also carries MODE and AGE, and a session row has no mode.
+
+- **`dry_run` is honoured by the one-call shortcut.** `{"run": "…", "dry_run": true}` executed:
+  the shortcut branches off before the DSL's dry-run path, so the branch that returns without
+  running was never reached. That made "check this dangerous command first" the act of running
+  it — the header `help reply` defines as "validated and not executed" was simply absent.
+
+- **An image the budget withheld now says so, and says what to raise.** Dropping it was silent,
+  so "the budget took the picture" and "this client does not render image blocks" looked
+  identical: one folded placeholder. A tool whose description promises a native image block
+  could only ever return an icon at the default 32768. The reply now carries a `Media:` header
+  naming the type, the base64 length, the limit it did not fit in, and the `total_bytes_limit`
+  that would carry it.
+
+- **A revived peer says it was revived.** `mcp:N` is a handle rather than a pointer into a live
+  table: using one whose connection died rebuilds it under the same number. The caller could not
+  see that happen — a process that was not running started answering, and nothing in the reply
+  said "this is one I just started". For an extension that matters: the new process has none of
+  the old one's memory, and a caller that does not know will trust state that is gone.
+
+- **`read <dir>` reports the depth it used.** Listing walked five levels while every page said
+  one, because the listing used the search depth and the listing depth had been dead code since
+  it was written; the reply also promised a page limit that had been removed. `--bytes` was
+  accepted and dropped outside one shape — `read <s> file <p> --offset 3 --bytes 5` answered
+  twenty bytes. Both now agree with what the flags say.
+
+- **A frame the peer sends while a `call` is in flight is published, not just stored.** Whoever
+  reads a frame is the only one who sees it — reading moves the cursor — and the pump is not the
+  only reader: a `call` waiting for its own id reads the same bytes, and so does `read --frame`.
+  So a notification that arrived during a call reached exactly one caller and fell out of the
+  event stream for every subscriber. Publication now happens where the frame leaves the stream.
+
+- **A Stop that lands while an extension is still coming up no longer leaves its connection open.**
+  The sweep that closes connections nothing names could only close what a group already held — and
+  a group that is still dialling holds nothing — so it dropped the group instead, and the dial
+  completed into a connection nothing named and nothing held. It stayed for the life of the
+  process, holding a channel nobody had asked for. The group is marked now, and the attempt closes
+  what it built. Caught by the test for the same race: three failures in six runs under
+  `-race -cpu=1`.
+
 - **A frame taken from `args` keeps the JSON types the caller wrote.** The route above rebuilt
   the frame from the substitution table, which holds every value as text — and text cannot tell
   the string `"2.0"` from the number `2.0`. So `args: {"jsonrpc":"2.0","id":1,"method":"tools/list"}`
