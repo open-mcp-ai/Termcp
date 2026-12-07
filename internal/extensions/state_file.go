@@ -143,6 +143,37 @@ func enabledWithState(ext *Extension, st localState) bool {
 	return ext.IsEnabled()
 }
 
+// EnabledState answers "is this extension switched on here" WITHOUT requiring the
+// template to load, which is the whole reason it exists.
+//
+// `enabled` is a fact about this machine, kept in state.toml, and it is the one thing
+// a person must be able to change about a package this build cannot read: that is
+// exactly the card they want to park. Asking the loaded extension was a dead end —
+// Load fails on a template with no capability or no target, so the panel reported the
+// switch as off whatever the files said, and the write that would have turned it off
+// 404'd on the same Load.
+//
+// The precedence is enabledWithState's — this installation first, the package's own
+// answer as the default — but the package's answer comes from a PARSE rather than a
+// build: the failures that get here are in validation (no capability, no target, a
+// [[targets]] entry with no host), and the field is readable anyway. A template that
+// does not even parse, or that is not there, has said nothing, and saying nothing
+// means on.
+func (s *Store) EnabledState(name string) bool {
+	if st := s.stateOf(name); st.Enabled != nil {
+		return *st.Enabled
+	}
+	raw, err := s.Template(name)
+	if err != nil {
+		return true
+	}
+	ext, err := Parse(raw)
+	if err != nil {
+		return true
+	}
+	return ext.IsEnabled()
+}
+
 // stateOf is State with the error folded away for the callers that only need the answer:
 // a broken state file must not take the whole listing down, and the extension's own
 // status already reports what went wrong.

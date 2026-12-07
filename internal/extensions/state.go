@@ -65,6 +65,21 @@ type extStateData struct {
 	idleLimit time.Duration
 	lastUse   time.Time
 
+	// stopped is "a person pressed Stop just now", and it is RUNTIME ONLY: it is
+	// not a file, it does not survive a restart, and the next ASK clears it (Acquire,
+	// Retry, or the switch coming back on) — an edit does not, because an author
+	// fixing a typo did not ask for anything to run. It is a third thing beside the
+	// two that already exist, and the three are not variants of one another:
+	//
+	//   - enabled = false in state.toml is PERSISTENT and covers every host: the
+	//     extension holds nothing and nothing may ask for it.
+	//   - Release is the caller giving its own instance back; the reconciler is free
+	//     to bring the extension up again the moment somebody asks.
+	//   - stopped is this session saying "keep it down" — the reconciler's walk must
+	//     not start it, which is the one thing Release cannot express for a resident
+	//     or forwarding extension, because that walk is exactly what brings it back.
+	stopped bool
+
 	// restarts counts the times this extension came back up AFTER going down, and
 	// downSince marks that it is currently down (issue #325). Counting recoveries
 	// needs both: a bring-up while it was already up is a reuse, not a restart, and
@@ -165,6 +180,22 @@ func (st *extState) setRun(ctx context.Context) {
 
 func (st *extState) setLazy(lazy bool, limit time.Duration) {
 	st.update(func(d *extStateData) { d.lazy, d.idleLimit = lazy, limit })
+}
+
+// setStopped records "a person pressed Stop", which the walk reads to decide whether
+// it may start this extension. It is cleared by every ask, so Stop is a pause rather
+// than a second switch.
+func (st *extState) setStopped(v bool) {
+	st.update(func(d *extStateData) { d.stopped = v })
+}
+
+// isStopped reports whether a person asked for this extension to stay down.
+func (st *extState) isStopped() bool { return st.load().stopped }
+
+// clearStopped is the ask undoing a Stop: a caller that wants this extension now
+// outranks the pause, and the walk is free to bring it up again.
+func (st *extState) clearStopped() {
+	st.update(func(d *extStateData) { d.stopped = false })
 }
 
 // setIdleLimit records the window without touching anything else, for the calls
@@ -1001,6 +1032,7 @@ func (st *extState) snapshot() Status {
 		ShellID:   d.shellID,
 		Lazy:      d.lazy,
 		Instances: len(d.extra),
+		Stopped:   d.stopped,
 	}
 	// THE CHANNEL REPORTED IS ONE THE CALLER CAN DRIVE. For a template with its own
 	// channel that is the reconciler's; for an on-demand extension it is the instance
