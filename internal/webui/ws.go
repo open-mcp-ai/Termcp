@@ -218,7 +218,11 @@ func (c *uiWS) enqueueSessions() {
 	if c.h.Extensions != nil {
 		// The right panel renders from the same frame, so a status transition is
 		// one round trip: the signal arrives, the tab re-reads this payload.
-		if rows := summarizeExtensions(c.h.Extensions); rows != nil {
+		//
+		// THE ROWS COME FROM THE HANDLER, NOT FROM A FRESH FOLD: the signal named the
+		// extension that moved and the handler dropped that one row, so this builds
+		// the frame from what is still true and reads only the template that is not.
+		if rows := c.h.extensionRows(); rows != nil {
 			payload["extensions"] = rows
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/BurntSushi/toml"
@@ -45,24 +46,84 @@ var ErrExists = errors.New("extension already exists")
 // only reason the split exists is that one of them is replaced when the extension is
 // upgraded and the other must survive that.
 type Store struct {
-	dataDir  string
-	onChange atomic.Value // func(name string), fired after Save/Delete/Rename
+	dataDir string
+
+	// onChange holds the subscribers, in the order they arrived, and it is a LIST
+	// because a write is now interesting to two readers for two reasons: the runtime
+	// has to reconcile the template, and anything that cached what it read has to stop
+	// serving it. One slot would have made the second subscriber silently replace the
+	// first, which is the kind of failure that shows up as "the panel is stale" months
+	// later. Calls happen OUTSIDE any lock — a subscriber does work.
+	//
+	// IT IS AN IMMUTABLE SNAPSHOT BEHIND AN ATOMIC POINTER: registration copies the
+	// slice and swaps it in, notification loads and calls. A reader never sees a
+	// half-built list, and no lock is needed to say so.
+	subs atomic.Pointer[[]func(name string)]
+
+	// written counts the writes that reached each name, and it is what a subscriber
+	// that caches what it read can tell "did this move" by.
+	//
+	// WHY A COUNT AND NOT THE NOTIFICATION. notifyChange is the reconciler's signal:
+	// it says "this template may need work", and a write that leaves the runtime
+	// exactly as it was is deliberately not news there (Sync only announces a status
+	// it actually changed). But the template's TEXT changed, and the panel renders
+	// that text — so a caller that cached the parsed file would keep showing the old
+	// description while the store held the new one, and nothing would ever say
+	// otherwise. Counting here is the cheap half: a map of uint64 under one short
+	// lock, read once per frame per name, and no syscall.
+	written sync.Map // name string -> *atomic.Uint64
 }
 
-// SetOnChange registers a callback fired after a template changes, naming it.
+// AddOnChange registers a callback fired after a template changes, naming it.
 //
 // THE NAME IS THE POINT. Without it the only thing a subscriber can do is list the
 // whole store and compare it against what it holds — a walk, in other words, with a
 // diff in place of a clock. With it, the write says which template moved, and the
 // runtime does exactly that template.
-func (s *Store) SetOnChange(fn func(name string)) {
-	s.onChange.Store(fn)
+func (s *Store) AddOnChange(fn func(name string)) {
+	if fn == nil {
+		return
+	}
+	// Copy-on-write: the swap is the only mutation, so a notification already
+	// iterating the previous slice keeps a complete one.
+	for {
+		old := s.subs.Load()
+		next := make([]func(string), 0, 1)
+		if old != nil {
+			next = append(next, (*old)...)
+		}
+		next = append(next, fn)
+		if s.subs.CompareAndSwap(old, &next) {
+			return
+		}
+	}
 }
 
 func (s *Store) notifyChange(name string) {
-	if fn, _ := s.onChange.Load().(func(string)); fn != nil {
+	if name != "" {
+		v, _ := s.written.LoadOrStore(name, new(atomic.Uint64))
+		v.(*atomic.Uint64).Add(1)
+	}
+	subs := s.subs.Load()
+	if subs == nil {
+		return
+	}
+	for _, fn := range *subs {
 		fn(name)
 	}
+}
+
+// WriteCount reports how many writes have reached this name since the process
+// started. It is the only way to ask "has this template changed" without reading it,
+// and it is what the WebUI's panel compares a cached row against.
+//
+// A NAME WITH NO COUNT HAS NO COUNT OF ZERO, which is the right answer for a
+// template nobody has written: the caller's cache is empty too.
+func (s *Store) WriteCount(name string) uint64 {
+	if v, ok := s.written.Load(name); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
 }
 
 // NewStore returns a Store rooted at dataDir, made absolute when that succeeds.
@@ -131,14 +192,60 @@ func (s *Store) Exists(name string) bool {
 // what lets the reconciler report "still needs a value for {{targets}}" instead of
 // starting something that cannot work.
 func (s *Store) Load(name string) (*Extension, error) {
-	template, err := s.Template(name)
+	template, values, err := s.read(name)
 	if err != nil {
 		return nil, err
+	}
+	return s.build(name, template, values)
+}
+
+// LoadWithHoles is Load plus the holes the template asks this installation for.
+//
+// IT EXISTS BECAUSE THE LISTING READ EVERY EXTENSION THREE TIMES. Status() loads the
+// extension, the panel's summary loads it again for the counts, and Holes() reads the
+// same two files a third time — so one frame over 150 templates opened 450 file
+// pairs and re-parsed 150 documents twice over, for one list. Measured at 76ms per
+// frame per open tab, on a box where the same list costs 8ms when each file is read
+// once.
+//
+// The two answers are the same read: Holes is computed from the template and the
+// values, which is exactly what Load starts from. So the pair is returned together and
+// the caller that wants both pays once.
+func (s *Store) LoadWithHoles(name string) (*Extension, []Hole, error) {
+	template, values, err := s.read(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	// THE HOLES ARE COMPUTED FIRST, and from the raw bytes: a template with an unfilled
+	// hole does not load at all (build says so and names them), so asking the built
+	// extension would answer "no holes" precisely when the answer matters most.
+	holes, hErr := HolesFor(template, values)
+	if hErr != nil {
+		holes = nil
+	}
+	e, err := s.build(name, template, values)
+	if err != nil {
+		return nil, holes, err
+	}
+	return e, holes, nil
+}
+
+// read fetches the two files that make one extension: the package's template and this
+// installation's values.
+func (s *Store) read(name string) ([]byte, map[string]any, error) {
+	template, err := s.Template(name)
+	if err != nil {
+		return nil, nil, err
 	}
 	values, err := s.Values(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return template, values, nil
+}
+
+// build turns a template and its values into the extension every caller reads.
+func (s *Store) build(name string, template []byte, values map[string]any) (*Extension, error) {
 	rendered, err := Render(template, values)
 	if err != nil {
 		return nil, fmt.Errorf("extension %q: %w", name, err)

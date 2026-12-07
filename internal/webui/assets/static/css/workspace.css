@@ -223,6 +223,17 @@
 /* Hidden until something is ticked — see extensions.js: a flat bar has no switch
    to sit a disabled key beside, so the key is absent rather than greyed. */
 .ext-key[hidden] { display: none; }
+/* The batch verbs, behind one key. The wrapper is what carries the menu's
+   positioning context: the menu is a SIBLING of the key, not a child of it, so a
+   clip-path on the key would not slice the menu in half (the trap the add split
+   key documents). */
+.ext-verb-menu-wrap { position: relative; flex: 0 0 auto; display: inline-flex; }
+.ext-verb-menu-wrap[hidden] { display: none; }
+/* Anchored to the key's RIGHT edge and wide enough that a two-word item does not
+   wrap. The id is deliberate: the shared rule sets `min-width: 100%` (the width of
+   the key it drops from), which for a key this narrow squeezed the menu to 81px and
+   sliced every label — and it wins on file order against a single class. */
+#ext-batch-menu { right: 0; left: auto; min-width: 176px; }
 /* New is the column's primary door, so it keeps the accent dressing the drawer's
    own add key had; the batch keys stay neutral until hovered. */
 .ext-key-primary {
@@ -823,6 +834,34 @@
 .ext-retry-btn:disabled { pointer-events: none; color: var(--accent); animation: nethubStatusPulse 1.2s ease-in-out infinite; }
 .ext-retry-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* THE SWITCH ON THE CARD: installed here, or not. It is a checkbox rather than a
+   glyph because it has two visible states — a run/stop key cannot show "off",
+   since off is the absence of a run — and because the same box is the thing a
+   batch ticks, so the panel has one shape for "this card is chosen".
+
+   It is deliberately quiet: a card's job is to report, and the switch is the one
+   decision a person makes without opening the window. */
+/* The switch sits at the far right of the status line: margin-left:auto pushes it
+   there and nothing else moves. */
+.ext-card-switch {
+  -webkit-appearance: none; appearance: none;
+  flex: 0 0 auto; position: relative; width: 22px; height: 12px;
+  margin: 0 0 0 auto; padding: 0;
+  border: 1px solid var(--border-subtle); border-radius: 999px;
+  background: var(--surface-sunken, transparent); cursor: pointer; opacity: .8;
+}
+/* The knob. Painted rather than a child element: the markup is one input, and a
+   second node would only be there to be styled. */
+.ext-card-switch::after {
+  content: ''; position: absolute; top: 1px; left: 1px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--text-secondary); transition: transform .12s ease, background .12s ease;
+}
+.ext-card-switch:checked { border-color: var(--accent); background: var(--accent-surface); }
+.ext-card-switch:checked::after { transform: translateX(10px); background: var(--accent); }
+.ext-card-switch:hover, .ext-card-switch:focus-visible { opacity: 1; }
+.ext-card-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ext-card-switch:disabled { cursor: progress; opacity: .5; }
+
 /* ---- The batch row ---------------------------------------------------------
    The keys are the connections panel's own (see .nethub-select-toggle above):
    one component with three callers. Only the hosts column has a selection MODE —
@@ -1357,6 +1396,43 @@
 /* Folded, the box goes with the body and the action keys: it filters a list that
    is not on screen, and the folded bar is meant to shrink back to its trigger. */
 .workspace-exts.is-folded .grid-search-inhead { display: none; }
+
+/* NARROW: the plate owns the whole row here, so the bar has to fit it, and it did
+   not — 636px of keys inside a 430px plate, the overflow simply clipped. The four
+   wordless verb glyphs were the largest part of that width and are one key now;
+   what is left is made to fit by dropping the words whose glyph is unmistakable
+   (trash, down-arrow, plus) and by letting the filter be the elastic item instead
+   of a fixed 170px. The verbs key keeps its word because it is a door rather than
+   a verb — the words are in the menu behind it.
+
+   Placed after the wide rule above, not in the @media block near the top of the
+   file: same specificity, and the later declaration is the one that wins. */
+@media (max-width: 799px) {
+  .ext-head-actions #ext-batch-delete span,
+  .ext-head-actions #ext-batch-export span,
+  .ext-head-actions #ext-add span { display: none; }
+  .ext-head-actions .ext-key,
+  .ext-head-actions .ext-add-split .batch-open-main { padding: 0 8px; }
+  .archive-search.grid-search-inhead { flex: 1 1 60px; width: auto; min-width: 60px; }
+  /* The action cluster is `flex: 0 0 auto` on the wide bar so its keys never move
+     under the pointer — correct there, where there is room. Here it is the reason
+     the bar could not fit: an unshrinkable cluster 441px wide inside a 430px plate,
+     with the rightmost keys silently clipped. Allowing it to shrink costs nothing
+     the user can feel, because the only elastic item is the filter box: the keys
+     keep their size and the box gives up width instead. */
+  .ext-head-actions { flex: 0 1 auto; min-width: 0; }
+}
+/* PHONE: 375px is the narrowest width that is still a common phone, and at that
+   width six controls plus a filter box do not fit however much the box gives up
+   (measured: 322px of content in a 271px bar). The verbs key drops its word here
+   too — the caret alone still reads as "a door", and its title, aria-label and the
+   menu behind it all keep the name. Tighter gaps and a 44px floor on the filter
+   make up the rest. */
+@media (max-width: 479px) {
+  .ext-head-actions { gap: 6px; }
+  .ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }
+  .archive-search.grid-search-inhead { min-width: 44px; }
+}
 .archive-search-input {
   width: 100%;
   box-sizing: border-box;

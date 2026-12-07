@@ -50,7 +50,7 @@ func (r *Reconciler) reapEnded(name string, st *extState) {
 	if empty || !lazy {
 		if changed {
 			r.settle(name, st)
-			r.notifyChange()
+			r.notifyChange(name)
 		}
 		return
 	}
@@ -71,7 +71,7 @@ func (r *Reconciler) reapEnded(name string, st *extState) {
 	}
 	if changed {
 		r.settle(name, st)
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 }
 
@@ -145,6 +145,11 @@ func (r *Reconciler) AcquireTarget(name, target string, wait time.Duration) (Sta
 		return Status{}, err
 	}
 	state := r.stateFor(name, targetHost)
+	// AN ASK UNDOES A STOP. Stop is a pause, not a second switch: a caller that
+	// wants this extension now outranks the person's "not right now", and leaving
+	// the flag set would make the next walk put it straight back down after this
+	// call had already handed out a handle.
+	state.clearStopped()
 	if !view.Lazy() {
 		state.want()
 		r.retryTargetNow(name, targetHost)
@@ -199,6 +204,34 @@ func (r *Reconciler) instanceEndReason(sess *session.Session, shellID string) st
 		}
 	}
 	return "the instance's process is no longer running"
+}
+
+// errStoppedWhileStarting is a bringUp answer, not a failure: a person pressed
+// Stop while the attempt was in flight, so there is nothing to hand out.
+var errStoppedWhileStarting = errors.New("the extension was stopped while it was starting")
+
+// settlePause undoes an attempt that a Stop overtook.
+//
+// STOP AND A PROBE RACE, AND THE PROBE IS THE SLOWER ONE. Pressing Stop closes what
+// is running and marks the state idle; a dial that started a moment earlier finishes
+// afterwards and used to mark the same state available — leaving the card saying
+// "running" over a pause the person had just set, with a channel nobody asked for.
+// The status word is how the reader knows what the button will do, so the older
+// attempt must yield: it closes what it built and leaves the state where the person
+// put it.
+func (r *Reconciler) settlePause(st *extState) bool {
+	if !st.isStopped() {
+		return false
+	}
+	st.leaveGroup()
+	r.closeInstances(st, "", "stopped by a person")
+	r.detach(st)
+	st.mark(StatusIdle)
+	// The connection this attempt dialled belongs to nobody now: the state that
+	// registered it just left the group, so the group is unnamed and goes with it.
+	r.closeUnnamedGroups()
+	r.notifyChange(st.name())
+	return true
 }
 
 // bringUp is the only way an extension is brought to available: resolve the
@@ -270,9 +303,12 @@ func (r *Reconciler) bringUp(ctx context.Context, ext *Extension, st *extState, 
 			return sess.ID, shellID, "", "start", cerr
 		}
 		r.armIdle(name, st)
+		if r.settlePause(st) {
+			return "", "", "", "stopped", errStoppedWhileStarting
+		}
 		st.mark(StatusAvailable)
 		st.resetRetryBudget()
-		r.notifyChange()
+		r.notifyChange(name)
 		slog.Debug("extension instance up", "name", name, "session_id", sess.ID, "shell_id", shellID)
 		return sess.ID, shellID, label, "", nil
 	}
@@ -327,9 +363,12 @@ func (r *Reconciler) bringUp(ctx context.Context, ext *Extension, st *extState, 
 		// rather than resuming a count from before the extension was working.
 		st.resetRetryBudget()
 	}
+	if r.settlePause(st) {
+		return "", "", "", "stopped", errStoppedWhileStarting
+	}
 	st.mark(StatusAvailable)
 	slog.Debug("extension available", "name", name, "session_id", sess.ID, "shell_id", shellID)
-	r.notifyChange()
+	r.notifyChange(name)
 	return sess.ID, shellID, "", "", nil
 }
 
@@ -410,7 +449,7 @@ func (r *Reconciler) sweepInstances(name string, ext *Extension, st *extState, l
 	// special case the other lacks is how a listing starts lying.
 	r.reapEnded(name, st)
 	if r.reapDue(name, st, limit) > 0 {
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 	r.settle(name, st)
 }
@@ -517,7 +556,7 @@ func (r *Reconciler) idleFired(name, target string) {
 	st := r.stateFor(name, ext.Target)
 	if r.reapDue(name, st, limit) > 0 {
 		r.settle(name, st)
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 	r.armIdle(name, st)
 }
@@ -527,7 +566,7 @@ func (r *Reconciler) idleFired(name, target string) {
 // a recorded failure outranks both.
 func (r *Reconciler) settle(name string, st *extState) {
 	if st.settle() {
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 }
 
@@ -653,7 +692,7 @@ func (r *Reconciler) ReleaseTarget(name, target, shellID string) (int, error) {
 	if shellID != "" && !found {
 		return 0, fmt.Errorf("extension %q is not running an instance with shell id %q", name, shellID)
 	}
-	r.notifyChange()
+	r.notifyChange(name)
 	return total, nil
 }
 
@@ -681,6 +720,42 @@ func (st *extState) hasExtra(shellID string) bool {
 		}
 	}
 	return false
+}
+
+// StopNow brings an extension down and KEEPS IT DOWN: a person pressed Stop.
+//
+// IT IS NOT Release. Releasing is a caller giving its own instance back, and the walk
+// is free to bring the extension up again the moment anything asks — which for a
+// resident or forwarding template is the very next pass, so "stop" spelled as a
+// release looked like a switch that springs back. This one clears the state's ask
+// (`stopped`), so the walk leaves it alone until Acquire or Retry undoes it.
+//
+// IT IS NOT DISABLE EITHER. Disable is a file, and it covers every host and every
+// later process; this is the running installation saying "not now", and a restart
+// forgets it. Both refusals exist because the questions differ: "do I want this
+// installed here" versus "is this running right now".
+func (r *Reconciler) StopNow(name string) (int, error) {
+	if _, err := r.store.Load(name); err != nil {
+		return 0, err
+	}
+	states := r.statesOfName(name)
+	if len(states) == 0 {
+		return 0, fmt.Errorf("extension %q not found", name)
+	}
+	closed := 0
+	for _, st := range states {
+		closed += st.instanceCount()
+		st.setStopped(true)
+		st.stopIdle()
+		st.leaveGroup()
+		r.closeInstances(st, "", "stopped by a person")
+		r.detach(st)
+		st.mark(StatusIdle)
+		st.resetRetryBudget()
+	}
+	r.closeUnnamedGroups()
+	r.notifyChange(name)
+	return closed, nil
 }
 
 // ExplainClosed answers "what happened to the handle I was using" for a session

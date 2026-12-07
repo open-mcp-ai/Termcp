@@ -326,7 +326,15 @@ function createBatchBar(cfg) {
        the user is working in the other column is that column's. */
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if (!state.mode && !menuOpen()) return;
+      /* Something to undo, or get out of the way. `state.mode` alone was the wrong
+         test for an alwaysOn column: its mode is pinned true and cannot be left, so
+         the handler below claimed Escape, found no menu to close, and called
+         setMode(false) — which alwaysOn overrode straight back — while the
+         stopImmediatePropagation() had already swallowed the key for the whole
+         page. Every other Escape on the screen stopped working whenever this
+         column was on it. */
+      var menu = menuOpen();
+      if (!menu && (cfg.alwaysOn || !state.mode)) return;
       var t = e.target;
       /* Tested against the selecting host, not the body: a column whose keys live
          in its header would otherwise ignore Escape typed while one of those keys
@@ -336,8 +344,7 @@ function createBatchBar(cfg) {
       if (b && t && !loose && !b.contains(t)) return;
       e.stopImmediatePropagation();
       if (closeMenu()) return;
-      setMode(false);
-    }, true);
+      setMode(false);    }, true);
   })();
 
   update();
