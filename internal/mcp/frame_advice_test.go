@@ -97,3 +97,25 @@ func TestAFlagThatWouldChangeNothingIsRefused(t *testing.T) {
 		t.Errorf("`ls ext --json` is refused as a flag of the wrong listing:\n%s", out)
 	}
 }
+
+// TestAZeroChannelIndexIsToldWhereTheCountingStarts is the second door the same mistake
+// reaches.
+//
+// `<session>:0` reads as "the first channel" to anyone counting from zero, and a handle
+// whose index is 0 is read as the session itself — so the lookup falls through to
+// `Shell 'x:0' not found`, a 404 about a name the caller believes it copied correctly.
+// Without the sentence, the next thing an agent does is blame its own quoting.
+func TestAZeroChannelIndexIsToldWhereTheCountingStarts(t *testing.T) {
+	s := newTestServer(t)
+	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal"}))
+	defer termText(t, s, map[string]any{"cmd": "close " + h})
+
+	sess := h[:strings.Index(h, ":")]
+	out := termText(t, s, map[string]any{"cmd": "input " + sess + ":0 $1", "args": []any{"hi"}})
+	if !strings.Contains(out, "START AT 1") {
+		t.Errorf("a zero index answered a bare not-found, so the caller reads it as a typo:\n%s", out)
+	}
+	if !strings.Contains(out, "`"+sess+":1`") {
+		t.Errorf("the reply does not name the channel that exists:\n%s", out)
+	}
+}

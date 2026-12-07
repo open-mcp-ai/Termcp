@@ -611,6 +611,17 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 // this is the half that makes that true.
 func (s *Server) shellNotFoundMessage(shellID string) string {
 	msg := fmt.Sprintf("Shell '%s' not found", shellID)
+	// A ZERO INDEX IS THE FIRST CHANNEL TO ANYONE COUNTING FROM ZERO. `SplitHandle` reads
+	// `:0` as "no index at all", so the handle is looked up as a name and this 404 is
+	// about a name the caller believes it copied. Say where the counting starts — and
+	// only when the prefix really is a session, so a name that merely ends in ":0" never
+	// gets a channel invented for it.
+	if prefix, ok := strings.CutSuffix(shellID, ":0"); ok && prefix != "" && s.sessMgr != nil {
+		if s.sessMgr.Get(prefix) != nil {
+			return msg + ". Channel indexes START AT 1, so `:0` names the session rather than a channel — try `" +
+				prefix + ":1`"
+		}
+	}
 	if s.extensions == nil {
 		return msg
 	}
