@@ -1936,7 +1936,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	for _, row := range []struct{ need, door string }{
 		{"move a file, or copy one onto THIS machine", "help file   (pipe, or --mode file --local-path)"},
 		{"several files, or a whole directory", "help file   (--recursive --data '{…}')"},
-		{"drive a browser (the person's own)", "help cdp    (open <s> cdp <debug-url>)"},
+		{"drive a browser you start (never the person's)", "help cdp    (open <s> cdp <debug-url>)"},
 		{"call another MCP server, or use a skill", "ls ext, then open <s> mcp <url>"},
 		{"your own JSON-RPC or websocket API", "open <s> jrpc <url>, then call"},
 		{"reach a service on the far machine", "open <s> forward (local, remote, SOCKS)"},

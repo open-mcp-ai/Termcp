@@ -83,8 +83,32 @@ var flagSummaries = map[string]map[string]string{
 	// write's own table. It holds --verify because that is the verb that accepts it: the
 	// line lived under `read`, where a caller looking for "did my bytes land" would never
 	// find it and `help read` advertised a flag it refuses.
+	//
+	// EVERY OTHER FLAG IS ANSWERED HERE TOO, and that is a correction: the table used to
+	// hold --verify alone, so `help write` printed eleven flags with a blank beside each
+	// one — the reply said nothing where a caller was asking what to type. Two of the
+	// blanks were worse than blank: --mode and --op were answered from the shared table
+	// with their `read` and `create` meanings ("pipe (a program), pty (a terminal)" and
+	// "`create <session> file`: link"), describing a verb this one is not.
 	"write": {
-		"verify": "read the bytes back and compare their sha256 to what was written",
+		"verify":    "read the bytes back and compare their sha256 to what was written",
+		"data":      "the bytes to write; escaped, or @<local file> to read them from disk",
+		"mode":      "how --data is decoded: text (default), hex, or base64",
+		"offset":    "where in the file to start writing",
+		"length":    "how many bytes to write from --data",
+		"size":      "with --op truncate: the size to cut the file to",
+		"uid":       "with --op chown: the owner to set",
+		"gid":       "with --op chown: the group to set",
+		"atime":     "with --op chtimes: the access time",
+		"mtime":     "with --op chtimes: the modification time",
+		"op":        "what to do instead of writing bytes: chmod, chown, chtimes, truncate, statvfs or replace",
+		"old-text":  "with --op replace: the text to find; must match EXACTLY once, or nothing is written",
+		"new-text":  "with --op replace: what --old-text becomes; an empty value deletes the match",
+		"recursive": "with --data @dir: write a whole directory tree, up to the declared caps",
+		"dry-run":   "answer what the call would do, and do nothing (valueless)",
+		"local-path": "REFUSED here by name: bytes going IN come from --data or a pipeline. " +
+			"It is `read --mode file`'s flag, and calling it an unknown flag would send a " +
+			"caller looking for a typo instead of at the rule",
 	},
 }
 

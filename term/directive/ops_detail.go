@@ -945,14 +945,21 @@ they arrived rather than the ANSI-stripped text — the completion report IS an 
 sequence, so a stripped view could never see it. Without --until the wait ends on
 stillness; with it, only the evidence or the window ends it.
 
-AN EMPTY REPLY DOES NOT CLAIM THE LINE IS EXECUTING. A terminal queues what it is
-given until the foreground process reads it, so a line typed while a program holds
+AN EMPTY REPLY DOES NOT CLAIM THE LINE IS EXECUTING. A terminal queues what it isgiven until the foreground process reads it, so a line typed while a program holds
 the terminal produces nothing — byte for byte what a silent command produces. When
 the window ends with no bytes at all, the reply says exactly that (a Hint) instead of
 Still-Running, because that header is a claim about work, and silence is not evidence
 of it. There is no header that answers "was my line read": the terminal does not have
 that signal either. If the answer matters, interrupt whatever holds the terminal
 (key <channel> ctrl+c) and the shell runs what is queued.
+
+--force IS HOW YOU TAKE THAT RISK ON PURPOSE. A COMPOUND line (one carrying ';', '&&'
+or '|') is refused with a 409 when the channel may be held by something other than
+the shell, because part of it would be taken as input and the rest executed on its
+own: 'cd dir; rm -rf *' loses the 'cd' and the deletion runs somewhere else. Send the
+segments separately, pass --until so the channel has evidence of a prompt, or pass
+--force to type it anyway. On a pipe there is no line editor, so there is nothing to
+guard and --force changes nothing.
 
 A reply that ends mid-output is not a lost command: the bytes are still in the
 stream. read has its own cursor and does not continue after the sample — it
@@ -1921,10 +1928,12 @@ rm, open and close:
   open ext <name> [--channel <ch>]       bring it up and get its handles
   close ext <name> [<channel>]           stop it, keep the template
 
-The MCP tool behind all of this also has an action argument (list/get/create/update/set/
-delete/retry). That is the TOOL's shape, not the DSL's: a caller typing a line uses
-the verbs above, and a caller driving the tool directly passes action=retry where the
-line says --apply.
+EVERY ONE OF THESE IS A LINE, BECAUSE term IS THE ONLY TOOL THIS BUILD EXPOSES
+(tools/list answers term alone). The verbs above used to be reachable as an
+action argument on an extension tool, and this page used to say so — but a caller
+has no such parameter to pass, so the sentence sent it looking for a door that is
+not on its client. Where an older message says action=retry, the line is
+edit ext <name> --apply.
 
 AN EXTENSION IS A DOCUMENT, SO IT HAS NO FIELD FLAGS. There is no --command,
 --url, --allow, --paths, --forwards, --headers, --targets, --args, --notes,
@@ -2332,7 +2341,14 @@ SSH targets are unaffected: there SIGTERM does reach the process, and the wait i
 real.
 
 There is no --force. Stopping and erasing are different verbs: close stops and
-keeps the record, rm erases it. A caller who wanted the record gone wants rm.`
+keeps the record, rm erases it. A caller who wanted the record gone wants rm.
+
+--later DEFERS RATHER THAN CLOSES. The session stops accepting new channels now
+and closes itself when the work already running ends — for a job that was started
+and should be allowed to finish. It needs something that ends by itself: a pipe
+shell or an active file transfer. A session holding a port forward is refused by
+name, because a forward never ends on its own and the deferral would never fire;
+close the forward first, or drop --later to close now.`
 
 // argvDetail is the --argv contract: a word list, not a command line. It is
 // stated on `help pipe` because both failure modes are silent or come from the
@@ -2469,8 +2485,8 @@ session, because that is exactly when a caller wants to ask before passing --for
 The reply is 200 with a Dry-Run header and a sentence naming what the real call would
 destroy. Use it whenever you are not certain which session a handle belongs to.
 
-'rm <host> file <path>' also removes one file directly over that host's use connection
-pooled connection, with no session/archive entry. This is permanent, so check the
+'rm <host> file <path>' also removes one file directly over that host's use
+connection, with no session/archive entry. This is permanent, so check the
 path first with 'get <host> file <path>'. --dry-run previews SESSION deletion only;
 on a file removal it is refused rather than ignored, because a preview that silently
 deletes is worse than no preview at all.

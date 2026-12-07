@@ -774,7 +774,12 @@ func statusOr(st extensions.Status, def string) string {
 // not being retried, so the key names the way out.
 func retryIn(nextRetryMs int64) string {
 	if nextRetryMs <= 0 {
-		return "none scheduled; use action=retry to try again"
+		// THE WAY OUT IS A LINE, NOT A TOOL ARGUMENT. This used to say "use
+		// action=retry", naming the `extension` tool's own parameter — which the
+		// single-tool build does not expose (`tools/list` answers `term` alone), so a
+		// caller that followed the instruction had nothing to pass it to. The DSL
+		// spelling is the one that works from the tool a caller actually has.
+		return "none scheduled; `edit ext <name> --apply` retries it by hand"
 	}
 	if d := time.Until(time.UnixMilli(nextRetryMs)); d > 0 {
 		return "in " + d.Round(time.Second).String()

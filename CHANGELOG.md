@@ -51,7 +51,36 @@
   one meant, a word an MCP address does not have is refused by name on both doors, a rejected
   `--host` names the command that was meant, and the truncation notice names the axis it cut.
 
+- **No hint teaches a frame written into the command line any more.** `call` refuses JSON typed
+  into the line — the line is split into words first, so the quotes arrive at the peer as
+  something else — and it refuses it by name, pointing at `args`. But six hints still taught
+  the spelling it rejects: the bad-`--file` refusal ended with "pass the frame inline when it is
+  short", the bad-`@<path>` refusal spelled `call <peer> '{"method":"…"}'`, the tool-argument
+  refusal said "bare or in single quotes", `frameSpelling` taught the shell splice (and four
+  refusals quote it), and the `jrpc`/`cdp` pages led with `call <peer> '{"method":"Page.enable"}'`
+  on every example. A caller that followed one was refused by the other, with no way to tell
+  which held the rule. All of them now name the routes that parse, shortest first: a `call` with
+  no reference takes its whole argument table as the frame, a tool call takes the object as its
+  arguments, `$F` names a value that is reused, and `@<path>` carries one too big to type. A
+  source-and-page gate in `internal/mcp` fails if the refused spelling comes back.
+
 ### 修复
+
+- **A frame taken from `args` keeps the JSON types the caller wrote.** The route above rebuilt
+  the frame from the substitution table, which holds every value as text — and text cannot tell
+  the string `"2.0"` from the number `2.0`. So `args: {"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+  reached the peer as `{"jsonrpc":2.0,…}`: valid JSON, wrong type, answered with a parse error
+  about a frame the caller never wrote. The values now travel as the JSON they arrived as.
+
+- **`help --errors <topic>` works.** A valueless flag was still run through the rule that
+  refuses a value cut short, so the topic after it was read as "a separate word after the value"
+  and refused with a message describing a value flag `help` does not have. `help <topic> --errors`
+  worked, which made the rule look positional when it was a false positive.
+
+- **`run --force` and `close --later` are explained where they are listed.** Both verbs show
+  their flags and neither flag had a line anywhere — `help force` and `help later` answer
+  unknown directive — so the two that change what a command does were the two a caller could
+  only learn by trying.
 
 - **A session that dies while a channel is opening no longer races the flush.** Two steps on each
   side — the re-check and the `Add`, the `closing` store and the `Wait` — left an `Add` on the far
@@ -765,7 +794,6 @@
 - **Web UI 终端升级到 xterm.js 6.0.0（原 5.5.0）**。上游把原生滚动条换成了 VS Code 风格的自定义滚动条（`.xterm-scrollable-element` 包裹 `.xterm-screen`），termcp 的终端层随之适配：滚动位置改从 buffer（`viewportY`/`baseY`）读取而非 DOM（`scrollTop` 在 6.0 恒为 0），滚动事件改用官方 `onScroll`，列宽计算按官方 fit 公式预留滑块宽度，滚动条颜色接入主题 token。顺带清了三笔旧账：删除从未被加载的 `addon-fit.js`（fit 由 `fitShellTerminal` 自己做）、删除 6.0 已不存在的 `_core.viewport.syncScrollArea` 调用（×5）、删除失效的 `::-webkit-scrollbar` 规则。vendor 目录只留上游发行文件与 LICENSE，校验和与升级说明写进 `docs/xterm.md`；新增根级 `SECURITY.md` 逐条说明五个环境变量的读取时机、是否落盘与失效模式，补齐依赖审计需要的答案。
 
 - **底栏的分屏策略改成一个和主题、语言一致的菜单**。它原来是一个原生 `<select>`，按下时弹出的是操作系统自己画的那张列表——白底、系统控件边框，落在一整条终端配色的底栏里，是页面里唯一一个不像页面的控件。现在它用和顶栏语言菜单同一套面板与行样式（`.lang-menu` / `.lang-opt`），两个菜单不会再长成两个样子；只有触发器按底栏的键来塑形（26px、方角、面板底），带一个下拉箭头和当前选中的排列。这顺带做到了 `<select>` 做不到的事：关着的时候也能显示当前用的是哪种排列，而不必让标签宽到能放下最长的那一个。面板向上弹出——底栏是页面的最后一行，向下会开出屏幕。
-
 
 ### 修复
 
