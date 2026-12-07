@@ -507,6 +507,11 @@ func parseTermArgs(args map[string]any) (termArgs, *directive.Error) {
 	}
 	w.Vars = named
 	w.Secrets = secrets
+	// THE SAME VALUES, KEPT AS TYPES. `framesFromTheBag` re-encodes this table into a
+	// frame, and text has already lost the difference between the string "2.0" and the
+	// number 2.0 (see RawVars). Secrets are left out: a secret is a string by definition,
+	// and a frame is not where one belongs.
+	w.RawVars = rawTableOf(args)
 	posArgs, argNames, derr := readArgsArg(args)
 	if derr != nil {
 		return termArgs{}, derr
@@ -523,6 +528,26 @@ func parseTermArgs(args map[string]any) (termArgs, *directive.Error) {
 		w.Vars = merged
 	}
 	return w, nil
+}
+
+// rawTableOf returns the two tables that feed `vars` — the `vars` object and the object
+// form of `args` — as the JSON values the caller sent.
+//
+// IT IS A COPY, AND THAT IS THE POINT: valueText has already flattened both tables into
+// text for substitution, and re-encoding text cannot tell `"2.0"` from `2.0`.
+func rawTableOf(args map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range []string{"vars", "args"} {
+		if obj, ok := args[key].(map[string]any); ok {
+			for name, value := range obj {
+				out[name] = value
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // readArgsArg reads the positional values.

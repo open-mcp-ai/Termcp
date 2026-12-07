@@ -193,6 +193,19 @@ type termArgs struct {
 	// meaning (the program's own name) that an argument list does not have, so
 	// binding it would be a guess. ${N} is the unambiguous spelling for N ≥ 10.
 	Args []string
+
+	// RawVars holds the values of `vars` (and of the object form of `args`) as the JSON
+	// they arrived as, before valueText turned each one into text.
+	//
+	// IT EXISTS BECAUSE TEXT IS NOT ENOUGH INFO TO RE-ENCODE FROM. `framesFromTheBag`
+	// has to turn a table of values back into a frame, and a string that LOOKS like a
+	// JSON literal — the `"2.0"` in every `{"jsonrpc":"2.0",…}` — is indistinguishable
+	// from the number 2.0 once both are the text `2.0`. One pass of decode-then-marshal
+	// over it sent `{"jsonrpc":2.0,…}` to the peer: valid JSON, wrong type, and the
+	// peer answered a parse error about a frame the caller never wrote. Vars is still
+	// the substitution table (that is what the parser reads); this is the same values
+	// kept as types, for the one caller that re-encodes them.
+	RawVars map[string]any
 }
 
 // readCmd extracts the command line, distinguishing the three states a caller can
@@ -462,19 +475,24 @@ func framesFromTheBag(cmd string, win termArgs) (string, termArgs) {
 	if len(win.Vars) == 0 {
 		return cmd, win
 	}
+	// THE VALUES COME FROM RawVars, NOT FROM THE TEXT. Vars has already been flattened for
+	// substitution, and a string that looks like a JSON literal — the `"2.0"` in every
+	// `{"jsonrpc":"2.0",…}` — is the text `2.0` there, the same text the number 2.0 has.
+	// Re-encoding it sent `{"jsonrpc":2.0,…}`: valid JSON, wrong type, and the peer
+	// answered a parse error about a frame the caller never wrote.
+	table := win.RawVars
+	if len(table) == 0 {
+		return cmd, win
+	}
+	// THE TABLE IS Vars, so a name that arrived as a secret is in the frame too — a caller
+	// that put one there meant it. RawVars only supplies the TYPE.
 	frame := make(map[string]any, len(win.Vars))
-	for name, value := range win.Vars {
-		// UseNumber: the value is text the caller wrote, and re-encoding it through a
-		// float64 would rewrite an 18-digit id (see parseJRPCFrame). A json.Number
-		// marshals back as the literal it quoted.
-		dec := json.NewDecoder(strings.NewReader(value))
-		dec.UseNumber()
-		var parsed any
-		if dec.Decode(&parsed) == nil {
-			frame[name] = parsed
-		} else {
-			frame[name] = value
+	for name, text := range win.Vars {
+		if raw, ok := table[name]; ok {
+			frame[name] = raw
+			continue
 		}
+		frame[name] = text
 	}
 	encoded, err := json.Marshal(frame)
 	if err != nil {
