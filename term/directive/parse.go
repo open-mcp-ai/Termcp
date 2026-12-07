@@ -746,6 +746,14 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 	if op.hasPayload() {
 		return nil
 	}
+	// A VALUELESS FLAG TOOK NO VALUE, so nothing can have been cut off. Without this
+	// guard `help --errors best-practices` was refused with "--errors took \"\" as its
+	// value, and \"best-practices\" is a separate word after it" — describing a value
+	// flag the usage line does not have, on a flag that has no value at all. The word
+	// after it is the topic, which is exactly what the caller meant.
+	if valuelessFlag(op, flag) {
+		return nil
+	}
 	if at+1 < len(rest) && !strings.HasPrefix(rest[at+1].text, "--") {
 		return &Error{
 			Op: op.Name,
@@ -1030,10 +1038,13 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 				Msg: "a frame written into the command line is refused: this line is split into words first, " +
 					"so JSON with a space or a quote in it arrives at the peer as something else — and the " +
 					"quoting that fixes that has to be got right twice, in the line and in the JSON. " +
-					"Pass the frame as DATA, one of three ways:\n" +
-					"  cmd \"call <peer> <tool>\"   args: [{\"query\":\"error\"}]        the object IS the arguments\n" +
-					"  cmd \"call <peer> $F\"      args: {\"F\": {\"method\":\"Ping\"}}   one value, named\n" +
-					"  cmd \"call <peer> --file /tmp/frame.json\"                      a frame too big to type",
+					"Pass the frame as DATA. The shortest is the first one: a call that names no reference " +
+					"takes its whole argument table AS the frame, key for key.\n" +
+					"  cmd \"call <peer>\"         args: {\"method\":\"Ping\"}              no $ in cmd: the table IS the frame\n" +
+					"  cmd \"call <peer> <tool>\"  args: [{\"query\":\"error\"}]          an MCP tool; the object IS the arguments\n" +
+					"  cmd \"call <peer> $F\"      args: {\"F\": {\"method\":\"Ping\"}}     one value, named — when it is reused\n" +
+					"  cmd \"call <peer> --file /tmp/frame.json\"                    a frame too big to type (peers only)\n" +
+					"  cmd \"call <peer> @/tmp/frame.json\"                          the same, written into the line",
 				Usage: op.Usage,
 			}
 		}
@@ -1907,12 +1918,12 @@ func pipeRuleMsg(g *Grammar, word string) string {
 // is a JSON document, JSON does not escape an apostrophe, and yet typing one inside a
 // single-quoted frame produces "reached EOF without closing quote" — a complaint about
 // the SHELL's quoting, from a verb whose payload the shell is not supposed to read. The
-// caller then tries `\'`, which POSIX reads as "close, escaped quote, reopen": the
-// apostrophe becomes a splice and the JSON that reaches the peer is invalid.
+// caller then tries `\'`, which POSIX reads as "close, escaped quote, reopen".
 //
-// WHAT THE HINT DOES NOT DO IS GUESS WHAT THE CALLER MEANT. It names the three
-// spellings that work — the POSIX splice that this parser already reassembles, a
-// double-quoted frame, and a frame read from a file — and leaves the choice alone.
+// THAT SPELLING IS REFUSED NOW, so the hint must not send the caller back to it: a frame
+// is DATA (a named value, a tool's argument object, a file), and those routes have no
+// shell-quoting layer to get wrong. Naming the dead spellings here would be a second
+// refusal dressed as help.
 func quoteLayerHint(src string, g *Grammar) string {
 	if !strings.ContainsAny(src, "'\"") {
 		return ""
@@ -1927,14 +1938,13 @@ func quoteLayerHint(src string, g *Grammar) string {
 	if !known || op.PayloadSpan != SpanVerbatim {
 		return ""
 	}
-	return "\n" + op.Name + " takes a VERBATIM payload — the frame is read as bytes, not as shell text, so " +
-		"its own JSON rules are the only ones that apply and `'` inside it needs no escaping. Three " +
-		"spellings work, in order of how little they ask of the quoting layer:\n" +
-		"  read it from a file      " + op.Name + " <peer> --file /tmp/frame.json\n" +
-		"  single quotes, spliced   " + op.Name + " <peer> '{\"text\":\"it'\\''s\"}'\n" +
-		"  double quotes, escaped   " + op.Name + " <peer> \"{\\\"text\\\":\\\"it's\\\"}\"\n" +
-		"Writing \\' inside single quotes is what fails: POSIX ends the quoted run there, and the bytes that " +
-		"reach the peer are not JSON."
+	return "\n" + op.Name + " takes a VERBATIM payload — the frame is read as bytes, not as shell text, " +
+		"so JSON written into the line is refused by name: the line is split into words first, and its " +
+		"quotes would arrive at the peer as something else. Three routes parse, in order of how little " +
+		"they ask of the quoting layer:\n" +
+		"  a named value            " + op.Name + " <peer> $FRAME      with args: {\"FRAME\": {…}} — the object IS JSON\n" +
+		"  read it from a file      " + op.Name + " <peer> @/tmp/frame.json\n" +
+		"  a tool call's arguments  " + op.Name + " <peer> <tool>     with args: [{…}] — for an MCP tool"
 }
 
 // blankLine is the gap between the refusal and the extra paragraph that explains it.
