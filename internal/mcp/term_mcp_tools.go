@@ -14,20 +14,22 @@ import (
 
 // The mcp peer's TOOL surface: the half of the protocol a caller actually uses.
 //
-// `call <session> mcp:1 '{"jsonrpc":"2.0","id":1,"method":"tools/call",…}'` is the
-// escape hatch and stays exactly as it was — a frame is a frame, and notifications,
-// progress and sampling have no high-level spelling. But the overwhelming majority
-// of what a caller sends a peer is "run this tool with these arguments", and making
-// that a hand-written envelope costs tokens on every call and gets the shape wrong
-// at least once (#159).
+// `call <session> mcp:1 $FRAME` with args: {"FRAME": {…}} is the escape hatch and stays
+// exactly as it was — a frame is a frame, and notifications, progress and sampling
+// have no high-level spelling. (The frame is DATA: the spelling that wrote one INTO
+// the line — `call <session> mcp:1 $1` quoted as JSON text — is refused by the parser,
+// because the line is split into words before anything reads it.) But the overwhelming
+// majority of what a caller sends a peer is "run this tool with these arguments", and
+// making that a hand-written envelope costs tokens on every call and gets the shape
+// wrong at least once (#159).
 //
 // So the door answers to a tool name too. The split is unambiguous by construction:
 // a frame is a JSON OBJECT and therefore starts with '{', and a tool name never
 // does. Nothing is guessed, and the escape hatch keeps working for every frame that
 // is not a tool call.
 
-// mcpToolCall builds the tools/call envelope for `call <session> mcp:1 <tool> <json>`
-// and renders the answer as the TEXT the tool returned.
+// mcpToolCall builds the tools/call envelope for `call <session> mcp:1 <tool>` — the
+// arguments being the object in args — and renders the answer as the TEXT the tool returned.
 func (s *Server) mcpToolCall(ctx context.Context, stmt directive.Statement, h *jrpcHandle, payload string, win termArgs) envelope.Slot {
 	name, args, bad := splitToolCall(stmt, payload)
 	if bad != nil {
@@ -70,7 +72,7 @@ func (s *Server) mcpToolCall(ctx context.Context, stmt directive.Statement, h *j
 // the parser intact, and it is the same "first word, then the rest" rule `create`
 // and `edit` already use for their trailing value.
 func splitToolCall(stmt directive.Statement, payload string) (string, map[string]any, *envelope.Slot) {
-	return splitToolCallAt(stmt, payload, "call <session> mcp:<n> <tool> [<json-args>]")
+	return splitToolCallAt(stmt, payload, "call <session> mcp:<n> <tool>")
 }
 
 // splitToolCallAt is splitToolCall with the address spelling named by the caller, so a
@@ -107,8 +109,9 @@ func splitToolCallAt(stmt directive.Statement, payload, shape string) (string, m
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {
 			return "", nil, ptrSlot(badRequest(stmt, "the arguments are not a JSON object: "+err.Error()+
-				"\nA tool's arguments are one object, bare or in single quotes:\n"+
-				"  "+shape))
+				"\nA tool's arguments are DATA, not text written into the line:\n"+
+				"  call <session> mcp:<n> <tool>            with args: [{\"query\":\"error\"}]   the object IS the arguments\n"+
+				"  call <session> mcp:<n> <tool> $ARGS      with args: {\"ARGS\": {…}}            one value, named"))
 		}
 	}
 	return name, args, nil

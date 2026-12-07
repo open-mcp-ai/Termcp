@@ -731,14 +731,14 @@ func (s *Server) extNextCall(name, handle string) string {
 		if kind == "cdp" {
 			return "ls " + handle + "   ·   call " + handle + "   (frame in args)"
 		}
-		return "call " + handle + " '<json-rpc frame>'   (a pipe: it answers only after the peer handshakes)"
+		return "call " + handle + " $FRAME   (a pipe: it answers only after the peer handshakes; pass the frame as args)"
 	case strings.Contains(handle, ":"):
 		if s.stdioMCPChannel(handle) != "" {
 			return extToolHint(name, handle)
 		}
 		// A PTY EXTENSION HAS NO TOOL TABLE, so the name form does not exist for it: what
 		// a caller does next is type into a channel, and only the handle says which.
-		return "call " + handle + " '<json-rpc frame>'   (a pipe: handshake first; idle closes it and the index can drift)"
+		return "call " + handle + " $FRAME   (a pipe: handshake first; idle closes it and the index can drift; pass the frame as args)"
 	default:
 		return "run " + handle + " <idx> $1   ·   read " + handle + " <idx> --tail 40"
 	}

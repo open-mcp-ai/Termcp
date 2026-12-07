@@ -357,9 +357,9 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 	// that nobody wrote (issue #354).
 	if flagPath, ok := stmt.Flag("file"); ok {
 		if frame != "" {
-			slot := badRequest(stmt, "`--file` and an inline frame are two different frames, and this call "+
+			slot := badRequest(stmt, "`--file` and a frame in the payload are two different frames, and this call "+
 				"carries both.\nDrop one: `call <peer> --file "+flagPath+"` sends the file's bytes, or "+
-				"`call <peer> '<frame>'` sends the line's.")
+				"`call <peer> $FRAME` sends the value args names.")
 			return "", &slot
 		}
 		if strings.TrimSpace(flagPath) == "-" {
@@ -367,7 +367,7 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 				"frame channel: under a stdio MCP transport fd 0 carries the protocol itself, and a frame read "+
 				"from it would eat the next request.\nWrite the frame to a file instead — "+
 				"`read <session> file <path> --raw | write internal file /tmp/frame.json` then "+
-				"`call <peer> --file /tmp/frame.json` — or pass it inline when it is short.")
+				"`call <peer> --file /tmp/frame.json` — or pass the frame as a named value when it is short.")
 			return "", &slot
 		}
 		body, err := readFrameFile(flagPath)
@@ -397,7 +397,8 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 	if err != nil {
 		slot := badRequest(stmt, "cannot read the frame from "+path+": "+err.Error()+"\n"+
 			"An @<path> frame is read on the host running termcp, so the path has to exist there. "+
-			"Pass the frame inline when it is short: "+`call <peer> '{"method":"…"}'`)
+			"Pass the frame as a named value when it is short: `call <peer> $FRAME` with "+
+			"args: {\"FRAME\": {…}}.")
 		return "", &slot
 	}
 	// THE FILE'S OWN BYTES ARE CHECKED HERE, so the refusal can name the PATH. The frame
