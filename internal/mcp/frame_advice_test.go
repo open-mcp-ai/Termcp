@@ -67,3 +67,33 @@ func TestTheRefusedSpellingIsNotTaughtByAnyHelpPage(t *testing.T) {
 		}
 	}
 }
+
+// TestAFlagThatWouldChangeNothingIsRefused pins `help ls`'s own rule against the verb it
+// is about.
+//
+// THE PAGE SAYS the word is refused rather than accepted-and-ignored ("`read --all` is
+// unknown flag for read, because a flag that parses and does nothing answers a different
+// question than the one asked"). But `ls --json` and `ls --tools` were declared for every
+// listing and only the extension one consults them: `ls --json` answered PROSE to a caller
+// waiting for JSON, and the caller had no way to tell that the flag had been dropped. A
+// dogfood reader reported it as a contract the page states and the code does not keep.
+func TestAFlagThatWouldChangeNothingIsRefused(t *testing.T) {
+	s := newTestServer(t)
+	for _, cmd := range []string{"ls --json", "ls --tools", "ls host --json"} {
+		out := termText(t, s, map[string]any{"cmd": cmd})
+		if !strings.HasPrefix(out, "TERM/1 400") {
+			t.Errorf("%q was accepted; a flag with no effect on this listing is exactly what the page refuses:\n%s",
+				cmd, out)
+			continue
+		}
+		if !strings.Contains(out, "`ls ext`") {
+			t.Errorf("the refusal for %q does not name the listing that takes the flag:\n%s", cmd, out)
+		}
+	}
+	// THE FLAG STILL REACHES THE EXTENSION LISTING, which is the half a fix could remove by
+	// accident. This server has no extensions configured, so the answer is the "nothing
+	// here" reply — the point is that it is not the flag refusal.
+	if out := termText(t, s, map[string]any{"cmd": "ls ext --json"}); strings.Contains(out, "is a flag of") {
+		t.Errorf("`ls ext --json` is refused as a flag of the wrong listing:\n%s", out)
+	}
+}
