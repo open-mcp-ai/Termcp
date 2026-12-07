@@ -220,9 +220,9 @@ func (s *Server) cdpAttach(ctx context.Context, stmt directive.Statement, h *jrp
 	var b strings.Builder
 	b.WriteString(child + " " + describeTarget(sess) + "\n")
 	b.WriteString("attached; every frame for this page carries sessionId " + sess.ID + ", which `call " + child + "` fills in for you.\n")
-	b.WriteString("\nNext: enable the domains you need, THEN navigate — a Page event never fires for a domain that was not enabled first:\n")
-	b.WriteString("  call " + child + " '{\"method\":\"Page.enable\"}'\n")
-	b.WriteString("  call " + child + " '{\"method\":\"Page.navigate\",\"params\":{\"url\":\"…\"}}'\n")
+	b.WriteString("\nNext: enable the domains you need, THEN navigate — a Page event never fires for a domain that was not enabled first. A frame is JSON, so it travels as the call's arguments, never written into the line:\n")
+	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.enable\"}\n")
+	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.navigate\",\"params\":{\"url\":\"…\"}}\n")
 	b.WriteString("  read " + handle + " --since <n>   (n from `get " + handle + "`)")
 	return envelope.Slot{
 		Code:    200,
@@ -269,7 +269,7 @@ func (s *Server) cdpList(ctx context.Context, stmt directive.Statement, h *jrpcH
 	b.WriteString(handle + "  " + h.ch.URL() + "  (" + h.ch.Transport().String() + ")\n\n")
 	if len(targets) == 0 {
 		b.WriteString("no targets. A headless browser with no page has none until something creates one:\n")
-		b.WriteString("  call " + handle + " '{\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}'")
+		b.WriteString("  cmd \"call " + handle + "\"   args: {\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}")
 		return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: b.String()}
 	}
 	b.WriteString(fmt.Sprintf("%d target(s):\n", len(targets)))
@@ -390,7 +390,8 @@ func (s *Server) cdpDescribe(stmt directive.Statement, h *jrpcHandle, target str
 	} else {
 		b.WriteString("enabled:   none\n")
 	}
-	b.WriteString("\ncalls go through `call " + pageAddress(h, sess.Target) + " '<frame>'` — the sessionId is filled in for you.")
+	b.WriteString("\ncalls go through `call " + pageAddress(h, sess.Target) + "` with the frame as the arguments — " +
+		"args: {\"method\":\"…\"} — and the sessionId is filled in for you.")
 	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path, "Session-Id": sess.ID}, Body: b.String()}
 }
 

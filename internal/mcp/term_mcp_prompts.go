@@ -291,9 +291,9 @@ func (s *Server) mcpPromptList(ctx context.Context, stmt directive.Statement, h 
 		stmt.Target+" "+h.kind+":"+h.index)
 }
 
-// mcpPromptGet answers `get <session> mcp:1 prompts <name> [<json-args>]`.
+// mcpPromptGet answers `get <session> mcp:1 prompts <name>`.
 func (s *Server) mcpPromptGet(ctx context.Context, stmt directive.Statement, h *jrpcHandle, win termArgs, rest []string) envelope.Slot {
-	name, args, bad := splitPromptGet(stmt, rest, "get "+stmt.Target+" "+h.kind+":"+h.index+" prompts <name> [<json-args>]")
+	name, args, bad := splitPromptGet(stmt, rest, "get "+stmt.Target+" "+h.kind+":"+h.index+" prompts <name>")
 	if bad != nil {
 		return *bad
 	}
@@ -339,9 +339,9 @@ func (s *Server) extStdioPromptList(ctx context.Context, stmt directive.Statemen
 	return renderPromptTable(stmt, prompts, handle, handle)
 }
 
-// extStdioPromptGet answers `get <extension stdio channel> prompts <name> [<json-args>]`.
+// extStdioPromptGet answers `get <extension stdio channel> prompts <name>`.
 func (s *Server) extStdioPromptGet(ctx context.Context, stmt directive.Statement, handle string, win termArgs, rest []string) envelope.Slot {
-	name, args, bad := splitPromptGet(stmt, rest, "get "+handle+" prompts <name> [<json-args>]")
+	name, args, bad := splitPromptGet(stmt, rest, "get "+handle+" prompts <name>")
 	if bad != nil {
 		return *bad
 	}
