@@ -127,6 +127,17 @@ function exportArchivedTranscripts(sessions) {
   var files = [];   // { path, bytes }
   var failed = [];
   var chain = Promise.resolve();
+  /* One request for every session's shell list, up front. Asking per session as the
+     chain reached it was one round trip per ticked session for the same question,
+     and the answer does not depend on the order the transcripts are written in. The
+     chain waits on this promise rather than on the request's timing, so the first
+     folder cannot be built before its shell list has arrived. */
+  var shellLists = fetchShellLists(sessions.map(function (s) { return s.id; }))
+    .then(function (rows) {
+      var byId = {};
+      (rows || []).forEach(function (row) { if (row && row.id) byId[row.id] = row.shells || []; });
+      return byId;
+    });
   /* Sequential, not Promise.all: these are the same single-threaded handlers the page
      uses for live output, so firing forty at once would queue behind each other
      anyway while losing the archive's order. */
@@ -150,10 +161,9 @@ function exportArchivedTranscripts(sessions) {
         'lived:    ' + archiveDuration(s.created_at, s.updated_at),
         ''
       ].join('\n');
-      return fetch(apiPath('/api/sessions/' + encodeURIComponent(s.id) + '/shells'))
-        .then(function (r) { return r.ok ? r.json() : { shells: [] }; })
-        .then(function (j) {
-          var shells = (j && j.shells) || [];
+      return shellLists
+        .then(function (byId) {
+          var shells = byId[s.id] || [];
           record += 'shells:   ' + shells.length + '\n';
           files.push({ path: folder + '/session.txt', text: record });
           /* One request per shell, in list order, each chained so the archive's order
@@ -451,9 +461,15 @@ function zipStore(entries) {
  *
  *  This is the archive's only destructive key, and it erases transcripts for
  *  good, so it goes through the same confirm-and-batch machinery the hosts column
- *  uses: one dialog naming the count, then every id in parallel, then a report of
- *  what failed rather than a silent partial success.
- */
+ *  uses: one dialog naming the count, then ONE request for the whole selection,
+ *  then a report of what failed rather than a silent partial success.
+ *
+ *  The request is the shared batch helper the hosts column uses — one
+ *  comma-separated DELETE for the whole selection, per-id results back, and a
+ *  missing id (another tab or the archive sweep got there first) counting as
+ *  cleared. The archive used to hand-roll one DELETE per id, which made a batch
+ *  the server never saw: forty sessions were forty chances to half-succeed with no
+ *  single answer to read. */
 function deleteArchivedSessions(sessions) {
   if (!sessions || !sessions.length) return;
   confirmDialog({
@@ -465,27 +481,26 @@ function deleteArchivedSessions(sessions) {
     if (!ok) return;
     var banner = document.getElementById('session-load-banner');
     if (banner) setLoadBanner(banner, tCount('banner.deleting.one', 'banner.deleting.other', { count: sessions.length }));
-    Promise.all(sessions.map(function (s) {
-      return fetch(apiPath('/api/sessions/') + encodeURIComponent(s.id), { method: 'DELETE' })
-        .then(function (r) {
-          if (r.ok || r.status === 204) return { ok: true, id: s.id };
-          /* A 404 means the record is already gone (deleted by another tab/sweep);
-             treat as success so a stale row does not pop up a failure toast. */
-          if (r.status === 404) return { ok: true, id: s.id, gone: true };
-          return r.json().then(function (er) {
-            return { ok: false, id: s.id, code: er && er.code, error: (er && er.error) || 'HTTP ' + r.status };
-          }).catch(function () { return { ok: false, id: s.id, error: 'HTTP ' + r.status }; });
-        })
-        .catch(function (e) { return { ok: false, id: s.id, error: String((e && e.message) || e) }; });
-    })).then(function (results) {
-      var failed = results.filter(function (r) { return !r.ok; });
-      results.forEach(function (r) { if (r.ok) _sessionRegions.forEach(function (rg) { rg.ids.delete(r.id); }); });
+    deleteResourcesBatch('sessions', sessions.map(function (s) { return s.id; })).then(function (results) {
+      var cleared = 0, failed = [];
+      (results || []).forEach(function (r) {
+        if (r.ok || r.code === 'session_not_found') {
+          cleared++;
+          _sessionRegions.forEach(function (rg) { rg.ids.delete(r.id); });
+        } else {
+          failed.push(r.error || r.code || 'failed');
+        }
+      });
       if (banner) setLoadBanner(banner, '');
       if (failed.length) {
-        showCopyToast(t('toast.delete.failed', { msg: failed.map(function (f) { return f.error; }).join('; ') }));
+        showCopyToast(t('toast.delete.failed', { msg: failed.join('; ') }));
       } else {
-        showCopyToast(tCount('toast.session.deleted.one', 'toast.session.deleted.other', { count: sessions.length }));
+        showCopyToast(tCount('toast.session.deleted.one', 'toast.session.deleted.other', { count: cleared }));
       }
+      renderSessionGrid('');
+    }).catch(function (err) {
+      if (banner) setLoadBanner(banner, '');
+      showCopyToast(t('toast.delete.failed', { msg: String((err && err.message) || err) }));
       renderSessionGrid('');
     });
   });
@@ -1294,25 +1309,60 @@ function releaseSessionUIState(sid) {
   if (window._pendingTerminalWatch) delete window._pendingTerminalWatch[sid];
 }
 
-/** Per-window tab refresh: fetch child shells for win's parent session and sync tabs.
- *  Each window is independent — no shared loop state, no cross-contamination. */
-function refreshWindowTabs(win) {
-  if (!win || !win._parentSid) return;
-  fetch(sessionAPI(win._parentSid, '/shells'))
-    .then(function(r) { if (!r.ok) return; return r.json(); })
+/** The shell list of many sessions, in ONE request.
+ *
+ *  GET /api/sessions/{id}/shells takes a comma-separated batch and answers a
+ *  per-id `results` array; one id keeps the original `{shells: [...]}` shape.
+ *  Both are normalised to rows here so every caller reads one shape, and a
+ *  session that is gone comes back as a row with `ok:false` rather than as a
+ *  rejected promise — the caller decides what a missing session means, because
+ *  the three callers want different things from it. */
+function fetchShellLists(sids) {
+  if (!sids || !sids.length) return Promise.resolve([]);
+  return fetch(apiPath('/api/sessions/') + sids.map(encodeURIComponent).join(',') + '/shells')
+    .then(function(r) { return r.ok ? r.json() : null; })
     .then(function(j) {
-      if (!j || !j.shells) return;
-      syncWindowTabs(win, j.shells);
-    }).catch(function() {});
+      if (!j) return [];
+      if (j.results) return j.results;
+      return [{id: sids[0], ok: true, shells: j.shells || []}];
+    })
+    .catch(function() { return []; });
 }
 
 /** Notify all open windows that the global session list changed; each window independently
- *  decides whether to refresh its own channel tabs. Covers tiled panes too. */
+ *  decides whether to refresh its own channel tabs. Covers tiled panes too.
+ *
+ *  ONE REQUEST FOR THE WHOLE PAGE, not one per window and not one per session.
+ *  A session is usually shown by several panels, a tiled pane is a window like any
+ *  other, and this runs on EVERY sessions frame — which the socket sends for any
+ *  change anywhere (an extension reconciling, a session dying). The loop asked the
+ *  same question N times for one answer, forever: with eight windows open that was
+ *  eight requests per frame to learn that nothing had moved. */
 function refreshAllWindowTabs() {
   var wins = allShellWins();
+  var bySession = Object.create(null);
+  var sids = [];
   for (var i = 0; i < wins.length; i++) {
-    refreshWindowTabs(wins[i]);
+    var w = wins[i];
+    if (!w || !w._parentSid) continue;
+    if (!bySession[w._parentSid]) { sids.push(w._parentSid); bySession[w._parentSid] = []; }
+    bySession[w._parentSid].push(w);
   }
+  if (!sids.length) return;
+  fetchShellLists(sids).then(function(rows) {
+    rows.forEach(function(row) {
+      /* A session that is gone keeps its tabs: the answer says nothing about what
+         the windows should show now, and pruning on "not found" would empty a
+         panel over a 404. This is the same contract the per-window read had, where
+         a failed response was simply not applied. */
+      if (!row || row.ok === false) return;
+      var group = bySession[row.id] || [];
+      /* Sync every window of this session from the one answer. A window closed
+         while the request was in flight has no parent any more and is skipped by
+         syncWindowTabs' own guards; the read is harmless. */
+      group.forEach(function(win) { syncWindowTabs(win, row.shells || []); });
+    });
+  });
 }
 
 function syncWindowTabs(win, shells) {

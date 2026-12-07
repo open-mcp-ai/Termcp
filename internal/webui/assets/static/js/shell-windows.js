@@ -975,15 +975,20 @@ function restorePanelLayout(sessionById) {
   _panelLayoutRestored = true;
   if (!saved.length) { savePanelLayoutSoon(); return; }
   _panelLayoutRestoring = true;
-  /* Fetch concurrently, then build in the saved order. Completion order is not
-     window order: letting whichever HTTP response wins append first would make the
-     workspace reshuffle across reloads. */
-  Promise.all(saved.map(function (p) {
-    return fetch(sessionAPI(p.sid, '/shells'))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { return j && j.shells ? { panel: p, session: sessionById[p.sid], shells: j.shells } : null; })
-      .catch(function () { return null; });
-  })).then(function (results) {
+  /* One request for every saved panel's shell list, then build in the saved order.
+     Completion order is not window order: letting whichever HTTP response wins
+     append first would make the workspace reshuffle across reloads. Asking per
+     panel was one round trip per restored window for the same question on every
+     reload. */
+  fetchShellLists(saved.map(function (p) { return p.sid; })).then(function (rows) {
+    var byId = Object.create(null);
+    (rows || []).forEach(function (row) {
+      if (row && row.ok !== false && row.id) byId[row.id] = row.shells || [];
+    });
+    var results = saved.map(function (p) {
+      var shells = byId[p.sid];
+      return shells ? { panel: p, session: sessionById[p.sid], shells: shells } : null;
+    });
     var assigned = Object.create(null), restoredSessions = Object.create(null);
     results.forEach(function (result) {
       if (!result) return;
@@ -2551,35 +2556,52 @@ function dockCloseEntries(keys) {
     danger: stopping.length > 0
   }).then(function (ok) {
     if (!ok) return;
-    /* Sequential on purpose: each stop is a POST the server serialises anyway, and
-       one at a time keeps the failure report readable ("three archived, one
-       failed") instead of a race whose loser is invisible. */
+    /* ONE request for every session in the dock, not one POST per window. The
+       terminate route takes the comma-separated batch the delete routes take and
+       answers per-id results, so the failure report this loop existed to keep
+       readable ("three archived, one failed") now comes back in the answer instead
+       of from a chain — and N sessions no longer cost N round trips. */
     var failed = [];
-    var chain = Promise.resolve();
+    var toStop = [];
     entries.forEach(function (entry) {
-      chain = chain.then(function () {
-        var w = entry.win;
-        /* `_sid` alone, and this used to exclude `_placeholder` — which meant a
-           window whose dial HAD produced a session but had not finished connecting
-           got its window dropped and its session left running on the server: an
-           orphan with no tab, visible only in the archive later. A placeholder with
-           no id yet has nothing to stop, and closeShellWindow hangs up its dial. */
-        if (entry.sid && !(w && w._extName)) {
-          /* Stopping the session takes all of its panels, for the same reason the
-             single tab's x does: the panels were views of a session that no longer
-             exists. */
-          var sid = entry.sid;
-          return archiveSessionById(sid).then(function () { closeSessionPanels(sid); });
-        }
-        /* No session behind it: dropping the window IS the close. */
-        if (w) closeShellWindow(w);
-      }).catch(function (err) { failed.push(String((err && err.message) || err)); });
+      var w = entry.win;
+      /* `_sid` alone, and this used to exclude `_placeholder` — which meant a
+         window whose dial HAD produced a session but had not finished connecting
+         got its window dropped and its session left running on the server: an
+         orphan with no tab, visible only in the archive later. A placeholder with
+         no id yet has nothing to stop, and closeShellWindow hangs up its dial. */
+      if (entry.sid && !(w && w._extName)) toStop.push(entry.sid);
+      /* No session behind it: dropping the window IS the close. */
+      else if (w) closeShellWindow(w);
     });
-    chain.then(function () {
+    var settled = function () {
       if (_dockBatch) _dockBatch.setMode(false);
       if (failed.length) showCopyToast(t('toast.stop.failed', { msg: failed.join('; ') }));
       else showCopyToast(tCount('dock.close.done.one', 'dock.close.done.other', { count: entries.length }));
-    });
+    };
+    if (!toStop.length) { settled(); return; }
+    var banner = document.getElementById('session-load-banner');
+    if (banner) setLoadBanner(banner, tCount('banner.stopping.one', 'banner.stopping.other', { count: toStop.length }));
+    fetch(apiPath('/api/sessions/') + toStop.map(encodeURIComponent).join(',') + '/terminate', { method: 'POST' })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (txt) { throw new Error(txt || ('HTTP ' + r.status)); });
+        return r.json();
+      })
+      .then(function (j) {
+        if (banner) setLoadBanner(banner, '');
+        ((j && j.results) || []).forEach(function (r) {
+          /* A session another tab already ended counts as stopped: the panels have
+             nothing left to hang on to, and the archive still holds its record. */
+          if (r.ok || r.code === 'session_not_found') closeSessionPanels(r.id);
+          else failed.push(r.error || r.code || 'failed');
+        });
+        settled();
+      })
+      .catch(function (err) {
+        if (banner) setLoadBanner(banner, '');
+        failed.push(String((err && err.message) || err));
+        settled();
+      });
   });
 }
 

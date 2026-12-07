@@ -310,14 +310,12 @@ func (h *Handler) handleExportConnections(w http.ResponseWriter, r *http.Request
 	// captured in a stale tab still downloads the profiles that remain.
 	var only []string
 	if raw := r.URL.Query().Get("names"); raw != "" {
-		for _, n := range strings.Split(raw, ",") {
-			if n = strings.TrimSpace(n); n != "" {
-				if sshconfig.IsInternalName(n) {
-					http.Error(w, "the built-in internal profile cannot be exported", http.StatusBadRequest)
-					return
-				}
-				only = append(only, n)
+		for _, n := range splitBatch(raw) {
+			if sshconfig.IsInternalName(n) {
+				http.Error(w, "the built-in internal profile cannot be exported", http.StatusBadRequest)
+				return
 			}
+			only = append(only, n)
 		}
 	}
 	data, err := h.SSH.ExportBatch(only)
@@ -439,11 +437,7 @@ func (h *Handler) handleDeleteConnection(w http.ResponseWriter, r *http.Request)
 	}
 	if strings.Contains(name, ",") {
 		results := make([]map[string]any, 0)
-		for _, part := range strings.Split(name, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
+		for _, part := range splitBatch(name) {
 			code, err := deleteOneConnection(h.SSH, part)
 			if err != nil {
 				results = append(results, map[string]any{"id": part, "ok": false, "code": code, "error": err.Error()})
