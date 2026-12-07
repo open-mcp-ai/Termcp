@@ -210,6 +210,11 @@ func (r *Reconciler) instanceEndReason(sess *session.Session, shellID string) st
 // Stop while the attempt was in flight, so there is nothing to hand out.
 var errStoppedWhileStarting = errors.New("the extension was stopped while it was starting")
 
+// errGroupAbandoned is the same answer one layer down: the connection came up, but a
+// sweep had already found that nothing names the group it belongs to, so it was closed
+// on the spot rather than handed out. Like errStoppedWhileStarting it is not a fault.
+var errGroupAbandoned = errors.New("the connection came up after nothing named it any more")
+
 // settlePause undoes an attempt that a Stop overtook.
 //
 // STOP AND A PROBE RACE, AND THE PROBE IS THE SLOWER ONE. Pressing Stop closes what

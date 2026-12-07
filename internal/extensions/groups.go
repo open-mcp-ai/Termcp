@@ -46,6 +46,20 @@ type extGroup struct {
 	// rather than left in the registry; "does this group have a session" is a
 	// liveness question, which is what liveSession answers.
 	sessionID atomic.Pointer[string]
+	// abandoned marks a group that a sweep found nobody naming while its dial was
+	// still in flight.
+	//
+	// THE SWEEP CANNOT CLOSE WHAT DOES NOT EXIST YET. It closes a group by taking the
+	// session the group names, and a group mid-dial names none — so it used to delete
+	// the group instead, and the dial then completed into a group no map holds and no
+	// state names. The connection stayed in the session manager for the life of the
+	// process, holding a channel nobody asked for, because a sweep only runs when
+	// something happens and there is no walk to run it again.
+	//
+	// The attempt that opened the connection closes it instead, which is the only
+	// place that knows the moment it started existing. Cleared when a new dial claims
+	// the group: that claim is an ask, and an ask is what makes a group wanted again.
+	abandoned atomic.Bool
 }
 
 // hostPlan is one template resolved into what it actually needs: the connection
@@ -229,6 +243,11 @@ func (r *Reconciler) ensureGroupSession(ctx context.Context, g *extGroup, base s
 		}
 		d = &groupDial{done: make(chan struct{})}
 		if g.dialing.CompareAndSwap(nil, d) {
+			// A NEW CLAIM IS AN ASK, and an ask is what makes a group wanted. A sweep
+			// that ran against an earlier dial marked this group abandoned because
+			// nothing named it THEN; that judgement is about a connection that never
+			// came up, and a caller is waiting for this one now.
+			g.abandoned.Store(false)
 			deadID := g.takeSession()
 			if deadID == "" {
 				break
@@ -254,6 +273,17 @@ func (r *Reconciler) ensureGroupSession(ctx context.Context, g *extGroup, base s
 	// neither is true and the group would dial a second connection for one request.
 	if err == nil {
 		g.sessionID.Store(&sess.ID)
+		// THE SWEEP MAY HAVE PASSED WHILE THIS DIAL WAS IN FLIGHT. It marked the
+		// group rather than deleting it — see abandoned — so the connection this
+		// attempt just made is closed here, before it can be handed to anyone. The
+		// error is not a fault: `fail` reads the stop that caused it and records
+		// nothing, so the card a person just paused stays paused and grey.
+		if g.abandoned.Swap(false) {
+			r.sessMgr.Terminate(sess.ID, true, 0)
+			_ = r.sessMgr.Delete(sess.ID)
+			g.sessionID.Store(nil)
+			sess, err = nil, errGroupAbandoned
+		}
 	}
 	d.sess, d.err = sess, err
 	close(d.done) // broadcast: every waiter re-reads the outcome
