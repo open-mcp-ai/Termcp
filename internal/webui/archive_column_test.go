@@ -318,7 +318,7 @@ func TestTheArchiveExportsAFolderPerSession(t *testing.T) {
 	for _, want := range []string{
 		"/session.txt",          // the session's own record
 		"/shell-",               // one file per channel
-		"/shells",               // the list that says how many there are
+		"fetchShellLists(",      // the list that says how many there are (one request for all)
 		"fetchAllShellOutput(",  // where a shell's complete bytes come from
 		"fetchAllSessionLines(", // the fallback for records with no live shells
 		"zipStore(",             // packed, not concatenated

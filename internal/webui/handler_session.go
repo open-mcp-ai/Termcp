@@ -170,10 +170,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 // session_not_found as already cleared.
 func (h *Handler) batchSessionResults(rawIDs string, op func(id string) error) []map[string]any {
 	results := make([]map[string]any, 0)
-	for _, id := range strings.Split(rawIDs, ",") {
-		if id = strings.TrimSpace(id); id == "" {
-			continue
-		}
+	for _, id := range splitBatch(rawIDs) {
 		if h.Sessions.Get(id) == nil {
 			results = append(results, map[string]any{"id": id, "ok": false, "code": "session_not_found", "error": "session '" + id + "' not found"})
 			continue
