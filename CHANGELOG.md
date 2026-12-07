@@ -2,6 +2,139 @@
 
 ## Unreleased
 
+- **The reference no longer claims `idle_timeout` defaults to ten minutes.** It has no
+  default: a template that names no window is never collected, and the page said
+  otherwise in two places — one of them inside a sentence about when an extension is
+  resident. The same paragraph now also states the two rules a reader was left to infer:
+  `resident = true` and `idle_timeout` are mutually exclusive (refused by key, so
+  `idle_timeout = "0"` is refused too), and a declared `forwards` entry suspends
+  collection for that host while the window still applies to a plain host of the same
+  template — laziness is decided per host, the window is one value for the extension.
+  Verified on a two-host template: with `idle_timeout = "6s"`, the forwarding host stayed
+  `available` with its port listening while the plain host closed with
+  `idle for 6s with nothing asked of it`.
+
+- **A session that dies while a channel is opening no longer races the flush.** The DEAD
+  transition waits for the output pipe goroutines before it becomes observable, and a
+  shell starting its readers registers with that same wait group. Those are two steps on
+  each side — the re-check and the `Add`, the `closing` store and the `Wait` — so a Stop
+  landing between them left an `Add` on the far side of a `Wait` that had already seen
+  zero: undefined behaviour, and what the race detector reported on a loaded machine. One
+  token now orders both halves, and a source gate in `internal/guard` reads the two
+  functions rather than waiting for a runner to lose the lottery.
+
+- **The page no longer asks one question once per thing.** Three collections a person had
+  already named in one gesture were read with one request per member, and one of them ran
+  on every sessions frame — which the socket sends for any change anywhere, including an
+  extension reconciling — so it was paid forever to learn that nothing had moved:
+  - **Shell lists.** The tab refresh asked for every open window's shell list, per window,
+    per frame; the archive export asked per ticked session; the reload path asked per
+    restored panel. `GET /api/sessions/{id}/shells` now takes the comma-separated batch
+    the delete routes take and answers a per-id `results` array, and the three callers use
+    it. Measured with five panels open: 2 requests per frame instead of 6, and the one
+    `/shells` request carries all five ids. A single id keeps its old shape.
+  - **The dock's close-all.** One `POST /terminate` per window became one for the whole
+    selection. The loop's stated reason was a readable failure report; the batch answers
+    per id, so the report is the same and the round trips are not.
+  - **The archive's erase key.** One `DELETE` per ticked session became one, through the
+    same shared helper the hosts column already used — the route had taken a batch all
+    along.
+  - **The keychain.** Importing a backup was one `POST` per key, deleting a ticked set one
+    `DELETE` per key, and writing the words down one `GET` per key — each response
+    carrying the whole keychain or a phrase, so a restore of twenty keys also moved twenty
+    copies of a growing list. `POST /api/keychain/import` adopts a whole file in one
+    request, and the destroy and mnemonic routes take the batch. Every answer is per key:
+    a phrase that does not parse still leaves the keys after it that did, and a key that
+    still seals a host is refused while the rest of the set is destroyed.
+
+- **A batch verb is now one request, not one per name.** Stop, start, disable and enable
+  send the ticked names on a comma-separated path — the shape delete and the session
+  routes already take — and the server answers a per-name `results` array. The old loop
+  was a batch the server never saw: twenty names were twenty chances to half-succeed with
+  no single answer to read, twenty frames for one press, and a failure report that could
+  only be assembled in the browser.
+- **The enable switch works on a template this build cannot read.** `enabled` is a fact
+  about the installation and lives in `state.toml`; it was being routed through the
+  template's own load, so a package that declares no capability this version knows — the
+  very card a person wants to park — reported its switch as off whatever the files said,
+  and pressing it answered `404` with nothing on screen to explain the silence. The write
+  no longer needs the template, the row reports the switch from the state file, and a
+  switch aimed at a name that is not there is a `404` rather than a new empty directory.
+
+- **The four batch verbs are one "Actions" key that drops a menu, and the bar now fits a
+  phone.** Stop, start, disable and enable were four wordless glyphs on the Extensions
+  header — the widest thing on the bar in the state that matters, and two of them (a
+  circled slash, a circled tick) were the same dot at 14px. They are one key whose menu
+  spells every verb, and they are equal members of it: none of the four is the common
+  case, so no one of them gets to be the face of the key. Below the narrow breakpoint the
+  words that have an unmistakable glyph (trash, down-arrow, plus) drop to fit the plate;
+  the menu keeps its words at every width. `ext.batch.actions` and `ext.batch.stop`/`start`
+  are new catalog entries in all three languages.
+- **A menu's width no longer loses to the shared rule that styles it elsewhere.**
+  `.nethub-open-menu` sets `min-width: 100%` — the width of the key it drops from — which
+  is right for the hosts column and wrong for a 61px key whose items are words: the menu
+  came out 81px wide and sliced every label in half. The verbs menu therefore sets its
+  width on an id, which is the only specificity that survives a same-class, later-declared
+  rule.
+- **Escape now closes a batch menu on a column whose mode can never be left.** The shared
+  batch bar claimed Escape whenever its mode was on, and an always-on column's mode is
+  pinned on: the handler had nothing to close, called `setMode(false)` which always-on
+  overrode straight back, and had already run `stopImmediatePropagation` — killing Escape
+  for every other handler on the page. It now returns early when it has no menu and no
+  mode it can actually leave.
+
+- **A frame no longer re-reads every extension's files.** The Extensions panel is part of
+  the same socket payload as the session list, so every frame rebuilt all of it — and at
+  150 extensions that was two file reads, a TOML parse, a render and a second parse each,
+  measured at 160ms a frame against 9ms now. What a frame still does is list the directory
+  and ask the reconciler for every status: the listing is how a template that arrived on
+  disk without an event is noticed, and the status read is where a dead channel is retired
+  and a never-reconciled template is picked up, so neither can be cached without the panel
+  starting to lie. The files are cached per name, dropped by the name the store announces
+  when it writes, and each entry also remembers the write count it was read at — so an
+  edit that lands in the middle of a frame is re-read next time instead of being served
+  until the extension next moves.
+
+- **The Extensions panel can now turn an extension off, run it, stop it, and do all of
+  those to a whole ticked batch.** Off is two operations, not one, because they answer
+  different questions: `enabled = false` is a file — it covers every host and every later
+  process — while **Stop** is the running installation saying "not now". It closes what is
+  running, a restart forgets it, and the next ask (`open ext`, or the panel's own run key)
+  undoes it. Before this there was one switch, so stopping a resident or forwarding
+  extension for the afternoon also stopped it coming back tomorrow. The card carries a
+  switch and a run/stop key, the status window carries the same two, and the batch bar
+  offers stop, start, disable and enable over the ticked selection — the four keys act on
+  each name through the same routes the single-name keys use, so a batch cannot drift from
+  a single press. `stopped` is reported on `GET /api/extensions` for clients that draw
+  their own panel.
+- **`POST /api/extensions/{name}/stop`**, the runtime half of off. Worth its own route
+  because the two existing candidates were both wrong: `DELETE` removes the package, and
+  releasing is a caller giving back its own instance — which the reconciler is free to undo
+  on the next pass, so "stop" spelled as a release was a switch that sprang back.
+- **An attempt a stop overtakes now yields to it.** Starting an extension and stopping it
+  while it was still dialling used to leave the card saying "running" over an invisible
+  pause, with a channel nobody asked for; the attempt now closes what it built and reports
+  the pause. A stop that lands mid-attempt is also no longer recorded as a failure with a
+  retry armed — a person's decision is not a fault to climb a backoff ladder over.
+- **The extension list no longer moves under the hand that is using it.** It sorted by
+  runtime status, so pressing a card's switch parked it and a parked card belonged at the
+  bottom: the card left from under the pointer that had just pressed it, and any status
+  change anywhere reshuffled the rest. The order is now the name, and a card is repainted
+  only when its own row changed instead of the whole plate being emptied every frame —
+  which also stops a scrolled column snapping back to the top on every update.
+- **The switch and Stop are orthogonal: re-enabling does not resume a stopped
+  extension.** They answer different questions and neither is a statement about the other
+  — `enabled` is a file ("installed here", covering every host and every later process),
+  Stop is runtime ("running now", forgotten by a restart). Turning the switch back on
+  leaves the extension installed, available and still stopped until something asks for it
+  (`open ext`, or the panel's start key); the row then reads as not-running rather than as
+  disabled, because the switch is no longer what is holding it down. Resuming on enable
+  would have made Stop mean "until somebody flips an unrelated switch", and the walk would
+  have had to infer "the switch just came back on" from state it writes itself. The panel's
+  write route had a second half of the same bug: it asked for the extension after **every**
+  write, and asking is the one thing that clears a Stop — so the switch resumed it anyway,
+  one layer above the walk. Creating an extension is still an ask (a person typed a command
+  and pressed Create); editing one — a value, a document, or the switch — is not.
 - **The enable switch left the package's document: `enabled` now lives in
   `<extension>/state.toml`.** `config.toml` belongs to whoever packaged the extension — it
   is the file a repository ships and a `git pull` replaces — so an answer written into it
