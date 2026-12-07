@@ -50,6 +50,16 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
                          re-run, the command is still executing.
   Waited / Input-At      how long this window looked, and where its bytes start.
   Completion             the shell printed its prompt or newline: the line finished.
+                         ONLY PRESENT WHEN SOMETHING ASKED FOR THE PROOF - a one-shot run
+                         of a command, or --until - and a pty run never produces it. Its
+                         ABSENCE says the state is unknown, not that the command is running:
+                         the run page says what to do about that.
+  Status / Exit-Code     how a one-shot ended (exited, stopped) and its code. A pty has no
+                         exit signal, so a reply from one carries no Exit-Code, and its
+                         absence is not a claim that the command succeeded.
+  Expanded               what a dry_run call WOULD have sent, after variables and redirects
+                         were resolved: the reply that proves the line was read before it
+                         was refused.
   Content-Range          bytes a-b/N of this slot, or */N for a generated reply and a
                          zero-byte window: N is the whole size, nothing is parked.
   Truncated / Folded /   the window or a limit cut the body; the reply says by how much

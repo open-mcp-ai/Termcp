@@ -105,7 +105,16 @@ func SessionTargetProblem(op Op, target string) string {
 // shape rather than just rejecting, because "which channel" is answerable in one
 // line and an error that only refuses leaves the caller to work it out.
 func ChannelTargetProblem(op Op, target string) string {
-	return op.Name + " needs a CHANNEL, not \"" + target + "\". Run `ls` and use the channel it prints (`<session>:N`); a session is the container, and which of its channels to use is not something this directive will guess."
+	msg := op.Name + " needs a CHANNEL, not \"" + target + "\". Run `ls` and use the channel it prints (`<session>:N`); a session is the container, and which of its channels to use is not something this directive will guess."
+	// A BARE SESSION LOOKS LIKE THE FIRST CHANNEL TO ANYONE WHO ASSUMES INDEX 0. The
+	// spelling `<session>:0` is the one a caller reaches for next, and it is refused for
+	// a different reason (a handle with index 0 is the session itself), so the same
+	// message is what has to say the indexes start at one.
+	if strings.HasSuffix(target, ":0") {
+		msg += " Channel indexes START AT 1: `<session>:0` is the session, not a channel, so the first one is `" +
+			strings.TrimSuffix(target, "0") + "1`."
+	}
+	return msg
 }
 
 // NamesAChannel reports whether a target explicitly names channels, one per entry.
