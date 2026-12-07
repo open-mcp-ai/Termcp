@@ -2,315 +2,87 @@
 
 ## Unreleased
 
-- **The reference no longer claims `idle_timeout` defaults to ten minutes.** It has no
-  default: a template that names no window is never collected, and the page said
-  otherwise in two places — one of them inside a sentence about when an extension is
-  resident. The same paragraph now also states the two rules a reader was left to infer:
-  `resident = true` and `idle_timeout` are mutually exclusive (refused by key, so
-  `idle_timeout = "0"` is refused too), and a declared `forwards` entry suspends
-  collection for that host while the window still applies to a plain host of the same
-  template — laziness is decided per host, the window is one value for the extension.
-  Verified on a two-host template: with `idle_timeout = "6s"`, the forwarding host stayed
-  `available` with its port listening while the plain host closed with
-  `idle for 6s with nothing asked of it`.
+### 新增
 
-- **A session that dies while a channel is opening no longer races the flush.** The DEAD
-  transition waits for the output pipe goroutines before it becomes observable, and a
-  shell starting its readers registers with that same wait group. Those are two steps on
-  each side — the re-check and the `Add`, the `closing` store and the `Wait` — so a Stop
-  landing between them left an `Add` on the far side of a `Wait` that had already seen
-  zero: undefined behaviour, and what the race detector reported on a loaded machine. One
-  token now orders both halves, and a source gate in `internal/guard` reads the two
-  functions rather than waiting for a runner to lose the lottery.
+- **`call ext:<name> <tool>` is the stable address of an extension's tools.** It resolves the
+  extension afresh on every call, so a handle that has been recycled cannot address the wrong
+  process, and `ls ext --tools` lists every extension's own tools with the one call each takes.
+  An extension whose shape has no tools answers with that shape's own next step — a file window,
+  a terminal, a tunnel — instead of "nothing to call", and `open ext` on a disabled one is a
+  `409` rather than a `200` carrying no handle.
 
-- **The page no longer asks one question once per thing.** Three collections a person had
-  already named in one gesture were read with one request per member, and one of them ran
-  on every sessions frame — which the socket sends for any change anywhere, including an
-  extension reconciling — so it was paid forever to learn that nothing had moved:
-  - **Shell lists.** The tab refresh asked for every open window's shell list, per window,
-    per frame; the archive export asked per ticked session; the reload path asked per
-    restored panel. `GET /api/sessions/{id}/shells` now takes the comma-separated batch
-    the delete routes take and answers a per-id `results` array, and the three callers use
-    it. Measured with five panels open: 2 requests per frame instead of 6, and the one
-    `/shells` request carries all five ids. A single id keeps its old shape.
-  - **The dock's close-all.** One `POST /terminate` per window became one for the whole
-    selection. The loop's stated reason was a readable failure report; the batch answers
-    per id, so the report is the same and the round trips are not.
-  - **The archive's erase key.** One `DELETE` per ticked session became one, through the
-    same shared helper the hosts column already used — the route had taken a batch all
-    along.
-  - **The keychain.** Importing a backup was one `POST` per key, deleting a ticked set one
-    `DELETE` per key, and writing the words down one `GET` per key — each response
-    carrying the whole keychain or a phrase, so a restore of twenty keys also moved twenty
-    copies of a growing list. `POST /api/keychain/import` adopts a whole file in one
-    request, and the destroy and mnemonic routes take the batch. Every answer is per key:
-    a phrase that does not parse still leaves the keys after it that did, and a key that
-    still seals a host is refused while the rest of the set is destroyed.
+- **An extension is a document.** `get ext <name> --template` returns the bytes on disk exactly,
+  `edit ext <name> --old-text … --new-text …` changes one place, `--apply` re-reads and answers
+  what it did, and `ext:<name>/…` is an address for `read`, `write`, `ls` and `--op replace`. An
+  edit therefore no longer rewrites the file it came from, so keys and comments this build does
+  not model survive it — the fifteen field flags that carried structure through the command line
+  are gone, and the document is the only write path.
 
-- **A batch verb is now one request, not one per name.** Stop, start, disable and enable
-  send the ticked names on a comma-separated path — the shape delete and the session
-  routes already take — and the server answers a per-name `results` array. The old loop
-  was a batch the server never saw: twenty names were twenty chances to half-succeed with
-  no single answer to read, twenty frames for one press, and a failure report that could
-  only be assembled in the browser.
-- **The enable switch works on a template this build cannot read.** `enabled` is a fact
-  about the installation and lives in `state.toml`; it was being routed through the
-  template's own load, so a package that declares no capability this version knows — the
-  very card a person wants to park — reported its switch as off whatever the files said,
-  and pressing it answered `404` with nothing on screen to explain the silence. The write
-  no longer needs the template, the row reports the switch from the state file, and a
-  switch aimed at a name that is not there is a `404` rather than a new empty directory.
+- **Stop is the runtime half of off.** `POST /api/extensions/{name}/stop`, the panel's stop key
+  and `close ext` pause a running extension without touching whether it is enabled, and an
+  attempt a stop overtakes yields to it instead of coming up behind it.
 
-- **The four batch verbs are one "Actions" key that drops a menu, and the bar now fits a
-  phone.** Stop, start, disable and enable were four wordless glyphs on the Extensions
-  header — the widest thing on the bar in the state that matters, and two of them (a
-  circled slash, a circled tick) were the same dot at 14px. They are one key whose menu
-  spells every verb, and they are equal members of it: none of the four is the common
-  case, so no one of them gets to be the face of the key. Below the narrow breakpoint the
-  words that have an unmistakable glyph (trash, down-arrow, plus) drop to fit the plate;
-  the menu keeps its words at every width. `ext.batch.actions` and `ext.batch.stop`/`start`
-  are new catalog entries in all three languages.
-- **A menu's width no longer loses to the shared rule that styles it elsewhere.**
-  `.nethub-open-menu` sets `min-width: 100%` — the width of the key it drops from — which
-  is right for the hosts column and wrong for a 61px key whose items are words: the menu
-  came out 81px wide and sliced every label in half. The verbs menu therefore sets its
-  width on an id, which is the only specificity that survives a same-class, later-declared
-  rule.
-- **Escape now closes a batch menu on a column whose mode can never be left.** The shared
-  batch bar claimed Escape whenever its mode was on, and an always-on column's mode is
-  pinned on: the handler had nothing to close, called `setMode(false)` which always-on
-  overrode straight back, and had already run `stopImmediatePropagation` — killing Escape
-  for every other handler on the page. It now returns early when it has no menu and no
-  mode it can actually leave.
+- **A prompt is readable, and a frame the server sends is yours to answer.** `get <peer> prompts`,
+  `get <peer> prompts <n>` (which `help prompts` now answers as a page), `read <channel> --frame`
+  on a channel that is an MCP server, and `call <channel> --send <frame>` for the server's own
+  requests.
 
-- **A frame no longer re-reads every extension's files.** The Extensions panel is part of
-  the same socket payload as the session list, so every frame rebuilt all of it — and at
-  150 extensions that was two file reads, a TOML parse, a render and a second parse each,
-  measured at 160ms a frame against 9ms now. What a frame still does is list the directory
-  and ask the reconciler for every status: the listing is how a template that arrived on
-  disk without an event is noticed, and the status read is where a dead channel is retired
-  and a never-reconciled template is picked up, so neither can be cached without the panel
-  starting to lie. The files are cached per name, dropped by the name the store announces
-  when it writes, and each entry also remembers the write count it was read at — so an
-  edit that lands in the middle of a frame is re-read next time instead of being served
-  until the extension next moves.
+- **`allow` has three spellings and three meanings.** Absent derives the narrow set the shape
+  needs, `[]` means nothing at all, and a list means exactly those. `ls ext --json` answers the
+  extension list as data for callers that would otherwise parse the rendered rows.
 
-- **The Extensions panel can now turn an extension off, run it, stop it, and do all of
-  those to a whole ticked batch.** Off is two operations, not one, because they answer
-  different questions: `enabled = false` is a file — it covers every host and every later
-  process — while **Stop** is the running installation saying "not now". It closes what is
-  running, a restart forgets it, and the next ask (`open ext`, or the panel's own run key)
-  undoes it. Before this there was one switch, so stopping a resident or forwarding
-  extension for the afternoon also stopped it coming back tomorrow. The card carries a
-  switch and a run/stop key, the status window carries the same two, and the batch bar
-  offers stop, start, disable and enable over the ticked selection — the four keys act on
-  each name through the same routes the single-name keys use, so a batch cannot drift from
-  a single press. `stopped` is reported on `GET /api/extensions` for clients that draw
-  their own panel.
-- **`POST /api/extensions/{name}/stop`**, the runtime half of off. Worth its own route
-  because the two existing candidates were both wrong: `DELETE` removes the package, and
-  releasing is a caller giving back its own instance — which the reconciler is free to undo
-  on the next pass, so "stop" spelled as a release was a switch that sprang back.
-- **An attempt a stop overtakes now yields to it.** Starting an extension and stopping it
-  while it was still dialling used to leave the card saying "running" over an invisible
-  pause, with a channel nobody asked for; the attempt now closes what it built and reports
-  the pause. A stop that lands mid-attempt is also no longer recorded as a failure with a
-  retry armed — a person's decision is not a fault to climb a backoff ladder over.
-- **The extension list no longer moves under the hand that is using it.** It sorted by
-  runtime status, so pressing a card's switch parked it and a parked card belonged at the
-  bottom: the card left from under the pointer that had just pressed it, and any status
-  change anywhere reshuffled the rest. The order is now the name, and a card is repainted
-  only when its own row changed instead of the whole plate being emptied every frame —
-  which also stops a scrolled column snapping back to the top on every update.
-- **The switch and Stop are orthogonal: re-enabling does not resume a stopped
-  extension.** They answer different questions and neither is a statement about the other
-  — `enabled` is a file ("installed here", covering every host and every later process),
-  Stop is runtime ("running now", forgotten by a restart). Turning the switch back on
-  leaves the extension installed, available and still stopped until something asks for it
-  (`open ext`, or the panel's start key); the row then reads as not-running rather than as
-  disabled, because the switch is no longer what is holding it down. Resuming on enable
-  would have made Stop mean "until somebody flips an unrelated switch", and the walk would
-  have had to infer "the switch just came back on" from state it writes itself. The panel's
-  write route had a second half of the same bug: it asked for the extension after **every**
-  write, and asking is the one thing that clears a Stop — so the switch resumed it anyway,
-  one layer above the walk. Creating an extension is still an ask (a person typed a command
-  and pressed Create); editing one — a value, a document, or the switch — is not.
-- **The enable switch left the package's document: `enabled` now lives in
-  `<extension>/state.toml`.** `config.toml` belongs to whoever packaged the extension — it
-  is the file a repository ships and a `git pull` replaces — so an answer written into it
-  showed up as a modification, was lost by the next update, and would be pushed back to the
-  package as a change. The WebUI's switch (and `extension(action=update)` with `enabled`)
-  now writes a third file beside the package's and this installation's values, and the
-  package's file is left byte-for-byte as it shipped. `enabled` in `config.toml` still
-  means something — the author's default for a fresh install — and a person's answer, once
-  given, wins in both directions. An installation that has never touched the switch has no
-  `state.toml` at all, and deleting it returns to the package's default.
-- **`call ext:<name> <tool>` is the stable address of an extension's tools.** `open ext`
-  hands back a handle — session id, channel index, peer number — and all three change when
-  the extension restarts (a resident one whose peer died came back as `:2` a second later),
-  so a caller that wrote the handle down held an address that expires. The name is what
-  survives: `call ext:k8s get_pods args:[{…}]` resolves the current instance on every call
-  and starts a lazy extension on the way, `get ext:<name> tools` is the same route for
-  discovery, and neither ever shows a handle. `ext <name>` stays the SAVED extension (its
-  document, `get ext k8s --template`); `ext:<name>` is the RUNNING one — one colon, and the
-  difference is file versus process. `ext.call` is a capability of its own rather than
-  `mcp.open`, because "use an extension the install declared" reaches less than "open a
-  conversation with an endpoint I name".
-- **`open ext` on a disabled extension is a 409, not a 200 with no handle.** It used to
-  answer success with `status: disabled` and nothing to call, so a caller looked for a handle
-  it was never going to get. Nothing about that state changes by retrying — the answer is a
-  file that survives a restart, so turning it on means a person. The refusal now says exactly
-  that (the WebUI panel writes it), so a model can pass it on instead of diagnosing it.
-- **An extension's `allow` has three spellings, and `allow = []` now means "nothing".**
-  It used to mean the opposite: a `Restriction` whose list is empty is unrestricted, which
-  is what an ordinary session carries, and a plain slice cannot tell that zero value from
-  an empty whitelist. So a config file that read `allow = []` granted the extension
-  everything its session could do, and there was no spelling at all for "this extension is
-  the operator's only" — `help ext` admitted it. The two are now different values: **absent**
-  means the narrow set the shape implies (a `command` or `url` gets type/read/key and a
-  reader cursor; `paths` gets read-only file access; `expose` the same; a `forward` only the
-  tunnel listing; `mode = "pty"` type/read/key), **`allow = []`** permits nothing, and
-  **a list** is exactly that list. The derivation is new on the document path, which is the
-  one every writer uses: `create ext <name> --template @config.toml` used to skip the
-  defaults the tool's field path applied, so the same "I did not write allow" was a narrow
-  extension through one door and an unrestricted session through the other. **Breaking**:
-  an extension saved with no `allow` key that relied on the old meaning will now be refused
-  calls it used to pass (file reads, opening peers, terminating its session) — write the
-  list you meant, or `allow = []` if you meant none. Clearing the allow list in the WebUI
-  returns an extension to its shape's set rather than opening it.
-- **A frame or a prompt's arguments go in `args`, never in the command line.** Writing
-  JSON into `cmd` is refused on every door that took it (`call <peer> <tool> {…}`, `call
-  <peer> {frame}`, `--send {frame}`, `get … prompts <name> {…}`). The line is split into
-  words before anything reads it, so an object with a space or a quote in it arrives as
-  something else, and the quoting that fixes that has to be got right twice — the measured
-  cost is turns, each one a rewrite of the same frame. The refusal names the three shapes
-  that quote nothing: the object in `args`, one named value (`$F`), or `--file <path>`.
-  **The documented route was also broken and is fixed**: `call <peer> <tool>` with
-  `args:[{…}]` was refused as a "spliced reference", which left typing the frame into the
-  line as the only door that worked — the one thing a caller should not have to do.
-- **A picture the byte budget took says so, and says what to raise.** An image block over
-  `total_bytes_limit` was dropped in silence, so the reply was byte-for-byte what a client
-  that cannot render image blocks receives — a folded line naming the frame. `call <peer>
-  <tool>` returning an image therefore looked like a client limitation, and the line's own
-  advice (`read … --raw`) answers with base64 text, which is not a picture. The drop now
-  carries a `Media:` header naming the media, its size, the limit it missed and the
-  `total_bytes_limit` that would deliver it, and the folded line stops pointing at the text
-  door. Under the default 32768 this was every real photograph, not an edge case.
-- **The pool keeps one session per host even when two calls arrive together.** The front page
-  promised it and `ls` showed two: `run use:<host> $1` and the `{"run": …, "session":
-  "use:<host>"}` shortcut are two doors to one intent, and a lookup followed by a create with
-  nothing between them let both dial. The first caller now dials and the rest wait on the same
-  container, each with its own window — the wait is the caller's, so an unrelated host never
-  queues behind it.
-- **`ls ext` invites the call the address actually takes.** Every row prints the one call its
-  handle accepts, and the handle of a stdio MCP extension is a bare `<session>:<idx>` — the
-  same spelling as an ordinary pipe, whose next call is a raw JSON-RPC frame. The row guessed
-  from the string and told the extension's own handle to "handshake first", contradicting the
-  notes beside it. The kind is now asked of the registry, which already answers it for `get`
-  and `call`.
-- **`help prompts` answers.** The word is in `ls ext`, in `help ui` and in three other pages,
-  and `help prompt` was a 400: the caller holding "this extension offers two prompts" had to
-  guess that the answer lived under `mcp`. The first screen now also names the tool's own
-  argument pages (`help run`, `help session`, `help shell`, `help args`), and the capability
-  hub says an extension's events are MCP-endpoint-only.
-- **A prompt is readable, and the frame a server sends you is yours to answer.** MCP had one
-  word here: `get <addr> tools` / `call <addr> <tool> {…}`. The other half — `prompts/list`,
-  `prompts/get`, a template the server expands into messages — could only be reached by
-  hand-writing the JSON-RPC envelope, so it was reached by nobody. `get <addr> prompts`
-  lists them and `get <addr> prompts <name> '{"arg":"v"}'` reads one, on both addresses
-  that can have them (a mounted `mcp:N` peer and an extension's stdio MCP channel); roles
-  are kept and the envelope is not.
-- **`read <channel> --frame` works on a channel that is an MCP server**, and that is where
-  a server's own request arrives: `sampling/createMessage`, `roots/list`,
-  `elicitation/create` are frames like any other, and `call <channel> --send '{…}'` writes
-  the answer back. The tool branch used to claim a read with no tool in hand and refuse it
-  with "needs a tool name", so the one frame a caller never asked for was the one it could
-  not get. A read that finds nothing now says 204 rather than that. The code that claimed
-  termcp answered those requests itself is gone — it never did.
-- **A word an MCP address does not have is refused by name on both doors.** `get <handle>
-  resources` on an extension's stdio channel answered 200 with the ordinary channel
-  description — a correct answer to a different question, delivered as success. The peer
-  door already refused by name; the handle door now says which words do exist, one line
-  each, aligned. A bare object after the prompt name is refused with the single-quoted
-  spelling that survives `get`'s word splitting, and a prompt the server does not have
-  comes back as that server's own error (its code in `Peer-Error` on a mounted peer),
-  not as a 404 from termcp pretending it looked the name up.
+### 改进
 
-- **An edit to an extension no longer deletes what this build does not model.** `config.toml`
-  is a document and the extension is a projection of it, so writing the whole struct back
-  dropped every key the struct cannot see — another consumer's `[dsh]` table, a field a newer
-  termcp wrote — and added every zero value it happened to hold (`rows = 0`, a preset `notes`
-  paragraph nobody wrote). Both surfaces now write only what the edit changed: the `edit ext`
-  directive and the panel's own enable toggle. A template with holes is still refused, and
-  the reason is stated in `help ext`.
-- **An address that comes back says so.** `mcp:N` is a handle, not a pointer into a live
-  table: a use after the connection died re-establishes it under the same number, and the
-  reply now carries one `Revived:` line. A revived extension is a new process, and a caller
-  that is not told will trust state it no longer has.
-- **The sizes a read takes are the sizes the code has.** A directory listing walks one level
-  and a search walks five and stops at ten — the page said one number for both. The listing's
-  own trailer no longer promises ceilings that were removed, and `--bytes` bounds a file read
-  instead of being accepted and ignored. `help limits` is new: the numbers in one page, each
-  pinned against the constant that enforces it.
-- **`help <misspelt word>` suggests the one meant**, with the same hint the bare word gets;
-  `help create` prints one line per flag instead of a bare name list (41 names had no meaning
-  anywhere); `help ls` says what a dash in a column means and what `--all` is on each verb;
-  `create <session> file --op` names the one word it takes instead of accepting any word and
-  making a directory.
+- **A frame re-reads only the extensions that moved.** The Extensions panel rebuilt every row
+  from disk on every sessions frame, and the socket sends one for any change anywhere: 161ms cold
+  became 63ms, and a warm frame costs 9ms. Status is deliberately never cached — a cached row
+  would hide a channel that died and a template that just arrived on disk.
 
-- **The help pages stopped teaching calls that get refused, and the truncation notice tells
-  you what to type.** Four pages printed examples the parser rejects after the flags they used
-  were deleted (`create ext … --command`, `edit ext … --restart`, `ext --action list`), and
-  the notice on a cut reply raised only `bytes_limit` — so following it re-issued the same
-  request and got cut again at `lines_limit`. The notice now names whichever axis actually
-  cut, and the pages list the keys a `config.toml` may hold, which was written down only in a
-  refusal.
-- **A `call` to a stdio extension waits as long as a `call` to an HTTP peer.** The two had
-  different defaults for the same verb — two seconds against fifteen — so the same request
-  failed against a peer that had been started rather than mounted. A call that runs out of
-  window also answers 504 `peer_timeout` instead of `200 OK` with an empty body, which a
-  caller could not tell from a peer that answered with nothing.
-- **An extension whose process died stops being reported as `available`.** The reaper
-  checked only the on-demand instances, so a resident extension's own channel was never
-  tested: `ls ext` kept printing a handle no `call` accepts while `get ext` reported
-  `alive: false` in the same breath. A status read now finds that and asks the reconciler
-  to look, so the handle is replaced without waiting for an unrelated event.
-- **Subscribing to an extension now reads its channel.** Nothing used to read it except a
-  client attached to `/ext/<name>/stream`, so an extension that spoke with nobody attached
-  was heard only when some later `call` happened to walk past its output: a subscriber sat
-  in silence, which is indistinguishable from a peer with nothing to say. The reader the
-  subscription creates also starts at the beginning of the channel, so the line a peer
-  writes as it comes up — the one no `call` exists for yet — is delivered rather than
-  stranded. A subscriber that arrives later still gets nothing from before it asked.
-- **An extension has no field flags any more: it is a document.** The fifteen flags that
-  rewrote `config.toml` from their values (`--command`, `--headers`, `--targets`,
-  `--forwards`, `--allow` and the rest) are gone, not deprecated: each one went through a
-  struct and back, which deleted keys it could not see. `--template` writes the bytes it is
-  given, and a flag from another kind is now refused by name rather than dropped.
-- **`get ext <name> --template` returns the bytes on disk, exactly**, so the document can be
-  read, changed and sent back without rewriting it from memory. `get ext` also names the keys
-  it did not decode, which is the difference between a table that is stored and one that works.
-- **`edit ext <name> --old-text $1 --new-text $2` changes one place**, reusing the matcher
-  `write --op replace` uses: a pattern that matches twice or nowhere is refused with the count
-  and "Nothing was changed".
-- **`--restart` is `--apply`**, and it answers what it did — rebuilt from a changed document,
-  or nothing to do — instead of `success: true`, which is the same word for both.
-- **`ext:<name>/…` is an address**, so `read`, `write`, `ls` and `--op replace` reach an
-  extension's own files directly instead of going through a session.
-- **A change made behind the store's back is reported.** `write … ext:<name>/config.toml`,
-  an editor and a `git pull` all leave the running extension on the old document; `get ext`
-  now says `pending_change` and names the call that applies it.
-- **A template nothing has read is reconciled by the first read of it**, instead of sitting in
-  `probing` — a word that promises an attempt nothing was going to make.
-- **A subscriber hears the whole lifecycle, and hears the peer's own words.** `ext_state` used
-  to be published only from the extension endpoint's pump, which exists only while a client is
-  attached there, so a subscriber on the main endpoint heard nothing; and a notification the
-  peer emitted while a `call` was in flight was read by that call and dropped from the event
-  stream. Both are delivered now, and exactly once.
-- **`ls ext --json`** answers the tool's own reply, for callers that need the list as data.
-- **A rejected `--host` names the command that was meant.** `daemon stdio --host <remote>` was
-  refused with the requirement for a server that binds there; it now also points at
-  `termcp stdio <url>`, which is what that caller was trying to do.
+- **A batch is one request.** Stop, start, disable and enable, the dock's close-all, the archive's
+  erase key, importing a keychain backup, deleting a set of keys and writing their words down all
+  send the whole selection at once and answer per member. With five panels open the workspace
+  reads every open window's shell list in one request per frame instead of five.
+
+- **The Extensions header fits a phone.** Stop, start, disable and enable were four wordless
+  glyphs, two of which were the same dot at 14px; they are one "Actions" key whose menu spells
+  every verb, and the bar no longer scrolls sideways down to 380px.
+
+- **The help pages stopped teaching calls that get refused.** `help <misspelt word>` suggests the
+  one meant, a word an MCP address does not have is refused by name on both doors, a rejected
+  `--host` names the command that was meant, and the truncation notice names the axis it cut.
+
+### 修复
+
+- **A session that dies while a channel is opening no longer races the flush.** Two steps on each
+  side — the re-check and the `Add`, the `closing` store and the `Wait` — left an `Add` on the far
+  side of a `Wait` that had already seen zero. One token orders both halves now, and a source gate
+  reads the two functions rather than waiting for a runner to lose the lottery.
+
+- **The switch and Stop are orthogonal.** Re-enabling a stopped extension no longer resumes it —
+  the WebUI's own save path was doing that as a side effect — and a stopped extension whose switch
+  is on reads `idle` rather than `disabled`.
+
+- **A switch works on a template this build cannot read.** `enabled` lives in `state.toml` and is
+  written and read without loading the template, so a package that declares no capability this
+  version knows still has a working switch. A switch aimed at a name that is not there is a `404`
+  rather than a new empty directory.
+
+- **An extension whose process died stops being reported as `available`.** A `call` to a stdio
+  extension waits as long as one to an HTTP peer, subscribing to an extension reads its channel
+  and hears the whole lifecycle rather than only the ending, and the pool keeps one session per
+  host even when two calls arrive together.
+
+- **A change made behind the store's back is reported**, and a template nothing has read yet is
+  reconciled by the first read of it instead of answering `probing` for the life of the daemon.
+
+- **The extension list no longer moves under the hand that is using it**, and two menu bugs are
+  gone: a menu's width no longer loses to a shared rule declared later, and Escape closes a menu on
+  a column whose mode can never be left.
+
+- **The reference no longer claims `idle_timeout` defaults to ten minutes.** It has no default, and
+  the page now states the two rules a reader was left to infer: `resident = true` and
+  `idle_timeout` are mutually exclusive, and a declared `forwards` entry suspends collection for
+  that host alone.
 
 ## v0.2.10-rc.2 — 2026-11-30
 
