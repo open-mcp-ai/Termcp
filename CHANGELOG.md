@@ -10,6 +10,11 @@
   turns that close into a reset, and a reset discards the answer. The caller read "an existing
   connection was forcibly closed by the remote host" instead of the code. The reply is now written,
   our side half-closed, and the remainder drained before the close.
+- **An empty reply from a terminal now says why it is empty.** `run` on a pty answers `204` when
+  the window ended and nothing in it could be shown as text. It used to say nothing at all, which
+  is byte-identical to a channel that no longer exists. It now names what happened — a terminal
+  echoes the line it is handed and repaints with escape sequences, so a window can be full of
+  bytes and empty of text — and points at `read <channel> --raw`, which shows them.
 
 ## v0.2.10-rc.3 — 2026-12-08
 
