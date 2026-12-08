@@ -1216,6 +1216,23 @@ func openPipe(t *testing.T, s *Server, argv string) string {
 // the fold, or the still-running header — not the shell's startup — so it establishes the
 // precondition first. Waiting for the stream to go quiet does NOT establish it: startup
 // pauses for longer than any affordable quiet threshold, measured.
+// readWholeChannel returns a channel's transcript with a window wide enough to hold it.
+//
+// THE DEFAULT WINDOW IS 8KiB, and a pty's banner is most of that on some runners: a poll
+// that searched `--from-line 1` for a marker answered 206 with the first 8192 of 10178
+// bytes, and reported the marker missing from a transcript that had it. A readiness probe
+// must not be defeated by the size of what the shell printed before the test ran, so the
+// limit here is the hang detector and nothing else.
+func readWholeChannel(t *testing.T, s *Server, handle string, timeout any) string {
+	t.Helper()
+	return termText(t, s, map[string]any{
+		"cmd":               "read " + handle + " --from-line 1",
+		"timeout":           timeout,
+		"bytes_limit":       65536,
+		"total_bytes_limit": 131072,
+	})
+}
+
 func awaitPtyReady(t *testing.T, s *Server, handle string) {
 	t.Helper()
 	marker := "pty-ready-probe"

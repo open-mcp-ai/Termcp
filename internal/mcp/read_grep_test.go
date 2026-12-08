@@ -153,7 +153,9 @@ func TestReadGrepDoesNotConsumeTheTranscript(t *testing.T) {
 	}
 
 	// And a positional read still sees everything.
-	all := termText(t, s, map[string]any{"cmd": "read " + h + " --from-line 1"})
+	all := termText(t, s, map[string]any{
+		"cmd": "read " + h + " --from-line 1", "bytes_limit": 65536, "total_bytes_limit": 131072,
+	})
 	for _, want := range []string{"AAA", "BBB", "CCC"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("positional read is missing %q after greps:\n%s", want, all)
@@ -173,7 +175,15 @@ func waitForGrepContent(t *testing.T, s *Server, handle, marker string) {
 	deadline := time.Now().Add(15 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
-		last = termText(t, s, map[string]any{"cmd": "read " + handle + " --from-line 1"})
+		// A WINDOW WIDE ENOUGH TO HOLD THE MARKER. The default byte window is 8KiB, and the
+		// pty's banner is most of that on some runners: the marker was past the window, so
+		// `--from-line 1` answered 206 with 8192 of 10178 bytes and never contained it --
+		// the loop then reported "the channel never became readable past CCC" about a
+		// transcript that had it. The limit has to be a hang detector, and the SIZE of the
+		// window must not decide whether the state can be observed at all.
+		last = termText(t, s, map[string]any{
+			"cmd": "read " + handle + " --from-line 1", "bytes_limit": 65536, "total_bytes_limit": 131072,
+		})
 		if strings.Contains(last, marker) {
 			return
 		}
