@@ -29,7 +29,7 @@ func TestAPtyOpenWaitsForTheShellToSpeak(t *testing.T) {
 
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(termText(t, s, map[string]any{"cmd": "read " + h + " --from-line 1", "timeout": 0}), "ready-marker") {
+		if strings.Contains(readWholeChannel(t, s, h, 0), "ready-marker") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -81,7 +81,7 @@ func TestAPipeOpenDoesNotWait(t *testing.T) {
 	for time.Now().Before(deadline) {
 		// A zero timeout makes the read a peek: without it every poll would wait out the
 		// tool's blocking window, and the loop would take three seconds per look.
-		if strings.Contains(termText(t, s, map[string]any{"cmd": "read " + h + " --from-line 1", "timeout": 0}), "hello-pipe") {
+		if strings.Contains(readWholeChannel(t, s, h, 0), "hello-pipe") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -103,7 +103,7 @@ func TestAChildChannelIsAlsoReadyWhenItAnswers(t *testing.T) {
 	termText(t, s, map[string]any{"cmd": "run " + second + " $1", "args": []any{"echo second-marker"}})
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(termText(t, s, map[string]any{"cmd": "read " + second + " --from-line 1", "timeout": 0}), "second-marker") {
+		if strings.Contains(readWholeChannel(t, s, second, 0), "second-marker") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

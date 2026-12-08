@@ -42,7 +42,7 @@ func TestInputTypesWithoutSubmitting(t *testing.T) {
 	termText(t, s, map[string]any{"cmd": "key " + h + " enter"})
 	var complete string
 	for i := 0; i < 50; i++ {
-		complete = termText(t, s, map[string]any{"cmd": "read " + h + " --from-line 1", "timeout": 0})
+		complete = readWholeChannel(t, s, h, 0)
 		if strings.Contains(complete, marker) && !strings.Contains(complete, "complete line(s)") {
 			break
 		}
