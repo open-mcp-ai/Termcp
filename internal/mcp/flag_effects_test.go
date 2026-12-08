@@ -111,7 +111,7 @@ func waitForContent(t *testing.T, s *Server, handle, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(termText(t, s, map[string]any{"cmd": "read " + handle + " --from-line 1"}), want) {
+		if strings.Contains(readWholeChannel(t, s, handle, nil), want) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)

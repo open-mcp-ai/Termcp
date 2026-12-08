@@ -379,16 +379,16 @@ func TestActivationMissingAPassphraseRefusesTheBatch(t *testing.T) {
 	if err := forgottenID.UnmarshalText([]byte(forgotten.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveWithOptions("good", []byte("host = \"good.example\"\n"), SaveOptions{KeyID: coveredID, Passphrase: testPassphrase}); err != nil {
+	if err := repo.SaveWithOptions("alpha-host", []byte("host = \"alpha.example\"\n"), SaveOptions{KeyID: coveredID, Passphrase: testPassphrase}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveWithOptions("bad", []byte("host = \"bad.example\"\n"), SaveOptions{KeyID: forgottenID, Passphrase: "unasked synthetic passphrase"}); err != nil {
+	if err := repo.SaveWithOptions("beta-host", []byte("host = \"beta.example\"\n"), SaveOptions{KeyID: forgottenID, Passphrase: "unasked synthetic passphrase"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Deactivate([]string{"good", "bad"}); err != nil {
+	if err := repo.Deactivate([]string{"alpha-host", "beta-host"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = repo.Activate([]string{"good", "bad"}, map[ID]string{coveredID: testPassphrase})
+	_, err = repo.Activate([]string{"alpha-host", "beta-host"}, map[ID]string{coveredID: testPassphrase})
 	if !errors.Is(err, ErrPassphraseRequired) {
 		t.Fatalf("activating without one key's passphrase = %v; want ErrPassphraseRequired", err)
 	}
@@ -399,7 +399,7 @@ func TestActivationMissingAPassphraseRefusesTheBatch(t *testing.T) {
 		t.Fatalf("error names a key whose passphrase WAS supplied: %v", err)
 	}
 	// Nothing changed: the host whose passphrase was supplied is still inactive.
-	for _, name := range []string{"good", "bad"} {
+	for _, name := range []string{"alpha-host", "beta-host"} {
 		if ref := repo.snap().refs[name]; ref.activated {
 			t.Fatalf("%s was activated by a refused batch", name)
 		}
@@ -407,15 +407,20 @@ func TestActivationMissingAPassphraseRefusesTheBatch(t *testing.T) {
 			t.Fatalf("reading %s after a refused batch = %v", name, err)
 		}
 	}
+	// THE HOST NAMES CONTAIN NO HEX. The assertion below is
+	// `!strings.Contains(err, <host>)`, and shortID renders a key as eight hex
+	// characters: a three-letter host whose letters are all hex is a substring of
+	// a key id that happens to start with them, about once in 4096 runs. It did,
+	// on the macOS leg.
 	// A wrong passphrase refuses the batch too, and names the key rather than a host.
-	_, err = repo.Activate([]string{"good", "bad"}, map[ID]string{
+	_, err = repo.Activate([]string{"alpha-host", "beta-host"}, map[ID]string{
 		coveredID:   "not the passphrase",
 		forgottenID: "unasked synthetic passphrase",
 	})
 	if !errors.Is(err, ErrPassphraseWrong) {
 		t.Fatalf("activating with a wrong passphrase = %v; want ErrPassphraseWrong", err)
 	}
-	if strings.Contains(err.Error(), "good") || strings.Contains(err.Error(), "bad") {
+	if strings.Contains(err.Error(), "alpha-host") || strings.Contains(err.Error(), "beta-host") {
 		t.Fatalf("a passphrase error named a host: %v", err)
 	}
 	if !strings.Contains(err.Error(), shortID(coveredID)) {
