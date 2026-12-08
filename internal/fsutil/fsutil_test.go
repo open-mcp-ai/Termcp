@@ -93,12 +93,23 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
+	started := make(chan struct{})
 	var bad error
 	var written int
 	var mu sync.Mutex
 
+	// THE READERS DO NOT START UNTIL A WHOLE FILE EXISTS. They used to, and the writer was
+	// a goroutine nothing had to schedule: on a single-CPU runner four readers can finish
+	// their 200 reads of a file that is not there yet before the writer runs once, and
+	// then `close(stop)` ends it at its first check -- no write attempted, no error, and
+	// `written == 0`. The test then failed with "not one write landed", which is true of
+	// the scheduler and says nothing about readers. Waiting for the first write makes the
+	// precondition explicit, and it is also the state the test is about: a file that
+	// exists being replaced under readers.
+	firstWrite := sync.OnceFunc(func() { close(started) })
 	go func() {
 		defer close(writerDone)
+		defer firstWrite()
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -114,8 +125,10 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 			mu.Lock()
 			written++
 			mu.Unlock()
+			firstWrite()
 		}
 	}()
+	<-started
 
 	for r := 0; r < 4; r++ {
 		wg.Add(1)
@@ -144,7 +157,10 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 	// below loads it, which is the race the detector reported on macos — and it is
 	// real, not a false positive: the read is of a variable the goroutine owns.
 	<-writerDone
-	if bad != nil {
+	mu.Lock()
+	writes, err := written, bad
+	mu.Unlock()
+	if err != nil {
 		// A WRITER THAT COULD NOT RENAME IS NOT A TORN FILE, and this test used to
 		// report it as one. On Windows a rename over a file another handle holds open
 		// is ERROR_ACCESS_DENIED, and this test holds the file open in four tight
@@ -153,13 +169,13 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 		// SAW, which is the other branch: tornRead is a defect, an exhausted retry is
 		// the platform. Asserting the wrong one made a loaded single-CPU runner red
 		// with a message about a file that was never partial.
-		if _, torn := bad.(*tornRead); torn {
-			t.Fatalf("a reader saw a file that was never written whole: %v", bad)
+		if _, torn := err.(*tornRead); torn {
+			t.Fatalf("a reader saw a file that was never written whole: %v", err)
 		}
-		t.Logf("a write could not rename over the readers; the file stayed whole: %v", bad)
+		t.Logf("a write could not rename over the readers; the file stayed whole: %v", err)
 	}
-	if written == 0 {
-		t.Fatal("not one write landed, so nothing about readers was tested")
+	if writes == 0 {
+		t.Fatal("the first write failed, so no reader ever saw a whole file")
 	}
 }
 
