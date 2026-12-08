@@ -159,9 +159,29 @@ func TestADryRunShortcutDoesNotRunTheLine(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "must-not-exist")
 
+	// SLASHES, NOT THE PLATFORM SEPARATOR, and this is the change that keeps a stray file
+	// out of the repository.
+	//
+	// The line below is handed to a shell. A Windows path in it carries backslashes, and a
+	// shell eats them: `C:\Users\x` reaches the redirect as `C:Usersx`. On the Windows
+	// runner that wrote the file into the PACKAGE directory (under a name whose colon had
+	// become U+F03A), while the `os.Stat` at the end still asked about the real `C:\...`
+	// path and found nothing -- so a test whose subject is "the line must not run" passed
+	// while the line ran.
+	//
+	// The file it left behind was tracked by a `git add -A` and shipped in v0.2.10-rc.3,
+	// where Go refused to build ANY archive from that tag: `malformed file path ... invalid
+	// char '\uf03a'`. A stray file from a test is not cosmetic when the release is what
+	// reads the tree, and `TestNoRepositoryPathIsUnportable` (internal/guard) is the gate
+	// that fails on one before a tag is cut.
+	//
+	// `os.Stat` keeps the REAL path, because that is the thing being asserted about: a
+	// slash spelling only works if the shell maps it back to the same file.
+	slashMarker := filepath.ToSlash(marker)
+
 	for _, spelling := range []map[string]any{
-		{"run": "echo RAN > " + marker, "session": sid},
-		{"run": "echo RAN > " + marker, "shell": sid + ":1"},
+		{"run": "echo RAN > " + slashMarker, "session": sid},
+		{"run": "echo RAN > " + slashMarker, "shell": sid + ":1"},
 	} {
 		spelling["dry_run"] = true
 		got := termText(t, s, spelling)
