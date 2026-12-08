@@ -64,6 +64,12 @@
   arguments, `$F` names a value that is reused, and `@<path>` carries one too big to type. A
   source-and-page gate in `internal/mcp` fails if the refused spelling comes back.
 
+- **Which verbs take their argument table as their payload is now a declaration on the verb.**
+  Before, the route was inferred from `PayloadSpan == SpanVerbatim`, which was wrong in both
+  directions — it opened the route to every verb that happened to declare a verbatim payload and
+  hid it from a data verb that declared no span. `Op.TableIsPayload` says it explicitly and only
+  a document verb may declare it (`call` does); for a shell-line verb "the arguments are the
+  payload" would mean "the arguments are the command", so the default stays closed.
 ### 修复
 
 - **`help run` taught a key spelling the parser refuses.** It said `key <channel> ctrl-c,
@@ -184,6 +190,16 @@
   `idle_timeout` are mutually exclusive, and a declared `forwards` entry suspends collection for
   that host alone.
 
+- **A verb that declared half of its payload contract could store `$MISSING` as literal text.**
+  `PayloadType: PayloadVar` says the payload is one reference; whether a shell reads the resolved
+  text is a second declaration, and a verb that left it out inherited the shell's permissive
+  reading from a zero value nobody wrote. `put daily $MISSING` with no `vars` then passed and the
+  eight literal characters went into the database, answered `ok`. The undeclared value is now its
+  own thing (`SpanUnset`), and it reads STRICT: an undefined name is refused and named. A shell
+  line must say so — `run` and `input` declare `SpanCommandLine`, so `run h:1 $cmd` with no vars
+  still passes through to the terminal. The positional half had the same hole: `$1` with no
+  `args` at all was stored literally while `$2` in the same place was refused; both now follow
+  the same rule.
 ## v0.2.10-rc.2 — 2026-11-30
 
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
