@@ -188,7 +188,7 @@ func TestADryRunShortcutStillRefusesAWrongShape(t *testing.T) {
 		"line and cmd": {"run": "echo hi", "cmd": "ls", "session": sid, "dry_run": true},
 	} {
 		got := termText(t, s, args)
-		if !strings.Contains(got, "400") {
+		if !statusLineIs(got, "400") {
 			t.Errorf("%s: a preview accepted a shape a real call refuses:\n%s", name, got)
 		}
 	}

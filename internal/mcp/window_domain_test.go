@@ -51,7 +51,7 @@ func TestNoCeilingIsRefusedOnAnythingTheCallerPaysFor(t *testing.T) {
 func TestALongWaitIsHonouredAndTheDesignIsStillTaught(t *testing.T) {
 	s := newTestServer(t)
 	got := s.Term(context.Background(), "ls", map[string]any{"cmd": "ls", "timeout": 320}).Text()
-	if strings.Contains(got, "400") || strings.Contains(got, "timeout must be") {
+	if statusLineIs(got, "400") || strings.Contains(got, "timeout must be") {
 		t.Fatalf("a long wait is the caller's own risk to take:\n%s", got)
 	}
 

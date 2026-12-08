@@ -22,7 +22,7 @@ func TestHelpOnAMisspeltVerbSuggestsTheOneMeant(t *testing.T) {
 	}
 	// THE STATUS STAYS WHAT THE BARE WORD ANSWERS: the caller named a directive this
 	// build does not have, and that is a bad request rather than a missing resource.
-	if !strings.Contains(got, "400") {
+	if !statusLineIs(got, "400") {
 		t.Errorf("a misspelt help topic is a 400, not a missing resource:\n%s", got)
 	}
 

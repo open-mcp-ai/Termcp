@@ -26,7 +26,7 @@ func TestADeadPeerAddressSaysHowToGetALiveOne(t *testing.T) {
 
 	got := termText(t, s, map[string]any{"cmd": "get " + sess + " mcp:9 tools"})
 
-	if !strings.Contains(got, "404") {
+	if !statusLineIs(got, "404") {
 		t.Fatalf("a number that names nothing must still be a 404:\n%s", got)
 	}
 	if !strings.Contains(got, "Hint:") {
