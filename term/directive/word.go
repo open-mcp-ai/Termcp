@@ -685,10 +685,22 @@ func (op Op) payloadStopsAtWord() bool { return op.Kind == KindInterpreted }
 
 // payloadSpanMode is how a directive's payload region is substituted.
 //
+// AN UNSET SPAN READS AS A COMMAND LINE. That is the compatibility half of #297: a
+// verb that says nothing keeps the shell-line insertion rules it has always had. It
+// is NOT the same as declaring SpanCommandLine, and the difference is what #298's
+// other half was missing: a `PayloadVar` verb that leaves this unset has not said a
+// shell reads the value, so an undefined name there is a misspelling rather than the
+// shell's own (see the `value` flag in analyzeSource).
+//
 // A pipe or pty program takes its argv through a RestValue flag, and that value is a
 // word list no matter what the directive's payload would have been — so the flag's
 // own rule wins over the declaration.
-func (op Op) payloadSpanMode() SpanMode { return op.PayloadSpan }
+func (op Op) payloadSpanMode() SpanMode {
+	if op.PayloadSpan == SpanUnset {
+		return SpanCommandLine
+	}
+	return op.PayloadSpan
+}
 
 // keyIsThePayload reports whether a verb's words after the kind ARE its payload.
 //
