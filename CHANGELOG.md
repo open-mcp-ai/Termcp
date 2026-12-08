@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 修复
+
+- **On Windows a refused SOCKS5 request now says why it was refused.** Both refusals — a command
+  this proxy does not serve (0x07) and an address type it cannot read (0x08) — answered with the
+  RFC 1928 code and then closed a socket that still held the rest of the caller's request; Windows
+  turns that close into a reset, and a reset discards the answer. The caller read "an existing
+  connection was forcibly closed by the remote host" instead of the code. The reply is now written,
+  our side half-closed, and the remainder drained before the close.
 
 ## v0.2.10-rc.3 — 2026-12-08
 

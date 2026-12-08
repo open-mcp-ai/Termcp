@@ -90,8 +90,7 @@ func socks5ReadRequest(conn net.Conn) (string, error) {
 		// RFC 1928: 0x07 = Command not supported. Send the reply so the caller
 		// learns why it was refused, rather than dropping the connection with
 		// no explanation.
-		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
-		_, _ = conn.Write(socks5Reply(7))
+		refuseSOCKS5(conn, 7)
 		return "", fmt.Errorf("only CONNECT supported (got command %d)", buf[1])
 	}
 	var host string
@@ -117,8 +116,7 @@ func socks5ReadRequest(conn net.Conn) (string, error) {
 		host = net.IP(buf[:16]).String()
 	default:
 		// RFC 1928: 0x08 = Address type not supported.
-		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
-		_, _ = conn.Write(socks5Reply(8))
+		refuseSOCKS5(conn, 8)
 		return "", fmt.Errorf("unsupported address type %d", buf[3])
 	}
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
@@ -126,6 +124,32 @@ func socks5ReadRequest(conn net.Conn) (string, error) {
 	}
 	port := int(buf[0])<<8 | int(buf[1])
 	return net.JoinHostPort(host, fmt.Sprintf("%d", port)), nil
+}
+
+// refuseSOCKS5 answers with one reply byte and lets the peer read it before the
+// caller's deferred Close runs.
+//
+// WINDOWS TURNS A CLOSE WITH UNREAD INPUT INTO A RESET, and a reset discards data
+// that was already written. Every refusal below stops reading at the field that says
+// the answer is "no" — the command byte, the address-type byte — so the socket still
+// holds the rest of the caller's request when the deferred close fires. The caller
+// then read "an existing connection was forcibly closed by the remote host" instead
+// of the code, which is the exact failure the code exists to prevent.
+//
+// So: write the reply, half-close our side so the bytes and the FIN cannot be
+// reordered, and drain what the peer is still sending until it closes or the
+// deadline passes. Bounded at a second; a refusal is already the end of this
+// connection.
+func refuseSOCKS5(conn net.Conn, rep byte) {
+	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Write(socks5Reply(rep)); err != nil {
+		return
+	}
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	_, _ = io.Copy(io.Discard, conn)
 }
 
 func socks5Reply(rep byte) []byte {
