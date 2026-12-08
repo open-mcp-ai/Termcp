@@ -395,6 +395,19 @@ func (s *Server) readSlotAfter(ctx context.Context, stmt directive.Statement, wi
 			slot.Headers["Hint"] = "no bytes since this line. A pty gives no signal that a line was read, " +
 				"so a silent command and a line still queued behind a program holding the terminal look " +
 				"identical here: read again, or key " + stmt.Target + " ctrl+c to interrupt what holds it."
+		} else if slot.Code == 204 {
+			// BYTES ARRIVED AND NONE OF THEM WERE TEXT, and the wait ended on quiet rather than
+			// on the caller's window — so neither branch above applies and the reply used to
+			// say nothing at all. That is the one answer a 204 must not give: it is
+			// byte-identical to a channel that is gone.
+			//
+			// The bytes are real but not deliverable: a terminal echoes the line it was handed
+			// and repaints with escape sequences, so the window is non-empty while its TEXT is
+			// empty. The caller is told both what happened and how to see it.
+			slot.Headers["Hint"] = "bytes arrived but none of them were text this reply can show: a terminal " +
+				"echoes the line it is handed and repaints with escape sequences. `read " + stmt.Target +
+				" --raw` shows them; if the line is still queued behind a program holding the terminal, " +
+				"it has not been read yet."
 		}
 	}
 	// A WINDOW I SHOWED IS A WINDOW I READ. The read above is positional (it names an

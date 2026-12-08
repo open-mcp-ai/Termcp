@@ -55,7 +55,7 @@ func TestAPtyRunReturnsWhatWasSaidWhenTheCommandFallsSilent(t *testing.T) {
 	// WAITING, not a decision to drop what arrives next.
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(termText(t, s, map[string]any{"cmd": "read " + h + " --from-line 1", "timeout": 0}), "late-marker") {
+		if strings.Contains(readWholeChannel(t, s, h, 0), "late-marker") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
