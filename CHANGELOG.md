@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+
+## v0.2.10-rc.3 — 2026-12-08
+
+### 破坏性变更
+
+- **A frame is data. JSON written into the command line is now refused.** `call <peer> '{…}'`,
+  `--data '{…}'` and every other spelling that puts a frame in `cmd` answer `400` with the three
+  routes that parse: `cmd "call <peer>"` with `args: {"method":"Ping"}` (a call that names no
+  reference takes its whole table AS the frame), `cmd "call <peer> <tool>"` with the object in
+  `args` (an MCP tool's arguments are the object), or `@/tmp/frame.json` / `--file` for a frame
+  too big to type. The permission comes from the line being split into words before anything
+  reads it: a frame with a space or a quote in it arrives at the peer as something else, and the
+  quoting that fixes that has to be got right twice, in the line and in the JSON. A frame in
+  `args` is inserted as its JSON text, so nothing is ever escaped twice.
+
 ### 新增
 
 - **`call ext:<name> <tool>` is the stable address of an extension's tools.** It resolves the
@@ -70,6 +85,7 @@
   hid it from a data verb that declared no span. `Op.TableIsPayload` says it explicitly and only
   a document verb may declare it (`call` does); for a shell-line verb "the arguments are the
   payload" would mean "the arguments are the command", so the default stays closed.
+
 ### 修复
 
 - **`help run` taught a key spelling the parser refuses.** It said `key <channel> ctrl-c,
@@ -200,6 +216,7 @@
   still passes through to the terminal. The positional half had the same hole: `$1` with no
   `args` at all was stored literally while `$2` in the same place was refused; both now follow
   the same rule.
+
 ## v0.2.10-rc.2 — 2026-11-30
 
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
