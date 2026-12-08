@@ -205,6 +205,11 @@ func TestShellIndexSurvivesRestart(t *testing.T) {
 		t.Fatal("expected session DEAD before restart")
 	}
 
+	// THE RECORD IS ON DISK BEFORE THE RESTART READS IT. Terminate returns when the
+	// process is gone; the shell manifests are written by the exit watcher that
+	// outlives it (see awaitPersistedShells).
+	awaitPersistedShells(t, store, id, 2)
+
 	// "Restart": a fresh manager over the same store.
 	m2 := NewManager(nil, store, srv)
 	if err := m2.RestoreDead(); err != nil {

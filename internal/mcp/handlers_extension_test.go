@@ -615,7 +615,7 @@ func TestOpenExtReflectsRebuiltShellIndex(t *testing.T) {
 		"args":    []any{"hello-rebuilt"},
 		"timeout": 2,
 	})
-	if strings.Contains(runGot, "out of range") || strings.Contains(runGot, "404") {
+	if strings.Contains(runGot, "out of range") || statusLineIs(runGot, "404") {
 		t.Fatalf("running on the advertised handle failed with out of range:\n%s", runGot)
 	}
 }

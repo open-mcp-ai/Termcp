@@ -76,7 +76,7 @@ func TestCloseForgetsTheAddress(t *testing.T) {
 	termText(t, s, map[string]any{"cmd": "close " + addr})
 
 	got := termText(t, s, map[string]any{"cmd": "get " + addr + " tools"})
-	if !strings.Contains(got, "404") {
+	if !statusLineIs(got, "404") {
 		t.Fatalf("a closed address must stay closed:\n%s", got)
 	}
 	if !strings.Contains(got, "Hint:") {
@@ -93,7 +93,7 @@ func TestAnAddressWithNothingRememberedStillRefuses(t *testing.T) {
 	sess := h[:strings.Index(h, ":")]
 
 	got := termText(t, s, map[string]any{"cmd": "get " + sess + " mcp:7 tools"})
-	if !strings.Contains(got, "404") {
+	if !statusLineIs(got, "404") {
 		t.Fatalf("an unknown number must be a 404:\n%s", got)
 	}
 	if !strings.Contains(got, "Hint:") {

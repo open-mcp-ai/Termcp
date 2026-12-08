@@ -21,7 +21,7 @@ func TestADisabledExtensionIsRefusedNotAnswered(t *testing.T) {
 	createExtFromDoc(t, s, "parked", `target = "internal"`, `paths = ["/srv/data"]`, `enabled = false`)
 
 	got := termText(t, s, map[string]any{"cmd": "open ext parked", "timeout": 5})
-	if !strings.Contains(got, "409") {
+	if !statusLineIs(got, "409") {
 		t.Fatalf("a parked extension answered without a conflict:\n%s", got)
 	}
 	for _, want := range []string{"DISABLED", "PERSON'S ACTION", "WebUI"} {
@@ -53,7 +53,7 @@ func TestCallExtNameAddressesTheRunningInstance(t *testing.T) {
 
 	createExtFromDoc(t, s, "shellbox", `target = "internal"`, `mode = "pty"`)
 	got = termText(t, s, map[string]any{"cmd": "call ext:shellbox anything", "timeout": 10})
-	if !strings.Contains(got, "400") || !strings.Contains(got, "TERMINAL") {
+	if !statusLineIs(got, "400") || !strings.Contains(got, "TERMINAL") {
 		t.Fatalf("calling tools on a pty extension was not refused by name:\n%s", got)
 	}
 	if !strings.Contains(got, "open ext shellbox") {
@@ -174,7 +174,7 @@ func TestAShapeWithoutToolsSaysWhatItIsAndWhatComesNext(t *testing.T) {
 		{"tunnel", "FORWARD", "ls <session> forward"},
 	} {
 		got := termText(t, s, map[string]any{"cmd": "call ext:" + tc.name + " anything", "timeout": 15})
-		if !strings.Contains(got, "400") || !strings.Contains(got, tc.want) {
+		if !statusLineIs(got, "400") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s was not refused by shape:\n%s", tc.name, got)
 		}
 		if strings.Contains(got, "has no channel to call through yet") {
@@ -188,7 +188,7 @@ func TestAShapeWithoutToolsSaysWhatItIsAndWhatComesNext(t *testing.T) {
 	// A TERMINAL DEFAULT MUST NOT SWALLOW A TOOL CALL — and the repair names the channel
 	// that can take one, because this template has one.
 	got := termText(t, s, map[string]any{"cmd": "call ext:ptymain anything", "timeout": 15})
-	if !strings.Contains(got, "400") {
+	if !statusLineIs(got, "400") {
 		t.Fatalf("a tool call landed on a terminal channel and was answered:\n%s", got)
 	}
 	if !strings.Contains(got, "open ext ptymain --channel api") {
