@@ -149,7 +149,7 @@ func TestAnUnknownWordOnAnMCPAddressIsRefusedByName(t *testing.T) {
 	} {
 		t.Run(door.name, func(t *testing.T) {
 			got := termText(t, s, map[string]any{"cmd": "get " + door.addr + " resources", "timeout": 20})
-			if !strings.Contains(got, "400") {
+			if !statusLineIs(got, "400") {
 				t.Fatalf("an unknown word was not refused:\n%s", got)
 			}
 			// The refusal names the word AND the words that exist. Naming only the legal
@@ -264,7 +264,7 @@ func TestAPromptArgumentMustArriveAsAValue(t *testing.T) {
 			"cmd":     `get ` + addr + ` prompts greet '{"who":"world"}'`,
 			"timeout": 20,
 		})
-		if !strings.Contains(got, "400") {
+		if !statusLineIs(got, "400") {
 			t.Fatalf("an object typed into the line was accepted:\n%s", got)
 		}
 		if !strings.Contains(got, "args: [") {
@@ -280,7 +280,7 @@ func TestAPromptArgumentMustArriveAsAValue(t *testing.T) {
 			"cmd": `get ` + addr + ` prompts greet $1`, "args": []any{`{"who":"world"}`},
 			"timeout": 20,
 		})
-		if strings.Contains(ok, "400") || !strings.Contains(ok, "world") {
+		if statusLineIs(ok, "400") || !strings.Contains(ok, "world") {
 			t.Errorf("the value form did not answer:\n%s", ok)
 		}
 	}

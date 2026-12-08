@@ -43,7 +43,7 @@ func TestRefuseDoorChecksTargetSessionNotEverySession(t *testing.T) {
 	// And the restricted session itself is still refused: the gate moved, it did
 	// not disappear.
 	no := termText(t, s, map[string]any{"cmd": "open " + locked + " cdp " + srv})
-	if !strings.Contains(no, "403") || !strings.Contains(no, "does not grant cdp.open") {
+	if !statusLineIs(no, "403") || !strings.Contains(no, "does not grant cdp.open") {
 		t.Fatalf("the restricted session must still be refused 403:\n%s", no)
 	}
 }

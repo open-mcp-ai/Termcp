@@ -36,7 +36,7 @@ func TestAReferenceInAGrammarPositionIsRefusedNotReinterpreted(t *testing.T) {
 				args["args"] = c.args
 			}
 			text := termText(t, s, args)
-			if !strings.Contains(text, "400") {
+			if !statusLineIs(text, "400") {
 				t.Fatalf("%s should be refused with a 400, got:\n%s", c.cmd, text)
 			}
 			// The refusal has to name the rule, or the caller learns nothing about
@@ -105,7 +105,7 @@ func TestARefusedCloseLeavesEveryChannelAlive(t *testing.T) {
 		"args":    []any{"2"},
 		"timeout": float64(2),
 	})
-	if !strings.Contains(text, "400") {
+	if !statusLineIs(text, "400") {
 		t.Fatalf("close %s $1 should be refused with a 400, got:\n%s", sid, text)
 	}
 	if strings.Contains(text, "Closed:") {
@@ -115,7 +115,7 @@ func TestARefusedCloseLeavesEveryChannelAlive(t *testing.T) {
 	// Both channels still answer, and the session is still listed. This is the half that
 	// was missing: a refusal that had already acted would look identical in the reply.
 	for _, h := range []string{first, second} {
-		if out := termText(t, s, map[string]any{"cmd": "get " + h, "timeout": float64(1)}); strings.Contains(out, "404") {
+		if out := termText(t, s, map[string]any{"cmd": "get " + h, "timeout": float64(1)}); statusLineIs(out, "404") {
 			t.Fatalf("channel %s did not survive the refused close:\n%s", h, out)
 		}
 	}
