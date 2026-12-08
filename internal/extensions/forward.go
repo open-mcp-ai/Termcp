@@ -207,10 +207,25 @@ func exitReason(msgMgr *message.Manager, sessMgr *session.Manager, shell *sessio
 	if info.ExitCode == nil {
 		return text
 	}
-	if text == "" {
-		return fmt.Sprintf("exit code %d", *info.ExitCode)
+	return endedSentence(*info.ExitCode, text)
+}
+
+// endedSentence says how a process ended, and never calls something that is not a code one.
+//
+// AN EXIT CODE OUTSIDE A BYTE IS NOT A CODE (#364). The SSH exit-status request carries a
+// uint32 and this side reads it back as an int, so a server that sent -1 arrives as
+// 4294967295 -- a number no process exits with, printed as though it were the reason. What
+// it means is that the far side never produced a status: the channel was torn down instead
+// of the process ending by itself.
+func endedSentence(code int, text string) string {
+	ended := fmt.Sprintf("exit code %d", code)
+	if code < 0 || code > 255 {
+		ended = "the process was ended rather than exiting (no exit status)"
 	}
-	return fmt.Sprintf("exit code %d: %s", *info.ExitCode, text)
+	if text == "" {
+		return ended
+	}
+	return ended + ": " + text
 }
 
 // listenSpec renders a forward's declaration for an error message.
