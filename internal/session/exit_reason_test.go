@@ -177,6 +177,11 @@ func TestPersistedSessionFindsARecordTheRegistryDoesNotHold(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	id := sess.ID
+	// Delete joins the exit watcher that writes the final manifests AFTER the process is
+	// gone; without it that write can land inside t.TempDir's RemoveAll, which reports
+	// "directory not empty" against this test while every assertion in it had passed.
+	// Registered here, so LIFO runs it before the store is closed and the dir removed.
+	t.Cleanup(func() { _ = m.Delete(id) })
 	_ = srv.Stop()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && sess.Info().Status == api.SessionRunning {

@@ -383,7 +383,7 @@ func TestHTTPTermAdmitsThroughTheCapabilityTable(t *testing.T) {
 	// The tool surface must answer the same way for the same command: one
 	// decision, two entrances.
 	toolText := termText(t, s, map[string]any{"cmd": "run " + sid + ":1 $1", "args": []any{"echo hi"}})
-	if !strings.Contains(toolText, "403") {
+	if !statusLineIs(toolText, "403") {
 		t.Errorf("the tool surface did not refuse the same command, so the two entrances disagree:\n%s", toolText)
 	}
 }

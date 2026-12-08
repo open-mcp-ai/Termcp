@@ -87,7 +87,7 @@ func TestTermExtRefusesABadArgsFlag(t *testing.T) {
 
 	} {
 		body := termText(t, s, map[string]any{"cmd": tc.cmd})
-		if !strings.Contains(body, "400") {
+		if !statusLineIs(body, "400") {
 			t.Errorf("%s: a value that is not an argv must be refused; got %q", tc.name, body)
 		}
 		// And nothing was created: the refusal happens before the tool call.
