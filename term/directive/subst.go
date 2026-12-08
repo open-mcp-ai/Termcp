@@ -64,11 +64,25 @@ func (s Subst) empty() bool { return len(s.Named) == 0 && len(s.Pos) == 0 }
 type SpanMode int
 
 const (
+	// SpanUnset is what an Op holds when it never said how its payload's references
+	// reach their destination. IT IS NOT A MODE: it is the absence of an answer, and
+	// payloadSpanMode reads it as SpanCommandLine so every verb written before #297
+	// keeps the shell-line rules.
+	//
+	// IT EXISTS BECAUSE ZERO MUST NOT MEAN "DATA". `PayloadType: PayloadVar` says the
+	// payload is one reference; who reads the resolved text is a second question. When
+	// one value answered both, a verb that declared only `PayloadVar` got the shell's
+	// permissive reading — an undefined `$MISSING` passed through and was stored as the
+	// eight literal characters — and nothing said the declaration was half. Now the
+	// permissive reading must be DECLARED (SpanCommandLine) and the undeclared default
+	// is the strict one.
+	SpanUnset SpanMode = iota
+
 	// SpanCommandLine is a payload that becomes a command line. A reference counts
 	// as syntax only when it IS the span: `run h:1 $1` hands the terminal what the
 	// caller passed, while `run h:1 $1 && echo done` names a WORD inside a line the
 	// caller wrote, and splicing there would turn one command into two.
-	SpanCommandLine SpanMode = iota
+	SpanCommandLine
 
 	// SpanWords is a payload of several words where each whole word may be a
 	// reference: an argv list (`--argv $1 $2`), and an alias's expansion, whose words
@@ -421,7 +435,14 @@ func (r *resolver) one(start, end int, name string, positional bool) error {
 		// parameter (an awk script, a shell function). Guessing which one was meant is the
 		// class of quiet substitution this protocol keeps refusing, so the presence of args
 		// is what decides which namespace `$N` lives in.
-		if len(r.sub.Pos) == 0 {
+		//
+		// THE SAME HALF-ANSWERAL APPLIED TO THE VALUE REGION (#298). A verb that declared
+		// `PayloadType: PayloadVar` said its payload is ONE REFERENCE and no shell reads it,
+		// so `$1` there cannot be the shell's own either — and with no args at all the old
+		// early return stored the two characters `$1` in the destination, while
+		// `put daily $2` (the same mistake, one index over) was refused. The exemption is
+		// therefore the shell's, not the empty table's, exactly as it is for `$NAME` below.
+		if len(r.sub.Pos) == 0 && !valueRegion {
 			return nil
 		}
 		// One-based, like the shell. `$0` is the shell's own name and has no counterpart in

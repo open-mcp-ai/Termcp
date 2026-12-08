@@ -241,12 +241,20 @@ var ops = []Op{
 
 	{Name: "run", Core: true, Kind: KindPayload, Target: true, MinArgs: 1, TargetKind: TargetChain,
 		PayloadType: PayloadVar,
+		// THE DECLARATION THAT IS NOT A DETAIL: run's value is a SHELL LINE, so an
+		// undefined `$NAME` in it belongs to the remote shell and must pass through.
+		// Leaving this unset would inherit the strict reading (#298) and break
+		// `run h:1 $cmd` with no vars. The probe table in this package writes that
+		// line on purpose.
+		PayloadSpan: SpanCommandLine,
 		Flags:       []string{"tail:number", "grep", "grep-limit:number", "encoding", "until", "force"},
 		Valueless:   []string{"force"},
 		Usage:       "run <channel> [--tail N] [--grep RE] $1   |   run <session> <index> $1   |   run use:<host> $1",
 		Detail:      runDetail},
 	{Name: "input", Core: true, Kind: KindPayload, Target: true, MinArgs: 1, TargetKind: TargetChain,
 		PayloadType: PayloadVar,
+		// Bytes typed into a terminal the remote shell then reads — same reading as run.
+		PayloadSpan: SpanCommandLine,
 		Usage:       "input <channel> $1   |   input <session> <index> $1",
 		Detail:      inputDetail},
 	// DataArgs 1: the key name is a VALUE the terminal receives (`enter`, `ctrl+c`), and
@@ -315,7 +323,7 @@ var ops = []Op{
 
 	// --- a peer: one call, or the manual send/recv pair ---
 
-	{Name: "call", Kind: KindPayload, PayloadSpan: SpanVerbatim, Target: true,
+	{Name: "call", Kind: KindPayload, PayloadSpan: SpanVerbatim, TableIsPayload: true, Target: true,
 		Kinds: []string{"cdp", "mcp", "jrpc"},
 		// --file NAMES THE FRAME THE WAY @<path> DOES, in the spelling a caller reaches
 		// for first: `call <peer> --file /tmp/frame.json` (issue #354). Both forms read
