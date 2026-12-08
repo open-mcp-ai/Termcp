@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/internal/fsutil"
 )
 
 // writeTemplateBehindTheStore puts a template on disk without going through the
@@ -93,7 +94,12 @@ func TestAFrameStillNoticesWhatArrivedOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, "config.toml")); err != nil {
+	// THE SAME RETRY THE PRODUCT USES, for the same reason: a frame reads these
+	// files, and on Windows a read holds the handle against a delete until it
+	// finishes (os.Open does not ask for FILE_SHARE_DELETE). The window is bounded
+	// by that read, so removing without it is a test that fails when the machine is
+	// busy — which is exactly where it failed, on the Windows CI leg.
+	if err := fsutil.Retry(func() error { return os.Remove(filepath.Join(dir, "config.toml")) }); err != nil {
 		t.Fatal(err)
 	}
 	if findExtension(h.extensionRows(), "dropped") != nil {
