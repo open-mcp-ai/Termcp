@@ -57,6 +57,23 @@ func (r *recordingSession) Notify(_ context.Context, method string, params any) 
 	return nil
 }
 
+// eventFrames returns only the extension-EVENT notifications a session received.
+//
+// A subscriber can also receive `ext_state` frames, which the reconciler publishes from
+// a background goroutine when an extension's status changes. Whether one of those lands
+// before a given assertion is a race, so a test about events must not count them: on a
+// loaded macOS runner one arrived and a working wildcard was reported as delivering
+// "3 of 2 notifications".
+func (r *recordingSession) eventFrames() []recordedNote {
+	var out []recordedNote
+	for _, note := range r.got() {
+		if note.method == extEventMethod {
+			out = append(out, note)
+		}
+	}
+	return out
+}
+
 func (r *recordingSession) got() []recordedNote {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -132,8 +149,26 @@ func TestWildcardSubscriptionFollowsEveryExtension(t *testing.T) {
 	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
 	s.publishExtEvent(context.Background(), "created-later", "notifications/b", nil, nil)
 
-	if got := len(sess.got()); got != 2 {
-		t.Fatalf("the wildcard delivered %d of 2 notifications", got)
+	// COUNT THE EVENT FRAMES, NOT EVERY FRAME THE SESSION HAS EVER RECEIVED. The
+	// reconciler publishes an `ext_state` frame of its own when an extension's status
+	// changes, and whether that lands before or after this assertion is a race with a
+	// background goroutine -- on a loaded macOS runner it did, and the test reported
+	// "the wildcard delivered 3 of 2 notifications" about a wildcard that worked. What
+	// this test is about is that BOTH extensions' events arrived, so it counts those.
+	events := sess.eventFrames()
+	if len(events) != 2 {
+		t.Fatalf("the wildcard delivered %d of 2 extension events: %v", len(events), sess.got())
+	}
+	for _, want := range []string{"peer", "created-later"} {
+		named := false
+		for _, e := range events {
+			if e.params["extension"] == want {
+				named = true
+			}
+		}
+		if !named {
+			t.Fatalf("the wildcard never delivered an event from %q: %v", want, events)
+		}
 	}
 }
 
@@ -150,7 +185,7 @@ func TestDeliveryFollowsTheSubscriptionAndTheSession(t *testing.T) {
 	if n := len(quiet.got()); n != 0 {
 		t.Fatalf("a session that subscribed to nothing received %d notifications", n)
 	}
-	if n := len(watch.got()); n != 1 {
+	if n := len(watch.eventFrames()); n != 1 {
 		t.Fatalf("the subscriber received %d of 1 notifications", n)
 	}
 
@@ -158,7 +193,7 @@ func TestDeliveryFollowsTheSubscriptionAndTheSession(t *testing.T) {
 	// writing to one that is gone is a delivery nobody can receive.
 	s.mcpServer.UnregisterSession(context.Background(), watch)
 	s.publishExtEvent(context.Background(), "peer", "notifications/b", nil, nil)
-	if n := len(watch.got()); n != 1 {
+	if n := len(watch.eventFrames()); n != 1 {
 		t.Fatalf("an unregistered session was still delivered to (%d notifications)", n)
 	}
 	if n := s.extEvents.names("s-4"); len(n) != 0 {
@@ -184,7 +219,7 @@ func TestUnsubscribeStopsDelivery(t *testing.T) {
 		t.Fatalf("unsubscribe answered %s, want an empty set", body)
 	}
 	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
-	if n := len(sess.got()); n != 0 {
+	if n := len(sess.eventFrames()); n != 0 {
 		t.Fatalf("an unsubscribed session received %d notifications", n)
 	}
 }
