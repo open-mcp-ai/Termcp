@@ -38,6 +38,7 @@ import (
 
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/term"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 )
@@ -70,7 +71,7 @@ func (s *Server) runShortcut(ctx context.Context, args map[string]any, win termA
 	}
 	line, isString := raw.(string)
 	if !isString {
-		return shortcutRefusal("run takes ONE command line as a string, got " + typeNameOf(raw) +
+		return shortcutRefusal("run takes ONE command line as a string, got " + term.ValueKind(raw) +
 			". It is handed to the shell verbatim — no placeholders, no args array, no flags."), true
 	}
 	line = strings.TrimRight(line, "\r\n")
