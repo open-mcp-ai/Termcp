@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -195,16 +194,11 @@ type termArgs struct {
 	Args []string
 
 	// RawVars holds the values of `vars` (and of the object form of `args`) as the JSON
-	// they arrived as, before valueText turned each one into text.
+	// they arrived as, before the substitution table flattened each one into text.
 	//
-	// IT EXISTS BECAUSE TEXT IS NOT ENOUGH INFO TO RE-ENCODE FROM. `framesFromTheBag`
-	// has to turn a table of values back into a frame, and a string that LOOKS like a
-	// JSON literal — the `"2.0"` in every `{"jsonrpc":"2.0",…}` — is indistinguishable
-	// from the number 2.0 once both are the text `2.0`. One pass of decode-then-marshal
-	// over it sent `{"jsonrpc":2.0,…}` to the peer: valid JSON, wrong type, and the
-	// peer answered a parse error about a frame the caller never wrote. Vars is still
-	// the substitution table (that is what the parser reads); this is the same values
-	// kept as types, for the one caller that re-encodes them.
+	// IT IS `term.Bag.Raw`, carried here so the code that builds a frame and the code
+	// that masks a secret read one table rather than two. See that field for why text
+	// is not enough to re-encode from.
 	RawVars map[string]any
 }
 
@@ -233,7 +227,7 @@ func readCmd(args map[string]any) (cmd string, present bool, derr *directive.Err
 	}
 	s, isString := raw.(string)
 	if !isString {
-		return "", false, &directive.Error{Msg: "cmd must be a string, got " + typeNameOf(raw) +
+		return "", false, &directive.Error{Msg: "cmd must be a string, got " + term.ValueKind(raw) +
 			"; send the command line as a string, or omit cmd entirely to read the guide"}
 	}
 	return s, true, nil
@@ -377,7 +371,7 @@ func normalizeCmdAlias(args map[string]any) (map[string]any, string, *directive.
 	}
 	alias, isString := raw.(string)
 	if !isString {
-		return args, "", &directive.Error{Msg: "command must be a string, got " + typeNameOf(raw) +
+		return args, "", &directive.Error{Msg: "command must be a string, got " + term.ValueKind(raw) +
 			"; it is read as an alias for cmd, which takes the command line as a string"}
 	}
 	if rawCmd, hasCmd := args["cmd"]; hasCmd && rawCmd != nil {
@@ -436,87 +430,15 @@ func applySlotWindows(slots []envelope.Slot, win termArgs) []envelope.Slot {
 	return slots
 }
 
-// framesFromTheBag lets `call` take its frame from `args`/`vars` WITHOUT a name.
-//
-// THE PROBLEM IT SOLVES IS ESCAPING, not typing. A peer frame is JSON: nested braces,
-// quotes inside strings, and — for `Runtime.evaluate` — a JavaScript expression full of
-// both. Writing it into `cmd` means writing it into a shell line, so every quote has to be
-// escaped against a grammar that also treats `$` and `|` specially; naming it (`call s1:0
-// $FRAME` with args{"FRAME":{…}}) works and is what `help cdp` teaches, but the caller has
-// to invent a name for a value it uses once, and inventing a name is the step where a
-// forgetful caller gets "cmd never references FRAME".
-//
-// So: a `call` whose cmd references NOTHING and whose table holds exactly ONE value that is
-// already an object has no ambiguity to resolve — that value IS the frame. It is appended
-// as the last argument, which is the slot the json-args form already occupies for
-// `call <session> mcp:<n> <tool> [<json-args>]`, so both shapes land in the same place.
-//
-// NOTHING ELSE IS GUESSED. Two values, or a value that is not an object, keep the existing
-// refusal: there the caller may have meant a name, and picking for it would be the silent
-// drop that rule exists to prevent. A `$` anywhere in cmd means the caller already
-// decided.
-func framesFromTheBag(cmd string, win termArgs) (string, termArgs) {
-	if strings.Contains(cmd, "$") || len(win.Vars)+len(win.Args) == 0 {
-		return cmd, win
-	}
-	if fields := strings.Fields(cmd); len(fields) == 0 || fields[0] != "call" {
-		return cmd, win
-	}
-	// ONE POSITIONAL VALUE THAT IS ALREADY AN OBJECT is the frame, unchanged: that is the
-	// `[<json-args>]` argument of `call <session> mcp:<n> <tool>`.
-	if len(win.Args) == 1 && isJSONObject(win.Args[0]) {
-		return strings.TrimRight(cmd, " \t") + " $1", win
-	}
-	// OTHERWISE THE WHOLE TABLE IS THE FRAME, key for key. This is the shape a client sends
-	// without thinking: the DevTools call it wants to make, written as the arguments it
-	// would pass. Nothing is interpreted — a value that is JSON stays JSON, anything else
-	// arrives as the string it is — because the frame is the caller's, and this function's
-	// only job is to stop it from having to be escaped into a command line.
-	if len(win.Vars) == 0 {
-		return cmd, win
-	}
-	// THE VALUES COME FROM RawVars, NOT FROM THE TEXT. Vars has already been flattened for
-	// substitution, and a string that looks like a JSON literal — the `"2.0"` in every
-	// `{"jsonrpc":"2.0",…}` — is the text `2.0` there, the same text the number 2.0 has.
-	// Re-encoding it sent `{"jsonrpc":2.0,…}`: valid JSON, wrong type, and the peer
-	// answered a parse error about a frame the caller never wrote.
-	table := win.RawVars
-	if len(table) == 0 {
-		return cmd, win
-	}
-	// THE TABLE IS Vars, so a name that arrived as a secret is in the frame too — a caller
-	// that put one there meant it. RawVars only supplies the TYPE.
-	frame := make(map[string]any, len(win.Vars))
-	for name, text := range win.Vars {
-		if raw, ok := table[name]; ok {
-			frame[name] = raw
-			continue
-		}
-		frame[name] = text
-	}
-	encoded, err := json.Marshal(frame)
-	if err != nil {
-		return cmd, win
-	}
-	win.Vars = map[string]string{frameSlotName: string(encoded)}
-	return strings.TrimRight(cmd, " \t") + " $" + frameSlotName, win
-}
-
-// frameSlotName is the reference framesFromTheBag appends when the table itself is the
-// frame. A caller that wrote `$__frame` already sent a `$`, so the two cannot collide.
-const frameSlotName = "__frame"
-
-// isJSONObject reports whether a value's text is an object, not a bare string or number:
-// the rule above only fires when there is nothing to interpret, and a `call` whose only
-// value is `"yes"` is a caller who forgot the name, not one who sent a frame.
-func isJSONObject(text string) bool {
-	trimmed := strings.TrimSpace(text)
-	return strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed))
-}
-
 // executeTerm parses cmd and runs it, accumulating the reply.
 func (s *Server) executeTerm(ctx context.Context, cmd string, win termArgs) termReply {
-	cmd, win = framesFromTheBag(cmd, win)
+	// THE FRAME A FRAME-CARRYING VERB WAS NOT GIVEN A NAME FOR. The rule is the
+	// protocol's (`term.Bag.TakeFrame`): it reads which verbs DECLARE that a
+	// no-reference call takes the table as its payload (Op.TableIsPayload), so a
+	// vocabulary that declares none never fires it.
+	bag := term.Bag{Named: win.Vars, Pos: win.Args, Raw: win.RawVars}
+	cmd = bag.TakeFrame(cmd, directive.DefaultGrammar)
+	win.Vars = bag.Named
 	sub := directive.Subst{Named: win.Vars, Pos: win.Args}
 	file, err := directive.ParseWithSubst(cmd, sub)
 	if err != nil {
