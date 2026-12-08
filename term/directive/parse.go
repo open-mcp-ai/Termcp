@@ -545,15 +545,21 @@ func statementRawSpans(src string, stmt *syntax.Stmt, g *Grammar) []span {
 		// the whole line, pipes and redirects included. Only the REGION — the answer
 		// to "is this reference the payload" — stops at the last payload word.
 		mode: op.payloadSpanMode(),
-		// A VERB THAT SAYS ITS PAYLOAD IS A VARIABLE **AND THAT NO SHELL READS IT**
-		// MEANS IT (#298). The declaration is the pair: `PayloadType: PayloadVar` says
-		// the payload is one reference, and the span mode says what reads the text it
-		// resolves to. `run` keeps the default mode because the value IS a shell line
-		// for the terminal, so an undefined `$NAME` there is still the shell's own — that
-		// is pinned behaviour, and the probe table in this package writes `run … $cmd`
-		// on purpose. A verb whose payload is DATA declares `SpanVerbatim`, and there
-		// nobody expands anything, so an undefined name is a misspelling to report.
-		value: op.PayloadType == PayloadVar && op.payloadSpanMode() != SpanCommandLine,
+		// A VERB THAT SAYS ITS PAYLOAD IS A VARIABLE MEANS IT (#298). The declaration
+		// is `PayloadType: PayloadVar` alone: it says the payload is ONE REFERENCE and
+		// that the text arrives in that value, so nothing downstream expands a `$` in
+		// it. `run` is the exception and it says so — it declares SpanCommandLine
+		// because its value IS a shell line for the terminal, so an undefined `$NAME`
+		// there is still the shell's own. That is pinned behaviour, and the probe table
+		// in this package writes `run … $cmd` on purpose.
+		//
+		// THE DEFAULT IS THE STRICT ONE ON PURPOSE. Before SpanUnset existed, a verb
+		// that declared only `PayloadVar` inherited the shell's permissive reading from
+		// a zero value nobody wrote, so an undefined `$MISSING` passed through and the
+		// literal eight characters were stored as the payload — silently, with ok.
+		// Forgetting half a declaration has to fail toward "refuse and name it", not
+		// toward "write the reference into the database".
+		value: op.PayloadType == PayloadVar && op.PayloadSpan != SpanCommandLine,
 	})
 }
 

@@ -22,8 +22,17 @@ import (
 //
 //	cmd, present, err := args["cmd"]     a non-string is a 400, not a guide
 //	empty (or absent)                    → Guide()
-//	otherwise                            → Parse, then Run
-//	a syntax error                       → a 400 slot carrying it
+//	otherwise                            → ReadBag, TakeFrame, Parse, then Run
+//	an unusable table, or a syntax error  → a 400 slot carrying it
+//
+// # The table is read here, because it is what a line MEANS
+//
+// `vars`, `secrets` and `args` say what the `$` references in `cmd` stand for, and
+// an implementation that skipped them would answer `run h:1 $1` with a parse error
+// while the value sat in the same request. They are not window parameters: a window
+// decides how much of an ANSWER a caller reads, while this decides what the line
+// IS. So ReadBag runs here, TakeFrame takes the frame a frame-carrying verb was not
+// given a name for, and Parse receives the table those two produced.
 //
 // # What it deliberately does not do
 //
@@ -44,7 +53,10 @@ import (
 // two answers, and one that has them must apply its own machinery around this call.
 //
 // So when these two drift apart, the question is not "why not one function" but
-// "which of the two rules was supposed to be shared". The answer is the two above.
+// "which of the two rules was supposed to be shared". The answer is the three
+// above — the guide, the syntax-error envelope, and the argument table (which is
+// `ReadBag`, exported so this server and that one read it the same way rather than
+// keeping a copy each).
 //
 // It does not apply review, admission or isolation. Those are decisions about a
 // capability, and they belong to the Handler (or to a RequestContext hook on the
@@ -64,7 +76,16 @@ func (t *Term) Serve(ctx context.Context, args map[string]any) Reply {
 		// to be cheap and never an error.
 		return t.Guide()
 	}
-	file, err := t.Parse(line, Subst{})
+	bag, tableErr := ReadBag(args)
+	if tableErr != nil {
+		return Reply{Slots: []Slot{{
+			Code:    400,
+			Headers: map[string]string{"Error-Code": "invalid_argument"},
+			Body:    tableErr.Msg,
+		}}}
+	}
+	line = bag.TakeFrame(line, t.grammar)
+	file, err := t.Parse(line, bag.Subst())
 	if err != nil {
 		reply := SyntaxReply(err)
 		// A CALLER WHO MISSED THE VERB NEEDS THE VERBS. termcp's own entrance answers
