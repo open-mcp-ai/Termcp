@@ -186,24 +186,27 @@ func (s *Server) mcpRecvFrame(ctx context.Context, stmt directive.Statement, han
 	if slot, ok := s.popPendingFrame(handle); ok {
 		return slot
 	}
-	// ONE BUDGET FOR THE WHOLE READ, not one per attempt: the deadline is set once
-	// here and carried into every poll, including those mcpAwaitReply repeats.
+	// ONE BUDGET FOR THE WHOLE READ. The deadline is set once here and carried into the
+	// poll loop below, so a slow peer costs extra iterations and nothing else.
 	deadline := time.Now().Add(recvWindow(win))
-	for {
-		slot, readAgain := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
-		if !readAgain {
-			return slot
-		}
-		// The sub-MCP sampling request was answered underneath and the caller still
-		// has no frame, so another one is taken — INSIDE the lock, because this
-		// reader is still the one reading.
-	}
+	return s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
 }
 
 // mcpRecvFrameOnce is one frame, with the caller holding this handle's reader lock.
-// readAgain asks for another read because the frame it took was answered on the
-// caller's behalf (a sub-MCP's sampling request) rather than delivered.
-func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement, handle string, win termArgs, deadline time.Time) (envelope.Slot, bool) {
+//
+// EVERY FRAME IS DELIVERED, INCLUDING ONE THE PEER ADDRESSED TO US. A server-initiated
+// request (sampling/createMessage, roots/list, elicitation/create) arrives here as an
+// ordinary frame with an id, and the caller is the one who answers it — `call <addr>
+// --send {"jsonrpc":"2.0","id":…,"result":…}` writes the answer back down the same
+// channel. That is the difference between this surface and an extension ENDPOINT, which
+// has no caller present to ask and therefore answers such a request with an error
+// (ext_pump.go route); both are honest, and they are different audiences.
+//
+// IT USED TO RETURN A readAgain FLAG that no path ever set, with a comment saying a
+// sub-MCP's sampling request had been "answered underneath". Nothing answered it, so
+// the flag was always false and the loop that read it always stopped after one frame —
+// the same behaviour this has now, described by a mechanism that did not exist.
+func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement, handle string, win termArgs, deadline time.Time) envelope.Slot {
 	from := s.recvCursor(handle)
 	// A whole frame has to fit the window, or a single large reply could never be
 	// delivered: the window is a cap on what one recv will consider, not a
@@ -256,12 +259,12 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 			"shell_id", handle, "offset", float64(from),
 			"max_bytes", float64(window), "timeout", float64(0), "strip_ansi", false))
 		if fail != nil {
-			return s.slotFromFailure(ctx, stmt, fail), false
+			return s.slotFromFailure(ctx, stmt, fail)
 		}
 		var ok bool
 		doc, ok = toolResultMap(res)
 		if !ok {
-			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)}), false
+			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)})
 		}
 		body = getString(doc, "output", "")
 		if _, complete := firstMCPMessage(body); complete {
@@ -272,7 +275,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		}
 		select {
 		case <-ctx.Done():
-			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: ctx.Err().Error()}), false
+			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: ctx.Err().Error()})
 		case <-time.After(recvPollInterval):
 		}
 	}
@@ -295,7 +298,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 				"for.\nThe default window is %d bytes (the transport's own frame limit), so a frame above it "+
 				"has to be requested: pass a larger `bytes_limit` on the call — there is no cursor that can page "+
 				"inside one frame, and MCP has no chunking to retry with.",
-				from, window, minRecvWindow)}, false
+				from, window, minRecvWindow)}
 		}
 		// THE EXPLANATION IS A HEADER, NOT A BODY (see noContentSaying). "no complete
 		// frame yet" is true of a slow peer and of a peer whose bytes will never parse,
@@ -306,7 +309,7 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		return noContentSaying(map[string]string{
 			"Path":          stmt.Path,
 			"Content-Range": envelope.ContentRange(from, from+rawLen-1, total),
-		}, "no complete frame yet"+recvHint(win)+notAFrame(body)), false
+		}, "no complete frame yet"+recvHint(win)+notAFrame(body))
 	}
 	start := from + int64(strings.Index(body, frame))
 	end := start + int64(len(frame))
@@ -317,12 +320,72 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		next++
 	}
 	s.setRecvCursor(handle, next)
+	// A NOTIFICATION READ HERE IS A NOTIFICATION DELIVERED, not only handed to the caller.
+	//
+	// THE PUMP IS NOT THE ONLY READER OF AN EXTENSION'S CHANNEL. A `call` waiting for an id
+	// reads the same bytes through its own cursor, and so does `read --frame`; whichever one
+	// consumes a notification is the only party that will ever see it, because the read
+	// advanced past it. Until this, the pump's route() was the single caller of
+	// publishExtEvent, so a peer that spoke while a call was in flight was heard by exactly
+	// one caller and by no subscriber — the frame was parked for `read --frame` and dropped
+	// from the event stream. Making the pump exist earlier would not have closed it: this
+	// path does not go through the pump at all.
+	s.publishReadNotification(ctx, handle, frame)
 
 	return envelope.Slot{
 		Code:    200,
 		Headers: map[string]string{"Path": stmt.Path, "Content-Range": envelope.ContentRange(start, end-1, end)},
 		Body:    frame,
-	}, false
+	}
+}
+
+// publishReadNotification hands a frame this reader consumed to the main endpoint's
+// subscribers, when it is a notification and the pump did not already do it.
+//
+// WHO PUBLISHES IS DECIDED BY WHO READ IT, and exactly one of them publishes:
+//
+//	a pump exists   its reader has its own cursor over the same buffer and sees every
+//	                frame, so it publishes — publishing here as well would deliver the same
+//	                notification twice, and a subscriber cannot tell a duplicate from the
+//	                peer having said it again
+//	no pump         nobody else is reading this channel, so this reader is the only party
+//	                that saw the frame, and the frame is already behind the cursor
+//
+// The check is a moment rather than a transaction, and the race is bounded on one side: a
+// pump that starts between the check and the publish registers its reader at the CURRENT
+// end of the buffer, so it cannot see the frame this read already consumed. The worst case
+// is a duplicate, never a second reader of the same bytes.
+//
+// A REPLY IS NOT AN EVENT. Only a frame with a method and no id is a notification; the
+// same reader handles replies and server-initiated requests, and neither belongs on the
+// subscriber's stream.
+func (s *Server) publishReadNotification(ctx context.Context, handle, frame string) {
+	if s.extEvents == nil || frame == "" {
+		return
+	}
+	var env struct {
+		ID     *json.RawMessage `json:"id"`
+		Method string           `json:"method"`
+		Params json.RawMessage  `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(frame), &env); err != nil {
+		return // a banner or a log line, not a message
+	}
+	if env.Method == "" || env.ID != nil {
+		return
+	}
+	// THE PUMP, IF THERE IS ONE, OWNS THIS CHANNEL'S STREAM.
+	if _, hasPump := s.extPumps.Load(handle); hasPump {
+		return
+	}
+	// A CHANNEL NO EXTENSION OWNS IS NOT AN EXTENSION'S: a plain stdio peer started with
+	// `open --argv` reads through the same path, and its frames have no extension to be
+	// attributed to. NameOfShell answers "" for it, and publishing would invent a name.
+	name := s.extNameOfShell(handle)
+	if name == "" {
+		return
+	}
+	s.publishExtEvent(ctx, name, env.Method, env.Params, nil)
 }
 
 // mcpAwaitReply waits for the frame that answers ONE id, and parks what it passes.
@@ -354,15 +417,10 @@ func (s *Server) mcpAwaitReply(ctx context.Context, stmt directive.Statement, ha
 	if slot, ok := s.takePendingFrame(handle, id); ok {
 		return slot
 	}
-	deadline := time.Now().Add(recvWindow(win))
+	deadline := time.Now().Add(peerCallWindow(win))
 	skipped := 0
 	for {
-		slot, readAgain := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
-		if readAgain {
-			// A sub-MCP sampling request was answered underneath: the frame went to
-			// that answer, so it is neither this caller's reply nor parked for later.
-			continue
-		}
+		slot := s.mcpRecvFrameOnce(ctx, stmt, handle, win, deadline)
 		if slot.Code >= 400 || slot.Code == 204 {
 			if skipped > 0 {
 				// The recv's own reason (a banner, say) describes bytes the caller will
@@ -370,8 +428,18 @@ func (s *Server) mcpAwaitReply(ctx context.Context, stmt directive.Statement, ha
 				// lost, and where they are.
 				return noContentSaying(headers, fmt.Sprintf(
 					"no frame for id %s within %s; %d parked frame(s) answer other ids, and `read %s --frame` hands them out",
-					id, recvWindow(win), skipped, handle))
+					id, peerCallWindow(win), skipped, handle))
 			}
+			// A CALL THAT RAN OUT OF WINDOW IS NOT A CALL THAT SUCCEEDED WITH NOTHING IN IT.
+			// Every one of these three callers is a `call` (the `recv` directive reads
+			// through mcpRecvFrame, which keeps its own two-second default), so the answer
+			// to "no reply arrived" is the one the peer door already gives: a 504 that
+			// names the timeout. It used to be the read path's 204, which reaches the
+			// caller as `TERM/1 200 OK` with an empty body — indistinguishable from a peer
+			// that answered with nothing.
+			callCtx, stopCall := context.WithDeadline(ctx, deadline)
+			slot = namePeerTimeout(callCtx, slot)
+			stopCall()
 			return slot
 		}
 		if frameID(slot.Body) == id {

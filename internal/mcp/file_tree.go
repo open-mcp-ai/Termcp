@@ -277,10 +277,10 @@ func renderDirListing(doc map[string]any) string {
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}
 	if n := int(getFloatAny(doc, "truncated", 0)); n > 0 {
-		b.WriteString("(" + fmt.Sprint(n) + " more not listed; `--limit N` raises the cap, up to 2000)\n")
+		b.WriteString("(" + fmt.Sprint(n) + " more not listed; `--limit N` lists more)\n")
 	}
 	if n := int(getFloatAny(doc, "directories_not_walked", 0)); n > 0 {
-		b.WriteString("(" + fmt.Sprint(n) + " directories not walked; `--depth N` goes deeper, up to 5)\n")
+		b.WriteString("(" + fmt.Sprint(n) + " directories not walked; `--depth N` goes deeper)\n")
 	}
 	if n := int(getFloatAny(doc, "failed", 0)); n > 0 {
 		b.WriteString("(" + fmt.Sprint(n) + " entries could not be read; each says why above)\n")

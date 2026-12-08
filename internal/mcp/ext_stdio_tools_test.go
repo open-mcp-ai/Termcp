@@ -51,9 +51,16 @@ done
 
 // stdioMCPExtension creates and opens an extension whose channel runs the stub, and
 // returns the channel handle a caller holds.
-func stdioMCPExtension(t *testing.T, s *Server, name string) string {
+//
+// THE STUB IS A PARAMETER with a default, because a second stub is how a test says what
+// its server publishes: a shared one would make every case that needs `prompts/list`
+// depend on the tool-table test's fixture.
+func stdioMCPExtension(t *testing.T, s *Server, name string, body ...string) string {
 	t.Helper()
 	script := writeScript(t, stdioMCPStub)
+	if len(body) > 0 {
+		script = writeScript(t, body[0])
+	}
 	callExtension(t, s, map[string]any{
 		"action": "create", "name": name, "target": "internal",
 		"command": "sh", "args": []any{script}, "enabled": true,
@@ -84,7 +91,7 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 	if !strings.HasPrefix(list, "TERM/1 200") {
 		t.Fatalf("`get <channel> tools` did not answer:\n%s", list)
 	}
-	for _, want := range []string{"ping316", "fail316", "call " + h + " <tool> {…}"} {
+	for _, want := range []string{"ping316", "fail316", "call " + h + " <tool>"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("the tool table is missing %q:\n%s", want, list)
 		}
@@ -92,13 +99,13 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 2. ONE TOOL'S SCHEMA, named the same way the HTTP peer's is.
 	schema := termText(t, s, map[string]any{"cmd": "get " + h + " tools ping316", "timeout": 20})
-	if !strings.Contains(schema, `"echo"`) || !strings.Contains(schema, "call "+h+" ping316 {…}") {
+	if !strings.Contains(schema, `"echo"`) || !strings.Contains(schema, "call "+h+" ping316") {
 		t.Errorf("one tool's schema did not come back:\n%s", schema)
 	}
 
 	// 3. A CALL IS A ROUND TRIP THAT RETURNS THE TOOL'S TEXT. The envelope is noise: a
 	//    caller in a shell has no JSON parser to walk content[0].text with.
-	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` ping316 {"echo":"hi"}`, "timeout": 20})
+	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` ping316 $1`, "args": []any{`{"echo":"hi"}`}, "timeout": 20})
 	if !strings.HasPrefix(out, "TERM/1 200") {
 		t.Fatalf("the tool call did not succeed:\n%s", out)
 	}
@@ -111,7 +118,7 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 4. A TOOL THAT REPORTED FAILURE DID NOT SUCCEED (#159): MCP carries that in the
 	//    result rather than in an error object, so a status-only caller would read 200.
-	failed := termText(t, s, map[string]any{"cmd": "call " + h + " fail316 {}", "timeout": 20})
+	failed := termText(t, s, map[string]any{"cmd": "call " + h + " fail316", "timeout": 20})
 	if !strings.HasPrefix(failed, "TERM/1 500") {
 		t.Fatalf("a tool error read as success:\n%s", failed)
 	}
@@ -121,13 +128,13 @@ func TestAnExtensionStdioChannelAnswersAToolName(t *testing.T) {
 
 	// 5. THE PEER'S OWN ERROR OBJECT is a failure carrying its message, not a 200 with a
 	//    frame the caller has to interpret.
-	refused := termText(t, s, map[string]any{"cmd": "call " + h + " nosuch {}", "timeout": 20})
+	refused := termText(t, s, map[string]any{"cmd": "call " + h + " nosuch", "timeout": 20})
 	if !strings.HasPrefix(refused, "TERM/1 500") || !strings.Contains(refused, "no tool nosuch") {
 		t.Errorf("a peer error did not name itself:\n%s", refused)
 	}
 
 	// 6. --json IS THE WAY BACK TO THE ENVELOPE, so nothing is unreachable.
-	raw := termText(t, s, map[string]any{"cmd": "call " + h + " --json ping316 {}", "timeout": 20})
+	raw := termText(t, s, map[string]any{"cmd": "call " + h + " --json ping316", "timeout": 20})
 	if !strings.Contains(raw, `"jsonrpc"`) || !strings.Contains(raw, "pong316") {
 		t.Errorf("--json did not return the frame:\n%s", raw)
 	}
@@ -145,7 +152,7 @@ func TestAPlainPipeStillRefusesAToolName(t *testing.T) {
 	h := openPipe(t, s, "sh")
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	got := termText(t, s, map[string]any{"cmd": "call " + h + " ping316 {}", "timeout": 20})
+	got := termText(t, s, map[string]any{"cmd": "call " + h + " ping316", "timeout": 20})
 	if !strings.HasPrefix(got, "TERM/1 400") {
 		t.Fatalf("an unmanaged pipe accepted a tool name:\n%s", got)
 	}
@@ -164,7 +171,7 @@ func TestTheStdioHandshakeHappensOncePerChannel(t *testing.T) {
 	h := stdioMCPExtension(t, s, "once316")
 
 	for i := 0; i < 2; i++ {
-		out := termText(t, s, map[string]any{"cmd": "call " + h + " ping316 {}", "timeout": 20})
+		out := termText(t, s, map[string]any{"cmd": "call " + h + " ping316", "timeout": 20})
 		if !strings.HasPrefix(out, "TERM/1 200") || !strings.Contains(out, "pong316") {
 			t.Fatalf("call %d did not answer:\n%s", i+1, out)
 		}
@@ -175,5 +182,47 @@ func TestTheStdioHandshakeHappensOncePerChannel(t *testing.T) {
 	raw := termText(t, s, map[string]any{"cmd": "read " + h + " --tail 400", "timeout": 0.5})
 	if n := strings.Count(raw, `"id":"termcp-init"`); n != 1 {
 		t.Errorf("the handshake answered %d times on the channel, want 1:\n%s", n, raw)
+	}
+}
+
+// THE LIST ROW MUST INVITE THE CALL THIS CHANNEL ACCEPTS.
+//
+// `ls ext` prints, under every live handle, the one call that handle takes. The handle of
+// a stdio MCP extension is a bare `<session>:<idx>`, which is also the handle of an
+// ordinary pipe — and an ordinary pipe's next call is a raw JSON-RPC frame. Guessing the
+// kind from the string therefore told this extension's own row to "handshake first", the
+// exact instruction `get` and `call` contradict on the same address and the one the
+// extension's notes say not to follow. The row has to agree with the door.
+func TestTheListRowForAStdioMCPExtensionInvitesItsOwnDoor(t *testing.T) {
+	s := newExtensionTestServer(t)
+	stdioMCPExtension(t, s, "stubrow")
+
+	listed := termText(t, s, map[string]any{"cmd": "ls ext"})
+	var row string
+	for _, line := range strings.Split(listed, "\n") {
+		if strings.HasPrefix(line, "stubrow\t") {
+			row = line
+		}
+		if strings.HasPrefix(line, "    → ") && row != "" {
+			row += "\n" + line
+			break
+		}
+	}
+	if row == "" {
+		t.Fatalf("no row for the extension in `ls ext`:\n%s", listed)
+	}
+	// THE HINT IS RUN, NOT READ. A row that prints a plausible call earns its space only
+	// if the call works, so the address is taken back out of the row the way a caller
+	// copies it and typed into the verb the row names.
+	arrow := row[strings.Index(row, "    → "):]
+	fields := strings.Fields(arrow)
+	if len(fields) < 4 || fields[1] != "get" || fields[3] != "tools" {
+		t.Fatalf("the hint is not a `get <address> tools` call:\n%s", row)
+	}
+	if strings.Contains(row, "handshake first") {
+		t.Errorf("the row still invites a raw frame on an MCP channel:\n%s", row)
+	}
+	if got := termText(t, s, map[string]any{"cmd": "get " + fields[2] + " tools", "timeout": 20}); !strings.HasPrefix(got, "TERM/1 200") {
+		t.Errorf("the advertised call `get %s tools` failed:\n%s", fields[2], got)
 	}
 }

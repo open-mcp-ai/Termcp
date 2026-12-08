@@ -2,6 +2,221 @@
 
 ## Unreleased
 
+
+## v0.2.10-rc.3 — 2026-12-08
+
+### 破坏性变更
+
+- **A frame is data. JSON written into the command line is now refused.** `call <peer> '{…}'`,
+  `--data '{…}'` and every other spelling that puts a frame in `cmd` answer `400` with the three
+  routes that parse: `cmd "call <peer>"` with `args: {"method":"Ping"}` (a call that names no
+  reference takes its whole table AS the frame), `cmd "call <peer> <tool>"` with the object in
+  `args` (an MCP tool's arguments are the object), or `@/tmp/frame.json` / `--file` for a frame
+  too big to type. The permission comes from the line being split into words before anything
+  reads it: a frame with a space or a quote in it arrives at the peer as something else, and the
+  quoting that fixes that has to be got right twice, in the line and in the JSON. A frame in
+  `args` is inserted as its JSON text, so nothing is ever escaped twice.
+
+### 新增
+
+- **`call ext:<name> <tool>` is the stable address of an extension's tools.** It resolves the
+  extension afresh on every call, so a handle that has been recycled cannot address the wrong
+  process, and `ls ext --tools` lists every extension's own tools with the one call each takes.
+  An extension whose shape has no tools answers with that shape's own next step — a file window,
+  a terminal, a tunnel — instead of "nothing to call", and `open ext` on a disabled one is a
+  `409` rather than a `200` carrying no handle.
+
+- **An extension is a document.** `get ext <name> --template` returns the bytes on disk exactly,
+  `edit ext <name> --old-text … --new-text …` changes one place, `--apply` re-reads and answers
+  what it did, and `ext:<name>/…` is an address for `read`, `write`, `ls` and `--op replace`. An
+  edit therefore no longer rewrites the file it came from, so keys and comments this build does
+  not model survive it — the fifteen field flags that carried structure through the command line
+  are gone, and the document is the only write path.
+
+- **Stop is the runtime half of off.** `POST /api/extensions/{name}/stop`, the panel's stop key
+  and `close ext` pause a running extension without touching whether it is enabled, and an
+  attempt a stop overtakes yields to it instead of coming up behind it.
+
+- **A prompt is readable, and a frame the server sends is yours to answer.** `get <peer> prompts`,
+  `get <peer> prompts <n>` (which `help prompts` now answers as a page), `read <channel> --frame`
+  on a channel that is an MCP server, and `call <channel> --send <frame>` for the server's own
+  requests.
+
+- **`allow` has three spellings and three meanings.** Absent derives the narrow set the shape
+  needs, `[]` means nothing at all, and a list means exactly those. `ls ext --json` answers the
+  extension list as data for callers that would otherwise parse the rendered rows.
+
+### 改进
+
+- **A frame re-reads only the extensions that moved.** The Extensions panel rebuilt every row
+  from disk on every sessions frame, and the socket sends one for any change anywhere: 161ms cold
+  became 63ms, and a warm frame costs 9ms. Status is deliberately never cached — a cached row
+  would hide a channel that died and a template that just arrived on disk.
+
+- **A batch is one request.** Stop, start, disable and enable, the dock's close-all, the archive's
+  erase key, importing a keychain backup, deleting a set of keys and writing their words down all
+  send the whole selection at once and answer per member. With five panels open the workspace
+  reads every open window's shell list in one request per frame instead of five.
+
+- **The Extensions header fits a phone.** Stop, start, disable and enable were four wordless
+  glyphs, two of which were the same dot at 14px; they are one "Actions" key whose menu spells
+  every verb, and the bar no longer scrolls sideways down to 380px.
+
+- **The help pages stopped teaching calls that get refused.** `help <misspelt word>` suggests the
+  one meant, a word an MCP address does not have is refused by name on both doors, a rejected
+  `--host` names the command that was meant, and the truncation notice names the axis it cut.
+
+- **No hint teaches a frame written into the command line any more.** `call` refuses JSON typed
+  into the line — the line is split into words first, so the quotes arrive at the peer as
+  something else — and it refuses it by name, pointing at `args`. But six hints still taught
+  the spelling it rejects: the bad-`--file` refusal ended with "pass the frame inline when it is
+  short", the bad-`@<path>` refusal spelled `call <peer> '{"method":"…"}'`, the tool-argument
+  refusal said "bare or in single quotes", `frameSpelling` taught the shell splice (and four
+  refusals quote it), and the `jrpc`/`cdp` pages led with `call <peer> '{"method":"Page.enable"}'`
+  on every example. A caller that followed one was refused by the other, with no way to tell
+  which held the rule. All of them now name the routes that parse, shortest first: a `call` with
+  no reference takes its whole argument table as the frame, a tool call takes the object as its
+  arguments, `$F` names a value that is reused, and `@<path>` carries one too big to type. A
+  source-and-page gate in `internal/mcp` fails if the refused spelling comes back.
+
+- **Which verbs take their argument table as their payload is now a declaration on the verb.**
+  Before, the route was inferred from `PayloadSpan == SpanVerbatim`, which was wrong in both
+  directions — it opened the route to every verb that happened to declare a verbatim payload and
+  hid it from a data verb that declared no span. `Op.TableIsPayload` says it explicitly and only
+  a document verb may declare it (`call` does); for a shell-line verb "the arguments are the
+  payload" would mean "the arguments are the command", so the default stays closed.
+
+### 修复
+
+- **`help run` taught a key spelling the parser refuses.** It said `key <channel> ctrl-c,
+  ctrl-d`; `key` accepts `ctrl+c, ctrl+d` and answers `unknown key "ctrl-c"` for the other.
+  The page a caller reads to unstick a foreground program was the page that sent it to a
+  refusal — the same class as the frame spellings above, and the last one in the tree.
+
+- **`ls --json` and `ls --tools` are refused where they change nothing.** Both belong to
+  `ls ext`, and both were accepted and ignored on every other listing: `ls --json` answered
+  prose to a caller waiting for JSON, which is exactly the "a flag that parses and does
+  nothing" the same page says it refuses (`read --all` is `unknown flag for read`).
+
+- **`help reply` says when `Completion` is absent, and lists `Status` and `Expanded`.**
+  The header table defined `Completion` as "the shell printed its prompt: the line
+  finished", which reads as a promise it is always there — a pty `run` never produces it,
+  and its absence means the state is unknown. Two headers a caller sees in replies
+  (`Status` / `Exit-Code` on a one-shot, `Expanded` on a `dry_run`) appeared in no table.
+
+- **`edit ext <name> --apply` now really re-reads the file.** It answered "config.toml had
+  changed … so it was re-read and what it holds was rebuilt from the new template" and then
+  did neither: the call went to the retry path, which never reads the document, so the
+  fingerprint kept describing the old template and `pending_change` stayed set forever — a
+  second `--apply` said the same thing again. `write <session> file ext:<name>/config.toml`,
+  an editor and a git pull all reach the reconciler through this one door, so the one door
+  has to actually open it.
+
+- **A zero channel index is told where the counting starts.** `<session>:0` reads as "the
+  first channel" to anyone counting from zero, and a handle whose index is 0 names the
+  session — so the lookup fell through to `Shell 'x:0' not found`, a 404 about a name the
+  caller believes it copied correctly. The refusal now says the indexes start at 1 and
+  names the channel that exists.
+
+- **`help ls` names the columns a row actually has.** The legend said NAME, STATE, ADDRESS,
+  NOTES; a row also carries MODE and AGE, and a session row has no mode.
+
+- **`dry_run` is honoured by the one-call shortcut.** `{"run": "…", "dry_run": true}` executed:
+  the shortcut branches off before the DSL's dry-run path, so the branch that returns without
+  running was never reached. That made "check this dangerous command first" the act of running
+  it — the header `help reply` defines as "validated and not executed" was simply absent.
+
+- **An image the budget withheld now says so, and says what to raise.** Dropping it was silent,
+  so "the budget took the picture" and "this client does not render image blocks" looked
+  identical: one folded placeholder. A tool whose description promises a native image block
+  could only ever return an icon at the default 32768. The reply now carries a `Media:` header
+  naming the type, the base64 length, the limit it did not fit in, and the `total_bytes_limit`
+  that would carry it.
+
+- **A revived peer says it was revived.** `mcp:N` is a handle rather than a pointer into a live
+  table: using one whose connection died rebuilds it under the same number. The caller could not
+  see that happen — a process that was not running started answering, and nothing in the reply
+  said "this is one I just started". For an extension that matters: the new process has none of
+  the old one's memory, and a caller that does not know will trust state that is gone.
+
+- **`read <dir>` reports the depth it used.** Listing walked five levels while every page said
+  one, because the listing used the search depth and the listing depth had been dead code since
+  it was written; the reply also promised a page limit that had been removed. `--bytes` was
+  accepted and dropped outside one shape — `read <s> file <p> --offset 3 --bytes 5` answered
+  twenty bytes. Both now agree with what the flags say.
+
+- **A frame the peer sends while a `call` is in flight is published, not just stored.** Whoever
+  reads a frame is the only one who sees it — reading moves the cursor — and the pump is not the
+  only reader: a `call` waiting for its own id reads the same bytes, and so does `read --frame`.
+  So a notification that arrived during a call reached exactly one caller and fell out of the
+  event stream for every subscriber. Publication now happens where the frame leaves the stream.
+
+- **A Stop that lands while an extension is still coming up no longer leaves its connection open.**
+  The sweep that closes connections nothing names could only close what a group already held — and
+  a group that is still dialling holds nothing — so it dropped the group instead, and the dial
+  completed into a connection nothing named and nothing held. It stayed for the life of the
+  process, holding a channel nobody had asked for. The group is marked now, and the attempt closes
+  what it built. Caught by the test for the same race: three failures in six runs under
+  `-race -cpu=1`.
+
+- **A frame taken from `args` keeps the JSON types the caller wrote.** The route above rebuilt
+  the frame from the substitution table, which holds every value as text — and text cannot tell
+  the string `"2.0"` from the number `2.0`. So `args: {"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+  reached the peer as `{"jsonrpc":2.0,…}`: valid JSON, wrong type, answered with a parse error
+  about a frame the caller never wrote. The values now travel as the JSON they arrived as.
+
+- **`help --errors <topic>` works.** A valueless flag was still run through the rule that
+  refuses a value cut short, so the topic after it was read as "a separate word after the value"
+  and refused with a message describing a value flag `help` does not have. `help <topic> --errors`
+  worked, which made the rule look positional when it was a false positive.
+
+- **`run --force` and `close --later` are explained where they are listed.** Both verbs show
+  their flags and neither flag had a line anywhere — `help force` and `help later` answer
+  unknown directive — so the two that change what a command does were the two a caller could
+  only learn by trying.
+
+- **A session that dies while a channel is opening no longer races the flush.** Two steps on each
+  side — the re-check and the `Add`, the `closing` store and the `Wait` — left an `Add` on the far
+  side of a `Wait` that had already seen zero. One token orders both halves now, and a source gate
+  reads the two functions rather than waiting for a runner to lose the lottery.
+
+- **The switch and Stop are orthogonal.** Re-enabling a stopped extension no longer resumes it —
+  the WebUI's own save path was doing that as a side effect — and a stopped extension whose switch
+  is on reads `idle` rather than `disabled`.
+
+- **A switch works on a template this build cannot read.** `enabled` lives in `state.toml` and is
+  written and read without loading the template, so a package that declares no capability this
+  version knows still has a working switch. A switch aimed at a name that is not there is a `404`
+  rather than a new empty directory.
+
+- **An extension whose process died stops being reported as `available`.** A `call` to a stdio
+  extension waits as long as one to an HTTP peer, subscribing to an extension reads its channel
+  and hears the whole lifecycle rather than only the ending, and the pool keeps one session per
+  host even when two calls arrive together.
+
+- **A change made behind the store's back is reported**, and a template nothing has read yet is
+  reconciled by the first read of it instead of answering `probing` for the life of the daemon.
+
+- **The extension list no longer moves under the hand that is using it**, and two menu bugs are
+  gone: a menu's width no longer loses to a shared rule declared later, and Escape closes a menu on
+  a column whose mode can never be left.
+
+- **The reference no longer claims `idle_timeout` defaults to ten minutes.** It has no default, and
+  the page now states the two rules a reader was left to infer: `resident = true` and
+  `idle_timeout` are mutually exclusive, and a declared `forwards` entry suspends collection for
+  that host alone.
+
+- **A verb that declared half of its payload contract could store `$MISSING` as literal text.**
+  `PayloadType: PayloadVar` says the payload is one reference; whether a shell reads the resolved
+  text is a second declaration, and a verb that left it out inherited the shell's permissive
+  reading from a zero value nobody wrote. `put daily $MISSING` with no `vars` then passed and the
+  eight literal characters went into the database, answered `ok`. The undeclared value is now its
+  own thing (`SpanUnset`), and it reads STRICT: an undefined name is refused and named. A shell
+  line must say so — `run` and `input` declare `SpanCommandLine`, so `run h:1 $cmd` with no vars
+  still passes through to the terminal. The positional half had the same hole: `$1` with no
+  `args` at all was stored literally while `$2` in the same place was refused; both now follow
+  the same rule.
+
 ## v0.2.10-rc.2 — 2026-11-30
 
 - **`help ui` now teaches a person, in their words.** The page already mapped every panel
@@ -683,7 +898,6 @@
 - **Web UI 终端升级到 xterm.js 6.0.0（原 5.5.0）**。上游把原生滚动条换成了 VS Code 风格的自定义滚动条（`.xterm-scrollable-element` 包裹 `.xterm-screen`），termcp 的终端层随之适配：滚动位置改从 buffer（`viewportY`/`baseY`）读取而非 DOM（`scrollTop` 在 6.0 恒为 0），滚动事件改用官方 `onScroll`，列宽计算按官方 fit 公式预留滑块宽度，滚动条颜色接入主题 token。顺带清了三笔旧账：删除从未被加载的 `addon-fit.js`（fit 由 `fitShellTerminal` 自己做）、删除 6.0 已不存在的 `_core.viewport.syncScrollArea` 调用（×5）、删除失效的 `::-webkit-scrollbar` 规则。vendor 目录只留上游发行文件与 LICENSE，校验和与升级说明写进 `docs/xterm.md`；新增根级 `SECURITY.md` 逐条说明五个环境变量的读取时机、是否落盘与失效模式，补齐依赖审计需要的答案。
 
 - **底栏的分屏策略改成一个和主题、语言一致的菜单**。它原来是一个原生 `<select>`，按下时弹出的是操作系统自己画的那张列表——白底、系统控件边框，落在一整条终端配色的底栏里，是页面里唯一一个不像页面的控件。现在它用和顶栏语言菜单同一套面板与行样式（`.lang-menu` / `.lang-opt`），两个菜单不会再长成两个样子；只有触发器按底栏的键来塑形（26px、方角、面板底），带一个下拉箭头和当前选中的排列。这顺带做到了 `<select>` 做不到的事：关着的时候也能显示当前用的是哪种排列，而不必让标签宽到能放下最长的那一个。面板向上弹出——底栏是页面的最后一行，向下会开出屏幕。
-
 
 ### 修复
 

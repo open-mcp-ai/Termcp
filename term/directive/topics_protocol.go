@@ -24,7 +24,12 @@ CODES
        command is still running (Still-Running: true), or the window was 0 and the
        object was named only. Never "it failed".
   206  PARTIAL: Content-Range says which bytes or lines this slot carries; the rest is
-       still in the log, and read/span continues from there.
+       still in the log, and read/span continues from there. A GENERATED reply (a help
+       page, a listing, a tool table) is the exception: it is assembled on demand and has
+       no log behind it, so the advice to raise the window travels in the Truncated header
+       — re-issue with a bigger bytes_limit/lines_limit. Its Content-Range carries the
+       'bytes */N' form, which says only how big the whole reply was: N is the whole size,
+       nothing is parked for you, and that is also what a zero-byte window answers (204).
   400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
        before the bad one, because parsing precedes execution.
   401  the REQUEST was not authenticated — this instance was started with --auth-token
@@ -45,7 +50,18 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
                          re-run, the command is still executing.
   Waited / Input-At      how long this window looked, and where its bytes start.
   Completion             the shell printed its prompt or newline: the line finished.
-  Content-Range          bytes a-b/N of this slot; */N means the size only (a 204).
+                         ONLY PRESENT WHEN SOMETHING ASKED FOR THE PROOF - a one-shot run
+                         of a command, or --until - and a pty run never produces it. Its
+                         ABSENCE says the state is unknown, not that the command is running:
+                         the run page says what to do about that.
+  Status / Exit-Code     how a one-shot ended (exited, stopped) and its code. A pty has no
+                         exit signal, so a reply from one carries no Exit-Code, and its
+                         absence is not a claim that the command succeeded.
+  Expanded               what a dry_run call WOULD have sent, after variables and redirects
+                         were resolved: the reply that proves the line was read before it
+                         was refused.
+  Content-Range          bytes a-b/N of this slot, or */N for a generated reply and a
+                         zero-byte window: N is the whole size, nothing is parked.
   Truncated / Folded /   the window or a limit cut the body; the reply says by how much
   Trimmed / Omitted      and what was dropped.
   Channel / Host         the handle the command owns (a one-shot run answers this).
@@ -104,9 +120,10 @@ and forward operations. A ONE-SHOT ` + "`run use:<host> $1`" + ` has no session 
 with the profile's default_approval on it is REFUSED outright rather than held — use
 ` + "`connect`" + ` and run there when the command has to be reviewable.
 
-ASKING A PERSON: notify reaches them (level, sticky, title, body) and waits for the
-answer. A held call and a notify are two doors to the same person; the held call is the
-one that does the work once it is approved.
+ASKING A PERSON: notify reaches them (level, sticky, title, body) and returns at once —
+there is no acknowledgement to wait on, so the wait is your turn ending with the ask in
+it (see ''help notify''). A held call and a notify are two doors to the same person; the
+held call is the one that does the work once it is approved.
 
 WHAT THE PERSON SEES: a pending queue with a count badge, each row naming the session,
 the operation and what it would do, and two buttons. Their decision is recorded with

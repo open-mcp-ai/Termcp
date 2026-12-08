@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/term/directive"
 
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
@@ -37,7 +38,7 @@ func TestExtensionListingPrintsAnAddressNotAChannelID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := s.extensionListing(mcp.NewToolResultText(string(body)), true)
+	got := s.extensionListing(context.Background(), directive.Statement{}, termArgs{}, mcp.NewToolResultText(string(body)), true, false)
 	if !strings.Contains(got, want) {
 		t.Errorf("the listing does not print the address %q:\n%s", want, got)
 	}
@@ -53,7 +54,7 @@ func TestExtensionListingPrintsAnAddressNotAChannelID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.extensionListing(mcp.NewToolResultText(string(only)), true); !strings.Contains(got, sess) {
+	if got := s.extensionListing(context.Background(), directive.Statement{}, termArgs{}, mcp.NewToolResultText(string(only)), true, false); !strings.Contains(got, sess) {
 		t.Errorf("a shell-less extension should report its session:\n%s", got)
 	}
 }

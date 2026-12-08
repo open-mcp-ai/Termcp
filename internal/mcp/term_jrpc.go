@@ -115,10 +115,6 @@ type jrpcHandle struct {
 	// browser's live signature over it, which is the difference between a URL that
 	// works and one that only works from here.
 	dial jrpc.DialFunc
-	// revived says this handle was re-established by a USE of a dead address rather than
-	// by an `open`. Nothing branches on it yet; it is here so the reply layer can say
-	// "this was brought back" in one place when that lands.
-	revived bool
 	// httpBase is the http:// endpoint the peer was opened through, when it was.
 	// A browser publishes /json/protocol there; a bare ws:// URL has no such
 	// address, and `get <peer> protocol` says so rather than guessing.
@@ -354,7 +350,7 @@ func (s *Server) jrpcDiscoverMCP(ctx context.Context, h *jrpcHandle, handle stri
 		return "\ntools: none (the peer advertises no tools)\n", true, nil
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("\ntools (%d) — call one with `call %s <tool> {…}` (`get %s tools` lists required keys):\n", len(items), handle, handle))
+	b.WriteString(fmt.Sprintf("\ntools (%d) — call one with `call %s <tool>`, arguments in args:[{…}] (`get %s tools` lists required keys):\n", len(items), handle, handle))
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -639,7 +635,10 @@ func (s *Server) jrpcReady(ctx context.Context, h *jrpcHandle) error {
 func parseJRPCFrame(stmt directive.Statement, rest []string) (map[string]any, *envelope.Slot) {
 	payload := unquoteWord(strings.TrimSpace(strings.Join(rest, " ")))
 	if payload == "" {
-		return nil, ptrSlot(badRequest(stmt, "needs a JSON-RPC frame, e.g. call <channel> '{\"method\":\"…\"}'"))
+		return nil, ptrSlot(badRequest(stmt, "needs a JSON-RPC frame, and a frame is DATA here: "+
+			"`call <peer> $FRAME` with args: {\"FRAME\": {\"method\":\"…\"}}, or from a file with "+
+			"`call <peer> @/tmp/frame.json`. JSON written into the line is refused — the line is split into "+
+			"words first, so its quotes would arrive at the peer as something else."))
 	}
 	// A FRAME IS DATA, SO NOTHING IS SPLICED INTO IT — and a `$` here is the shape that
 	// looks like splicing. The payload region is not read by the grammar (a JSON body is
@@ -679,19 +678,18 @@ func parseJRPCFrame(stmt directive.Statement, rest []string) (map[string]any, *e
 
 // frameSpelling is the paragraph that turns "invalid character" into a fix.
 //
-// TWO LAYERS ARE NAMED IN IT because the mistake is always one of them being confused
-// for the other: grouping (this line's, and only grouping) and escaping (JSON's, and
-// JSON has no `\'`). It also names the third way out — a frame in a file — because the
-// callers who need it are exactly the ones who hit the first two (#354).
-const frameSpelling = "A frame is passed bare or in single quotes — quoting here only groups the line, " +
-	"it does not escape: `call <peer> '{\"method\":\"tools/list\"}'`.\n" +
-	"The bytes inside are JSON, so JSON's rules apply and only JSON's: a double quote in a string is " +
-	"written \\\", a backslash is written \\\\, and a single quote is written as itself or as \\u0027 — " +
-	"`\\'` is not a JSON escape, and inside single quotes the shell produces exactly that.\n" +
-	"A quote mark inside a single-quoted frame is spelled with the shell's splice, " +
-	"`call <peer> '{\"e\":\"it'\\''s\"}'`, and a frame too large or too quote-riddled for one line " +
-	"travels as a path: `call <peer> @/path/frame.json` reads the bytes from there, so no quoting " +
-	"layer touches them."
+// IT NAMES THE ROUTES THAT ACTUALLY WORK. It used to teach the spelling — bare or in
+// single quotes, plus the shell splice for a quote mark — which the parser now refuses
+// by name (`a frame written into the command line is refused`). A refusal that teaches
+// a spelling the next call rejects is worse than no advice: the caller tries it, is
+// refused again, and has no way to tell which of the two messages is the real rule.
+// So the three doors here are the three that parse: a named value, a tool call's
+// argument object, and a path. None of them puts JSON through the line's quoting.
+const frameSpelling = "A frame is DATA here, not text written into the line: this line is split into " +
+	"words first, so JSON quoted into it arrives at the peer as something else. The routes that parse:\n" +
+	"  call <peer> $FRAME          with args: {\"FRAME\": {…}}   one value, named — the object is JSON\n" +
+	"  call <peer> <tool>          with args: [{…}]              an MCP tool; the object IS the arguments\n" +
+	"  call <peer> @/tmp/frame.json                             a raw frame from a file, no quoting layer at all"
 
 // frameJSONHint adds the rule behind the two JSON mistakes a shell-minded caller makes.
 //
@@ -703,10 +701,9 @@ func frameJSONHint(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "escape"):
-		return "\nWHAT WENT WRONG: a JSON string is not a shell string. `\\'` is what a POSIX shell " +
-			"produces for a quote inside single quotes, and JSON rejects it; `'` needs no escape at " +
-			"all. Keep the shell splice so the backslash never reaches the parser, write \\u0027, or " +
-			"keep the frame in a file."
+		return "\nWHAT WENT WRONG: the bytes are not valid JSON. A JSON string is not a shell string — " +
+			"`\\'` is what a POSIX shell produces for a quote inside single quotes, and JSON rejects it; " +
+			"`'` needs no escape at all. Spell the quote as `'`, write \\u0027, or keep the frame in a value or a file."
 	case strings.Contains(msg, "after object key:value pair"), strings.Contains(msg, "after top-level value"):
 		return "\nWHAT WENT WRONG: that position expects a comma or a closing brace, so a string was " +
 			"probably closed early. A double quote INSIDE a JSON string is `\\\"` (one backslash); " +

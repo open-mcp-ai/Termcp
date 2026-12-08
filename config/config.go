@@ -163,6 +163,15 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// IsNonLoopbackHost reports whether this address is outside loopback, by the same rule the
+// bind check uses.
+//
+// IT IS EXPORTED BECAUSE THE CLI HAS TO ASK THE SAME QUESTION THE VALIDATOR ASKS: a caller
+// that named a remote host meant something the validator's error cannot express, and
+// pointing it at the right command requires the same answer rather than a second opinion
+// that could drift.
+func IsNonLoopbackHost(host string) bool { return isNonLoopbackBind(host) }
+
 func isNonLoopbackBind(host string) bool {
 	host = strings.TrimSpace(host)
 	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {

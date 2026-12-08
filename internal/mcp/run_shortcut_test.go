@@ -146,3 +146,50 @@ func TestATargetWithoutALineIsRefused(t *testing.T) {
 		t.Errorf("an orphan session argument was silently ignored:\n%s", got)
 	}
 }
+
+// A PREVIEW MUST NOT RUN THE LINE. This is the one failure of this surface that cannot be
+// walked back: the whole point of `dry_run` is to look before doing, so a shortcut that
+// ignored the flag would turn "let me check that command first" into the command.
+//
+// The assertion is on the world, not on the reply: the marker file must not exist. A reply
+// that says "dry run" while the line ran would pass any check that reads only headers.
+func TestADryRunShortcutDoesNotRunTheLine(t *testing.T) {
+	s := newTestServer(t)
+	sid, _ := startTestSession(t, s)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "must-not-exist")
+
+	for _, spelling := range []map[string]any{
+		{"run": "echo RAN > " + marker, "session": sid},
+		{"run": "echo RAN > " + marker, "shell": sid + ":1"},
+	} {
+		spelling["dry_run"] = true
+		got := termText(t, s, spelling)
+		if !strings.Contains(got, "Dry-Run: true") {
+			t.Errorf("a preview did not say it was one:\n%s", got)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("a dry run executed the line and wrote %s", marker)
+	}
+}
+
+// THE SHAPE IS STILL CHECKED IN A PREVIEW, or the verdict would be worthless: a target
+// without a line, both targets at once, and an empty line are all refused with the same
+// 400 a real call gets.
+func TestADryRunShortcutStillRefusesAWrongShape(t *testing.T) {
+	s := newTestServer(t)
+	sid, _ := startTestSession(t, s)
+
+	for name, args := range map[string]map[string]any{
+		"no target":    {"run": "echo hi", "dry_run": true},
+		"two targets":  {"run": "echo hi", "session": sid, "shell": sid + ":1", "dry_run": true},
+		"empty line":   {"run": "   ", "session": sid, "dry_run": true},
+		"line and cmd": {"run": "echo hi", "cmd": "ls", "session": sid, "dry_run": true},
+	} {
+		got := termText(t, s, args)
+		if !strings.Contains(got, "400") {
+			t.Errorf("%s: a preview accepted a shape a real call refuses:\n%s", name, got)
+		}
+	}
+}

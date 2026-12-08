@@ -170,12 +170,12 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 		t.Fatalf("closing the second connection failed:\n%s", got)
 	}
 
-	targets := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.getTargets"}`})
+	targets := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.getTargets"}`}})
 	if !strings.Contains(targets, "targetInfos") {
 		t.Fatalf("Target.getTargets failed:\n%s", targets)
 	}
 
-	created := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.createTarget","params":{"url":"about:blank"}}`})
+	created := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.createTarget","params":{"url":"about:blank"}}`}})
 	if !strings.Contains(created, "targetId") {
 		t.Fatalf("Target.createTarget failed:\n%s", created)
 	}
@@ -200,13 +200,16 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 
 	// Enable a domain, then evaluate WITHOUT writing a sessionId: the child handle
 	// carries it, which is the whole point.
-	if got := termText(t, s, map[string]any{"cmd": `call ` + child + ` {"method":"Page.enable"}`}); !statusLineIs(got, "200") {
+	if got := termText(t, s, map[string]any{"cmd": `call ` + child + ` $1`, "args": []any{`{"method":"Page.enable"}`}}); !statusLineIs(got, "200") {
 		t.Fatalf("Page.enable through the child handle failed:\n%s", got)
 	}
 
 	// NON-ASCII COMES BACK AS CHARACTERS, not as the peer's \u escapes.
-	evalCmd := `call ` + child + ` {"method":"Runtime.evaluate","params":{"expression":"document.title='` + cjkTitle + `'; document.title","returnByValue":true}}`
-	evaluated := termText(t, s, map[string]any{"cmd": evalCmd})
+	evaluated := termText(t, s, map[string]any{
+		"cmd": `call ` + child + ` $1`,
+		"args": []any{`{"method":"Runtime.evaluate","params":{"expression":"document.title='` + cjkTitle +
+			`'; document.title","returnByValue":true}}`},
+	})
 	if strings.Contains(evaluated, `\u`) {
 		t.Fatalf("the reply still carries the peer's unicode escapes:\n%s", evaluated)
 	}
@@ -215,14 +218,14 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 	}
 
 	// A PAGE-LEVEL METHOD SENT TO THE BROWSER PROCESS IS AN ERROR, NOT A SILENT NO-OP.
-	wrongScope := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Page.enable"}`})
+	wrongScope := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Page.enable"}`}})
 	if code := statusCode(t, wrongScope); code != 400 {
 		t.Fatalf("a page-level method at browser scope was reported as success:\n%s", wrongScope)
 	}
 
 	// --since reads the frame history WITHOUT consuming it, twice in a row.
 	before := latestFrom(t, termText(t, s, map[string]any{"cmd": "get " + h}))
-	termText(t, s, map[string]any{"cmd": `call ` + child + ` {"method":"Page.navigate","params":{"url":"about:blank"}}`})
+	termText(t, s, map[string]any{"cmd": `call ` + child + ` $1`, "args": []any{`{"method":"Page.navigate","params":{"url":"about:blank"}}`}})
 	// Events arrive on their own schedule; the window is what makes this not a sleep.
 	var events string
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
@@ -247,7 +250,7 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 	// that page's frames and no other's. A browser-level answer carries no tag at all,
 	// which makes it the negative case: it must appear unscoped and not in the page.
 	scopedBefore := latestFrom(t, termText(t, s, map[string]any{"cmd": "get " + h}))
-	termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.getTargets"}`})
+	termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.getTargets"}`}})
 	if scoped := termText(t, s, map[string]any{"cmd": "read " + child + " --since " + scopedBefore}); strings.Contains(scoped, "targetInfos") {
 		t.Fatalf("a page-scoped read showed a browser-level answer:\n%s", scoped)
 	}
@@ -267,7 +270,7 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 
 	// The ONE-SHOT form: attach, call, detach, with no handle to keep. It must
 	// work on a target that has no session of its own.
-	oneShot := termText(t, s, map[string]any{"cmd": `call ` + h + `@` + targetID + ` {"method":"Page.reload"}`})
+	oneShot := termText(t, s, map[string]any{"cmd": `call ` + h + `@` + targetID + ` $1`, "args": []any{`{"method":"Page.reload"}`}})
 	if code := statusCode(t, oneShot); code >= 400 {
 		t.Fatalf("the transient form failed:\n%s", oneShot)
 	}
@@ -356,20 +359,24 @@ func TestLargeBundleInjectsThroughAUrl(t *testing.T) {
 	internalSession(t, s)
 	conn := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp http://127.0.0.1:" + port}))
 	defer termText(t, s, map[string]any{"cmd": "close " + conn})
-	created := termText(t, s, map[string]any{"cmd": `call ` + conn + ` {"method":"Target.createTarget","params":{"url":"about:blank"}}`})
+	created := termText(t, s, map[string]any{"cmd": `call ` + conn + ` $1`, "args": []any{`{"method":"Target.createTarget","params":{"url":"about:blank"}}`}})
 	page := handleFrom(t, termText(t, s, map[string]any{"cmd": "open " + conn + " --target " + targetIDFromTargets(t, created)}))
 
 	loader := "var s=document.createElement('script');s.src='" + static.URL +
 		"/app.js';document.head.appendChild(s)"
-	inject := termText(t, s, map[string]any{"cmd": `call ` + page +
-		` {"method":"Runtime.evaluate","params":{"expression":"` + loader + `"}}`})
+	inject := termText(t, s, map[string]any{
+		"cmd":  `call ` + page + ` $1`,
+		"args": []any{`{"method":"Runtime.evaluate","params":{"expression":"` + loader + `"}}`},
+	})
 	if code := statusCode(t, inject); code >= 400 {
 		t.Fatalf("the loader was refused:\n%s", inject)
 	}
 	var injected string
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
-		injected = termText(t, s, map[string]any{"cmd": `call ` + page +
-			` {"method":"Runtime.evaluate","params":{"expression":"String(window.__injected)","returnByValue":true}}`})
+		injected = termText(t, s, map[string]any{
+			"cmd":  `call ` + page + ` $1`,
+			"args": []any{`{"method":"Runtime.evaluate","params":{"expression":"String(window.__injected)","returnByValue":true}}`},
+		})
 		if strings.Contains(injected, fmt.Sprint(bundleBytes)) {
 			break
 		}

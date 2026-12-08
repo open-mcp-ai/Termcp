@@ -100,7 +100,6 @@ func (a *aliasTable) lookup(name string) (string, bool, []string) {
 	return expansion, true, []string{ext}
 }
 
-
 // set writes one entry.
 func (a *aliasTable) set(name, expansion string) {
 	a.m.Store(name, expansion)
@@ -529,8 +528,8 @@ func (s *Server) listAliases(stmt directive.Statement, win termArgs) envelope.Sl
 	if b.Len() == 0 {
 		return envelope.Slot{Code: 200, Headers: headers, Body: "(no aliases)\n"}
 	}
-	capped, code, cut, total := capGeneratedCounted(b.String(), win)
-	noteTruncated(headers, code, cut, total, win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 

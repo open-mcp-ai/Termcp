@@ -261,7 +261,15 @@ func extPeerNote(handle string) string {
 	var b strings.Builder
 	b.WriteString("\nThis extension is a real MCP peer, not a pipe: no handshake and no frames to write.\n")
 	b.WriteString("  get " + handle + " tools            list its tools and their parameters\n")
-	b.WriteString("  call " + handle + " <tool> {…}      call one and get its text back\n")
+	// A PROMPT IS THE SAME SERVER'S OTHER PUBLISHED TABLE, and nothing in `ls ext` hints that
+	// one exists: a caller who only ever sees `tools` never types `prompts` and never learns
+	// the server also offers text to READ. One line here is the cheapest place to say so —
+	// the table answers "none" when the server publishes none.
+	b.WriteString("  get " + handle + " prompts          the messages it offers to be READ (a second table; 'none' if it publishes none)\n")
+	// THE ARGUMENTS ARE A VALUE, so this line names the tool and stops: an object
+	// written into the line is refused now, and a hint that shows a refused spelling is
+	// how a caller spends a turn learning that.
+	b.WriteString("  call " + handle + " <tool>         call one, the arguments in args:[{…}]\n")
 	return b.String()
 }
 

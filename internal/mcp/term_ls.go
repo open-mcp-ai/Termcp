@@ -17,6 +17,19 @@ import (
 // node: the parser put the word in Kind because that is where the resource tree says
 // it goes, and this translates it into the action the collection's handler expects.
 func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win termArgs) []envelope.Slot {
+	// A FLAG THAT PARSES AND DOES NOTHING IS REFUSED, which is this verb's own rule on its
+	// page (`read --all` answers "unknown flag for read"). `--json` and `--tools` belong to
+	// the extension listing — they change what the table carries — and every other kind
+	// ignored them, so `ls --json` answered prose to a caller waiting for JSON. Naming the
+	// verb that takes the flag is the same shape as the `ls host <name>` refusals below.
+	if stmt.Kind != "ext" {
+		for _, f := range []string{"json", "tools"} {
+			if stmt.FlagState(f) != directive.FlagAbsent {
+				return []envelope.Slot{badRequest(stmt, "`--"+f+"` is a flag of `ls ext` (`ls ext --"+f+
+					"`); the other listings have one shape, so this one would be accepted and ignored.")}
+			}
+		}
+	}
 	switch stmt.Kind {
 	case "task":
 		// TASKS ARE NOT A SESSION'S COLLECTION. A transfer belongs to the process, not

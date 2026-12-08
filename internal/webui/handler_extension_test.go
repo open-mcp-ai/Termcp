@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +24,18 @@ import (
 // extensionTestHandler stands up the panel's full backing stack: a loopback SSH
 // server, a session manager, both stores and a running reconciler, so the
 // endpoints answer with real state rather than a stub.
+// extStatePath is where an extension's local switch lives. The store owns the
+// directory; a test that joined the path by hand would keep passing after the layout
+// moved, and the assertion is about a file, so it has to name that file the same way.
+func extStatePath(t *testing.T, h *Handler, name string) string {
+	t.Helper()
+	dir, err := h.Extensions.Store().Dir(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, extensions.StateName)
+}
+
 func extensionTestHandler(t *testing.T) *Handler {
 	t.Helper()
 	srv := sshserver.New()
@@ -432,8 +447,11 @@ func TestExtensionCreateCustom(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("POST a bare terminal = %d, want 201", code)
 	}
-	// A terminal takes no conventional values, so it keeps only what the author
-	// sent — a pty shell with no whitelisted tools and no notes of its own.
+	// A TERMINAL GETS NO CONVENTIONAL NOTES, and the one conventional value it does get is
+	// its GATE: a pty with no `allow` key derives the narrow set its shape implies (type,
+	// key, read, session.info) instead of an unrestricted session. That is the whole point
+	// of the derivation — a document that says nothing about allow must not mean "an agent
+	// may do anything to this terminal".
 	ext, err := h.Extensions.Store().Load("scratch")
 	if err != nil {
 		t.Fatal(err)
@@ -441,8 +459,11 @@ func TestExtensionCreateCustom(t *testing.T) {
 	if ext.Mode != "pty" {
 		t.Errorf("mode = %q, want pty", ext.Mode)
 	}
-	if ext.Notes != "" || len(ext.Allow) != 0 {
-		t.Errorf("a bare terminal should carry no conventional values, got notes=%q allow=%v", ext.Notes, ext.Allow)
+	if ext.Notes != "" {
+		t.Errorf("a bare terminal should carry no conventional notes, got %q", ext.Notes)
+	}
+	if want := extensions.DerivedAllow(ext); !slices.Equal(ext.Allow, want) || len(want) == 0 {
+		t.Errorf("a bare terminal's allow = %v, want the set its shape implies (%v)", ext.Allow, want)
 	}
 }
 
@@ -486,10 +507,18 @@ func TestExtensionUpdate(t *testing.T) {
 		`{"allow":[]}`); code != http.StatusOK {
 		t.Fatalf("clearing allow = %d, want 200", code)
 	}
+	// CLEARING THE LIST PUTS THE SHAPE BACK IN CHARGE, it does not open the door. The
+	// field is written with omitempty, so an empty array and an absent key are the same
+	// document — and an absent key means "derive from the shape". Until this change the
+	// same request produced an UNRESTRICTED session, which is the reading that made
+	// clearing a list in a dashboard the most dangerous click on the page.
+	//
+	// A file can still say "nothing": `allow = []` typed into config.toml is preserved
+	// byte for byte by the document path, and it is non-nil when read back.
 	if after, err := h.Extensions.Store().Load("docs"); err != nil {
 		t.Fatal(err)
-	} else if len(after.Allow) != 0 {
-		t.Errorf("empty array should clear allow, got %v", after.Allow)
+	} else if len(after.Allow) == 0 || !slices.Equal(after.Allow, extensions.DerivedAllow(after)) {
+		t.Errorf("clearing allow should return the shape's set, got %v", after.Allow)
 	}
 
 	// A name that was never saved is a 404, not a create-by-another-name.
@@ -502,6 +531,58 @@ func TestExtensionUpdate(t *testing.T) {
 	if code, _ := callExtension(t, mux, http.MethodPut, "/api/extensions/docs",
 		`{"mode":"carrier-pigeon"}`); code != http.StatusBadRequest {
 		t.Errorf("invalid mode = %d, want 400", code)
+	}
+}
+
+// TestExtensionToggleKeepsTheAuthorsDocument is the reported bug, at the entrance that
+// reported it: the panel's enable switch sends `{"enabled":true}` and nothing else.
+//
+// The document may carry a table this build does not model (`[dsh]` is dsh's plugin
+// list) and a field a newer termcp wrote. Writing the struct back deleted them, and
+// added `rows = 0` plus a preset notes paragraph the author never wrote — silently, on
+// one click.
+//
+// AND THE SWITCH ITSELF IS NO LONGER THE DOCUMENT'S. An extension distributed from a
+// repository has its config.toml under version control: a local answer written there
+// would show up as a modification, be lost by the next pull, and be pushed back to the
+// package as a change. So this asserts the file is BYTE-IDENTICAL after the click, and
+// that the answer landed in state.toml.
+func TestExtensionToggleKeepsTheAuthorsDocument(t *testing.T) {
+	h := extensionTestHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	src := "target = \"internal\"\nenabled = false\npaths = [\"/srv/\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	if err := h.Extensions.Store().SaveTemplate("demo", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := callExtension(t, mux, http.MethodPut, "/api/extensions/demo", `{"enabled":true}`); code != http.StatusOK {
+		t.Fatalf("toggling the extension = %d, want 200", code)
+	}
+
+	raw, err := h.Extensions.Store().Template("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != src {
+		t.Errorf("the toggle rewrote the package's document:\n--- before ---\n%s\n--- after ---\n%s", src, raw)
+	}
+	// THE ANSWER IS SOMEWHERE, or the click did nothing: the switch has to survive a
+	// restart, and the file it lives in is the one this asserts on.
+	ext, err := h.Extensions.Store().Load("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ext.IsEnabled() {
+		t.Errorf("the toggle wrote nothing that makes the extension enabled")
+	}
+	state, err := os.ReadFile(extStatePath(t, h, "demo"))
+	if err != nil {
+		t.Fatalf("reading the state the toggle wrote: %v", err)
+	}
+	if !strings.Contains(string(state), "enabled = true") {
+		t.Errorf("state.toml does not say enabled = true:\n%s", state)
 	}
 }
 
@@ -908,5 +989,52 @@ func TestExtensionsTOMLViewRoutes(t *testing.T) {
 	mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusConflict {
 		t.Errorf("creating over a stored name = %d, want 409 (%s)", rr.Code, rr.Body.String())
+	}
+}
+
+// THE OFF DIRECTION IS THE ONE THAT HAS TO STICK. The panel's switch is the only door a
+// person has for parking an extension — the CLI has no verb for it — so "off" is a write
+// that has to survive a restart. A test that only clicked ON would pass while the OFF
+// click silently did nothing, which is the worst shape for a switch: the panel shows it
+// off and the reconciler keeps the process running.
+//
+// It also pins that OFF does not rewrite the author's file: the answer belongs to this
+// installation, and the package's document is left byte-for-byte as it shipped.
+func TestExtensionToggleOffKeepsTheAuthorsDocument(t *testing.T) {
+	h := extensionTestHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	src := "target = \"internal\"\npaths = [\"/srv/\"]\n\n[dsh]\nplugins = [\"a\"]\n"
+	if err := h.Extensions.Store().SaveTemplate("parkme", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := callExtension(t, mux, http.MethodPut, "/api/extensions/parkme", `{"enabled":false}`); code != http.StatusOK {
+		t.Fatalf("parking the extension = %d, want 200", code)
+	}
+
+	raw, err := h.Extensions.Store().Template("parkme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != src {
+		t.Errorf("parking the extension rewrote the package's document:\n--- before ---\n%s\n--- after ---\n%s", src, raw)
+	}
+	state, err := os.ReadFile(extStatePath(t, h, "parkme"))
+	if err != nil {
+		t.Fatalf("reading the state the toggle wrote: %v", err)
+	}
+	if !strings.Contains(string(state), "enabled = false") {
+		t.Errorf("the switch wrote no `enabled = false`, so the next start brings it back:\n%s", state)
+	}
+	// AND THE STORE AGREES, which is what the reconciler reads: a written key nobody parses
+	// is a switch that does nothing.
+	ext, err := h.Extensions.Store().Load("parkme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.IsEnabled() {
+		t.Errorf("the document says enabled = false but the loaded extension is still enabled")
 	}
 }

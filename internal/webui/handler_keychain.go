@@ -12,13 +12,17 @@ import (
  *
  *   GET    /api/keychain                  list the keys and the index owner
  *   POST   /api/keychain                  add a key (and its mnemonic)
+ *   POST   /api/keychain/import           add a whole backup in one request
  *   DELETE /api/keychain/{id}             destroy it, once the words are written down
  *   POST   /api/keychain/{id}/plug        insert it
  *   POST   /api/keychain/{id}/unplug      remove it
  *   GET    /api/keychain/{id}/mnemonic    export the 24 words
  *
  * Every one of them is a single request, because a key is independent: inserting
- * one unwraps exactly that key, exporting one writes down exactly its words.
+ * one unwraps exactly that key, exporting one writes down exactly its words. The
+ * two routes that took a SET — destroy, and the import — take it as one request
+ * for the same reason the session and profile routes do: forty keys were forty
+ * round trips, and the answer is per-key either way.
  *
  * Inserting a key, activating a host and exporting a mnemonic are HUMAN actions
  * (§7.2). An Agent that holds the MCP token must not be able to turn these valves,
@@ -86,6 +90,69 @@ func (h *Handler) handleKeychainAdd(w http.ResponseWriter, r *http.Request) {
 		   down. Everything the store keeps is derived from it. */
 		payload["mnemonic"] = generated
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, payload)
+	h.broadcastConfigStorage()
+}
+
+type keychainImportEntry struct {
+	Secret string `json:"secret"`
+	Label  string `json:"label"`
+}
+
+type keychainImportRequest struct {
+	// Keys is the whole import. A backup file holds many keys and the panel used to
+	// adopt them one request at a time, which made a restore of twenty keys twenty
+	// chances to half-succeed with no single answer to read.
+	Keys []keychainImportEntry `json:"keys"`
+}
+
+// handleKeychainImport adopts a whole backup in one request.
+//
+// Keys are added one by one inside this handler, and the answer is per-key: a
+// phrase that does not parse or a label the store refuses does not stop the ones
+// after it, because a backup restore that stops at the first bad entry leaves the
+// person unable to tell which half landed. The keychain is read once at the end,
+// so the panel gets the list it would have read back anyway.
+//
+// A generated phrase can never appear here: every entry carries the words being
+// restored. That is also why this route reports no mnemonic — there is nothing new
+// for a person to write down.
+func (h *Handler) handleKeychainImport(w http.ResponseWriter, r *http.Request) {
+	if h.SSH == nil {
+		http.Error(w, "ssh store not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if !h.humanOnly(w, r) {
+		return
+	}
+	var body keychainImportRequest
+	if err := decodeConfigStorageJSON(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(body.Keys) == 0 {
+		http.Error(w, "keys is required", http.StatusBadRequest)
+		return
+	}
+	results := make([]map[string]any, 0, len(body.Keys))
+	for i, entry := range body.Keys {
+		_, _, err := h.SSH.CreateKeyWithLabel(entry.Secret, "", entry.Label, configEncryptionProviders()...)
+		if err != nil {
+			status, code, message := statusAndCodeForKeychainError(err)
+			if code == "" {
+				status, code = http.StatusInternalServerError, "operation_failed"
+			}
+			results = append(results, map[string]any{
+				"index": i, "ok": false, "status": status,
+				"code": code, "error": message,
+			})
+			continue
+		}
+		results = append(results, map[string]any{"index": i, "ok": true, "label": entry.Label})
+	}
+	payload := h.keychainPayload()
+	payload["results"] = results
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, payload)
 	h.broadcastConfigStorage()
@@ -186,6 +253,36 @@ func (h *Handler) handleKeychainMnemonic(w http.ResponseWriter, r *http.Request)
 	if !h.humanOnly(w, r) {
 		return
 	}
+	/* {id} may be a comma-separated batch (a,b,c): a backup writes down the words of
+	   everything that is inserted, and it used to ask one request per key for them.
+	   Like destroy, the split happens before keychainID — a batch is not a key. The
+	   answer carries every phrase, so it is one response with one header saying it
+	   must not be stored, instead of N of them. */
+	if raw := r.PathValue("id"); strings.Contains(raw, ",") {
+		words := make([]map[string]any, 0)
+		for _, kid := range splitBatch(raw) {
+			var id configstore.ID
+			phrase := ""
+			err := id.UnmarshalText([]byte(kid))
+			if err == nil {
+				phrase, err = h.SSH.ExportMnemonic(id)
+			}
+			if err != nil {
+				status, code, message := statusAndCodeForKeychainError(err)
+				if code == "" {
+					status, code = http.StatusInternalServerError, "operation_failed"
+				}
+				words = append(words, map[string]any{
+					"id": kid, "ok": false, "status": status, "code": code, "error": message,
+				})
+				continue
+			}
+			words = append(words, map[string]any{"id": kid, "ok": true, "mnemonic": phrase})
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"results": words})
+		return
+	}
 	id, ok := keychainID(w, r)
 	if !ok {
 		return
@@ -233,16 +330,50 @@ func (h *Handler) handleKeychainRemove(w http.ResponseWriter, r *http.Request) {
 	if !h.humanOnly(w, r) {
 		return
 	}
-	id, ok := keychainID(w, r)
-	if !ok {
-		return
-	}
 	var body keychainRemoveRequest
 	if r.ContentLength > 0 {
 		if err := decodeConfigStorageJSON(r, &body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+	}
+	/* {id} may be a comma-separated batch (a,b,c): one request for a whole ticked
+	   set. Each key still passes its own guards (the words are written down, it
+	   seals nothing, it is not the index owner), so the answer is per-key —
+	   refusing one does not refuse the rest, and the panel prints what it could
+	   not do instead of a count. The switch is here rather than after keychainID
+	   because a batch is not a key: it has to be split before anything tries to
+	   parse it as one. */
+	if raw := r.PathValue("id"); strings.Contains(raw, ",") {
+		results := make([]map[string]any, 0)
+		for _, kid := range splitBatch(raw) {
+			var id configstore.ID
+			err := id.UnmarshalText([]byte(kid))
+			if err == nil {
+				err = h.SSH.RemoveKey(id, body.BackupConfirmed)
+			}
+			if err != nil {
+				status, code, message := statusAndCodeForKeychainError(err)
+				if code == "" {
+					status, code = http.StatusInternalServerError, "operation_failed"
+				}
+				results = append(results, map[string]any{
+					"id": kid, "ok": false, "status": status, "code": code, "error": message,
+				})
+				continue
+			}
+			results = append(results, map[string]any{"id": kid, "ok": true})
+		}
+		payload := h.keychainPayload()
+		payload["results"] = results
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, payload)
+		h.broadcastConfigStorage()
+		return
+	}
+	id, ok := keychainID(w, r)
+	if !ok {
+		return
 	}
 	if err := h.SSH.RemoveKey(id, body.BackupConfirmed); err != nil {
 		writeKeychainError(w, err)

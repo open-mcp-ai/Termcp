@@ -193,6 +193,12 @@ func TestReconcileWalkRecordsTheFingerprintWhenTheGroupMoves(t *testing.T) {
 	ext.Name = "fingerprint"
 	ext.Target = "internal"
 	ext.Paths = []string{"/srv/one/"}
+	// A HAND-BUILT EXTENSION HAS TO SAY WHAT THE STORE WILL DERIVE. `allow` is absent here,
+	// so the loaded copy carries the read-only window its shape implies (store.Load), and
+	// the fingerprint is computed from the LOADED copy — the gate is part of what the
+	// extension is, which is why it is in the group key at all. Deriving it here keeps this
+	// test about the fingerprint update it is named for.
+	ext.Allow = DerivedAllow(&ext)
 	mustSave(t, r.store, &ext)
 
 	// The save armed it; one sync brings it up and records the template it was built

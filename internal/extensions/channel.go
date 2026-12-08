@@ -241,7 +241,30 @@ func (e *Extension) EffectiveChannels() []Channel {
 		Cols:    e.Cols,
 		Default: true,
 	}
+	// THE DERIVED CHANNEL NEEDS THE SAME DEFAULTS A WRITTEN ONE GETS. It used to stop at
+	// inferKind, which fills `kind` and nothing else — so `mode` stayed empty on a template
+	// that wrote a bare `command`, `chMode` read that as "no shell", and the reconciler
+	// never forked the process. The v1 spelling is `command` with no `mode`, so the shape it
+	// broke was the most common one: an extension that came up `available` with a session
+	// and no channel, and answered every tool call with "has no channel to call through yet"
+	// for as long as it lived.
+	//
+	// NORMALIZE IS NOT THE TOOL HERE, because it fills `mode = "pipe"` for an http channel
+	// too, and a pipe means a process: a `url` template would then try to run the relay as a
+	// binary on the target instead of being dialled. An endpoint is dialled, a process is
+	// forked, and only the second one has a mode.
 	ch.inferKind()
+	if ch.Name == "" {
+		ch.Name = ch.Kind
+	}
+	if ch.Mode == "" {
+		switch ch.Kind {
+		case ChannelStdio:
+			ch.Mode = "pipe"
+		case ChannelPTY:
+			ch.Mode = "pty"
+		}
+	}
 	return []Channel{ch}
 }
 

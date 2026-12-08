@@ -26,6 +26,7 @@
 package directive
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -104,7 +105,16 @@ func SessionTargetProblem(op Op, target string) string {
 // shape rather than just rejecting, because "which channel" is answerable in one
 // line and an error that only refuses leaves the caller to work it out.
 func ChannelTargetProblem(op Op, target string) string {
-	return op.Name + " needs a CHANNEL, not \"" + target + "\". Run `ls` and use the channel it prints (`<session>:N`); a session is the container, and which of its channels to use is not something this directive will guess."
+	msg := op.Name + " needs a CHANNEL, not \"" + target + "\". Run `ls` and use the channel it prints (`<session>:N`); a session is the container, and which of its channels to use is not something this directive will guess."
+	// A BARE SESSION LOOKS LIKE THE FIRST CHANNEL TO ANYONE WHO ASSUMES INDEX 0. The
+	// spelling `<session>:0` is the one a caller reaches for next, and it is refused for
+	// a different reason (a handle with index 0 is the session itself), so the same
+	// message is what has to say the indexes start at one.
+	if strings.HasSuffix(target, ":0") {
+		msg += " Channel indexes START AT 1: `<session>:0` is the session, not a channel, so the first one is `" +
+			strings.TrimSuffix(target, "0") + "1`."
+	}
+	return msg
 }
 
 // NamesAChannel reports whether a target explicitly names channels, one per entry.
@@ -481,6 +491,43 @@ func checkParamDomains(st Statement, op Op) error {
 				return &Error{Op: op.Name, Msg: "--" + name + " takes ROWSxCOLS (e.g. 40x120), got " +
 					strconv.Quote(*v), Usage: op.Usage}
 			}
+		case "json":
+			// THE SHAPE IS CHECKED HERE, THE CONTENT BY THE HANDLER. A malformed object is a
+			// mistake in the CALLER'S OWN TEXT, so it belongs at the layer that still has
+			// that text — and checking it here means the refusal arrives with the verb's
+			// usage instead of as whatever a decoder said three layers down.
+			//
+			// THE FILE FORM IS SKIPPED: this layer never touches the filesystem, so it
+			// cannot read `@/tmp/v.json` and must not pretend the path is the value. A
+			// missing or malformed file is reported where it is read, naming the path.
+			//
+			// A LITERAL IS ALREADY REFUSED before this runs (see checkPayloadType), so what
+			// reaches here is a value that arrived through `$F`/`$1` — the spelling this
+			// check exists to keep usable.
+			if strings.HasPrefix(strings.TrimSpace(*v), "@") {
+				continue
+			}
+			if !json.Valid([]byte(*v)) {
+				// THE VALUE IS QUOTED, NOT PASTED IN. A refusal that ends in the caller's own
+				// bytes reads as "here is the thing to paste back", and an invalid fragment is
+				// exactly the wrong thing to paste: the first version printed `{not json}`
+				// bare, which looks like a value to retry.
+				//
+				// AND IT NAMES THE MISTAKE THE STRING FORM CAUSES. `vars: {"F": "{\"a\":1}"}`
+				// is a STRING, and a string is sent verbatim — including its outer quotes —
+				// so a caller who meant an object and wrote one in quotes gets a JSON parse
+				// error about a document that looks correct in their editor. That is the one
+				// failure this message has to head off, because the fix is invisible from
+				// the value alone.
+				_, shape, _ := strings.Cut(values, "=")
+				return &Error{Op: op.Name,
+					Msg: "--" + name + " takes " + jsonShapeWords(shape) + ", and the value it received is not JSON: " +
+						strconv.Quote(refusalFirstLine(*v)) +
+						"\nThe value arrives as DATA, so these are the CALLER's bytes, and they have to be JSON. " +
+						"A string in vars is sent VERBATIM — outer quotes included — so pass the object itself " +
+						"(vars: {\"F\": {\"host\": \"pi\"}}), not a string holding one.",
+					Usage: op.Usage}
+			}
 		}
 	}
 	return nil
@@ -638,10 +685,22 @@ func (op Op) payloadStopsAtWord() bool { return op.Kind == KindInterpreted }
 
 // payloadSpanMode is how a directive's payload region is substituted.
 //
+// AN UNSET SPAN READS AS A COMMAND LINE. That is the compatibility half of #297: a
+// verb that says nothing keeps the shell-line insertion rules it has always had. It
+// is NOT the same as declaring SpanCommandLine, and the difference is what #298's
+// other half was missing: a `PayloadVar` verb that leaves this unset has not said a
+// shell reads the value, so an undefined name there is a misspelling rather than the
+// shell's own (see the `value` flag in analyzeSource).
+//
 // A pipe or pty program takes its argv through a RestValue flag, and that value is a
 // word list no matter what the directive's payload would have been — so the flag's
 // own rule wins over the declaration.
-func (op Op) payloadSpanMode() SpanMode { return op.PayloadSpan }
+func (op Op) payloadSpanMode() SpanMode {
+	if op.PayloadSpan == SpanUnset {
+		return SpanCommandLine
+	}
+	return op.PayloadSpan
+}
 
 // keyIsThePayload reports whether a verb's words after the kind ARE its payload.
 //
@@ -757,4 +816,18 @@ func firstForm(usage string) string {
 		usage = string([]rune(usage)[:87]) + "…"
 	}
 	return strings.TrimSpace(usage)
+}
+
+// jsonShapeWords names a JSON flag's shape in a sentence. `object` and `array` are what
+// the declaration writes; anything else is a declaration mistake, and saying "JSON value"
+// is still true.
+func jsonShapeWords(shape string) string {
+	switch shape {
+	case "object":
+		return "a JSON object"
+	case "array":
+		return "a JSON array"
+	default:
+		return "a JSON value"
+	}
 }

@@ -33,9 +33,9 @@ const (
 var legacyCatalogObjectID = repeatedID(0xca)
 
 type legacyCatalogDocument struct {
-	Version  uint16           `json:"version"`
-	StoreID  []byte           `json:"store_id"`
-	Revision uint64           `json:"revision"`
+	Version  uint16                 `json:"version"`
+	StoreID  []byte                 `json:"store_id"`
+	Revision uint64                 `json:"revision"`
 	Profiles []legacyCatalogProfile `json:"profiles"`
 }
 

@@ -201,3 +201,46 @@ func TestAToolThatRefusedSaysWhereItsSchemaIs(t *testing.T) {
 		t.Errorf("a JSON-RPC peer answered with a tools hint: %q", got)
 	}
 }
+
+// TestTheTruncationNoticeNamesTheAxisThatCut pins the half the first version left out.
+//
+// The notice was written when a byte window was the only thing that cut a generated reply.
+// Then it said "re-issue with bytes_limit=N" and that advice was MEASURED to do nothing:
+// `help ext --all` is 264 lines and 18 KB, so a call that raised bytes_limit to 20000 still
+// came back cut at lines_limit 200 — the caller follows the instruction, gets the same
+// truncation, and has no way to tell that a second axis exists. Both limits are in the call
+// already, so which one bound is arithmetic, not a question for the reader.
+func TestTheTruncationNoticeNamesTheAxisThatCut(t *testing.T) {
+	s := newTestServer(t)
+	// A body long in BYTES and short in LINES: only the byte window can cut this.
+	long := strings.Repeat("x", 300) + "\n"
+	out := termText(t, s, map[string]any{"cmd": "help", "bytes_limit": float64(80),
+		"lines_limit": float64(5000), "total_bytes_limit": float64(32768)})
+	if !strings.Contains(out, "bytes_limit=") {
+		t.Fatalf("the byte window cut and the notice does not name it:\n%s", out)
+	}
+	if strings.Contains(out, "lines_limit=") {
+		t.Errorf("the notice names a line window that did not cut, so the caller raises a\n"+
+			"number that was never the problem:\n%s", out)
+	}
+	_ = long
+
+	// And the other way round: a page whose line count is over the limit while its bytes
+	// fit. The count is what the notice has to name, and it has to name a number the caller
+	// can paste — not "a larger window".
+	page := strings.Repeat("line\n", 300)
+	capped, _, _, total, totalLines := capGeneratedCounted(page, termArgs{BytesLimit: 1 << 20, LinesLimit: 200})
+	if len(capped) >= len(page) {
+		t.Fatalf("the line window did not cut a 300-line page at lines_limit 200")
+	}
+	headers := map[string]string{}
+	noteTruncated(headers, 206, len(page)-len(capped), total, totalLines, termArgs{BytesLimit: 1 << 20, LinesLimit: 200})
+	note := headers["Truncated"]
+	if !strings.Contains(note, "lines_limit=300") {
+		t.Fatalf("the line window cut and the notice does not spell out the call that shows "+
+			"the rest:\n%s", note)
+	}
+	if strings.Contains(note, "bytes_limit=") {
+		t.Errorf("the notice raises the byte window that did not cut:\n%s", note)
+	}
+}

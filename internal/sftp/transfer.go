@@ -733,7 +733,7 @@ func (s *Client) ReplaceInFileReport(remotePath, oldText, newText string) (Repla
 		return ReplaceReport{}, fmt.Errorf("create temporary file: %w", err)
 	}
 
-	rep, replaceErr := streamReplace(src, dst, oldText, newText)
+	rep, replaceErr := StreamReplace(src, dst, oldText, newText)
 	writeErr := dst.Close()
 	// CLOSE BEFORE RENAMING OVER IT. An open handle does not block a rename on POSIX, and
 	// on Windows it blocks both the rename and the remove that follows it.
@@ -788,7 +788,20 @@ const lineCap = 200
 // boundary is the classic way a streaming replace silently misses its edit. The last
 // len(needle)-1 bytes of every read are carried into the next one and searched again;
 // everything before that carry has already been emitted, so it cannot hold an unseen match.
-func streamReplace(src io.Reader, dst io.Writer, oldText, newText string) (ReplaceReport, error) {
+// StreamReplace is "replace exactly one place", and it is EXPORTED BECAUSE IT IS ONE RULE
+// WITH TWO DOORS.
+//
+// `write <session> file <path> --op replace --old-text … --new-text …` is one of them. The
+// other is `edit ext <name> --old-text … --new-text …`, which edits a stored document that
+// lives in this process rather than behind SFTP. A caller who learned the rule from the
+// first must get the same answer from the second — exactly one match, zero and several both
+// refused — and the only way to guarantee that is to run the same code. A second
+// implementation of the same rule is a second place for it to drift, and the drift would be
+// invisible until someone relied on it.
+//
+// It takes an io.Reader because the SFTP door cannot assume a file fits in memory. The
+// document door hands it a bytes.Reader, which is the same function with no ceremony.
+func StreamReplace(src io.Reader, dst io.Writer, oldText, newText string) (ReplaceReport, error) {
 	needle := []byte(oldText)
 	if len(needle) == 0 {
 		return ReplaceReport{}, fmt.Errorf("old_text must not be empty")

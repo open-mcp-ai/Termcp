@@ -100,9 +100,7 @@ func TestRunRoutesToADeclaredDownstream(t *testing.T) {
 	})
 	s := newExtensionTestServer(t)
 
-	if got := termText(t, s, map[string]any{
-		"cmd": `create ext gw --target internal --url ` + d.srv.URL + ` --termcp-tool term`,
-	}); !strings.HasPrefix(got, "TERM/1 200") {
+	if got := createExtFromDoc(t, s, "gw", `target = "internal"`, `url = "`+d.srv.URL+`"`, `termcp_tool = "term"`); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", got)
 	}
 	if got := termText(t, s, map[string]any{"cmd": "open ext gw", "timeout": 15}); !strings.HasPrefix(got, "TERM/1 200") {
@@ -141,7 +139,7 @@ func TestADownstreams208ShortCircuitsTheOuterBranch(t *testing.T) {
 		return "TERM/1 208 Not Run\nError-Code: short_circuited\nHint: the branch was not taken\n\nnot run"
 	})
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{"cmd": `create ext gw --target internal --url ` + d.srv.URL + ` --termcp-tool term`})
+	createExtFromDoc(t, s, "gw", `target = "internal"`, `url = "`+d.srv.URL+`"`, `termcp_tool = "term"`)
 	termText(t, s, map[string]any{"cmd": "open ext gw", "timeout": 15})
 
 	reply := termText(t, s, map[string]any{"cmd": "run gw $1", "args": []any{"go"}, "timeout": 20})
@@ -160,7 +158,7 @@ func TestADownstreams208ShortCircuitsTheOuterBranch(t *testing.T) {
 func TestAnUndeclaredPeerIsNeverRoutedTo(t *testing.T) {
 	d := newTermcpDownstream(t, func(line, _ string) string { return "TERM/1 200 OK\n\nran " + line })
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{"cmd": `create ext plain --target internal --url ` + d.srv.URL})
+	createExtFromDoc(t, s, "plain", `target = "internal"`, `url = "`+d.srv.URL+`"`)
 	termText(t, s, map[string]any{"cmd": "open ext plain", "timeout": 15})
 
 	termText(t, s, map[string]any{"cmd": "run plain $1", "args": []any{"recall napcat"}, "timeout": 20})
@@ -178,7 +176,7 @@ func TestAnUndeclaredPeerIsNeverRoutedTo(t *testing.T) {
 func TestALoopStopsAtTheHopLimit(t *testing.T) {
 	d := newTermcpDownstream(t, func(line, _ string) string { return "TERM/1 200 OK\n\nok" })
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{"cmd": `create ext gw --target internal --url ` + d.srv.URL + ` --termcp-tool term`})
+	createExtFromDoc(t, s, "gw", `target = "internal"`, `url = "`+d.srv.URL+`"`, `termcp_tool = "term"`)
 	termText(t, s, map[string]any{"cmd": "open ext gw", "timeout": 15})
 
 	ctx := withHops(t.Context(), maxTermcpHops)
@@ -214,7 +212,7 @@ func TestANonEnvelopeAnswerIsForwardedNotParsed(t *testing.T) {
 		return "plain words, not an envelope"
 	})
 	s := newExtensionTestServer(t)
-	termText(t, s, map[string]any{"cmd": `create ext gw --target internal --url ` + d.srv.URL + ` --termcp-tool term`})
+	createExtFromDoc(t, s, "gw", `target = "internal"`, `url = "`+d.srv.URL+`"`, `termcp_tool = "term"`)
 	termText(t, s, map[string]any{"cmd": "open ext gw", "timeout": 15})
 
 	reply := termText(t, s, map[string]any{"cmd": "run gw $1", "args": []any{"hello"}, "timeout": 20})

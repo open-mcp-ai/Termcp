@@ -832,3 +832,55 @@ func TestThePlateInscriptionIsAWatermarkOutsideTheFlow(t *testing.T) {
 			"a rendering artefact on a neon plate")
 	}
 }
+
+// TestTheListDoesNotMoveUnderTheHand pins the two ways this panel moved a card
+// the reader had just acted on, because both were structural and both would
+// come back the moment somebody found the status order appealing again.
+//
+// The order was by runtime status — up, then one ask away, then trying, then
+// down, then parked — so pressing the switch on a running extension parked it
+// and a parked card belonged at the bottom: the card left from under the
+// pointer that had just pressed it. And every frame emptied the grid and rebuilt
+// every card, which threw away the pressed switch's node and its focus, and
+// collapsed a scrolled column to zero height for the instant the rebuild took.
+//
+// So: the order is the name, and a card is keyed by name and rebuilt only when
+// its own row changed.
+func TestTheListDoesNotMoveUnderTheHand(t *testing.T) {
+	src := readAssetLF(t, "static/js/extensions.js")
+	start := strings.Index(src, "function extRowOrder(a, b) {")
+	if start < 0 {
+		t.Fatal("extRowOrder is gone")
+	}
+	body := src[start:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	// The sort key is the name and nothing else. A second key means a status can
+	// reorder the list, which is exactly what the reader sees as "it jumped".
+	if strings.Contains(body, "status") {
+		t.Error("extRowOrder must sort by name only: any status key reorders the list when a card's " +
+			"state changes, which moves the card out from under the hand that changed it")
+	}
+	if !strings.Contains(body, "localeCompare") {
+		t.Error("extRowOrder must compare names")
+	}
+	if strings.Contains(src, "EXT_STATUS_ORDER") {
+		t.Error("the status order is back: it is the reason pressing Disable moved a card to the bottom")
+	}
+	// The cards are reused. The wipe is what emptied the scroll container and
+	// dropped the focused node on every frame.
+	if strings.Contains(src, "grid.innerHTML = ''") {
+		t.Error("the grid must not be emptied: rebuilding every card per frame drops the node the " +
+			"reader is holding and collapses a scrolled column to the top")
+	}
+	for _, want := range []string{
+		"var node = _extCards[name];",
+		"node._extSig !== sig",
+		"grid.insertBefore(node, want);",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the repaint must key cards by name and reorder in place; missing %q", want)
+		}
+	}
+}

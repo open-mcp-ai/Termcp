@@ -110,7 +110,7 @@ func TestTheGuideNamesBothPages(t *testing.T) {
 func TestEveryTopicPageExistsAndIsIndexed(t *testing.T) {
 	s := newTestServer(t)
 	index := termText(t, s, map[string]any{"cmd": "help"})
-	for _, name := range []string{"ui", "file", "cdp", "review", "events", "reply", "best-practices"} {
+	for _, name := range []string{"ui", "file", "cdp", "review", "events", "reply", "limits", "best-practices"} {
 		page := termText(t, s, map[string]any{"cmd": "help " + name})
 		if strings.Contains(page, "unknown directive") || len(strings.TrimSpace(page)) < 200 {
 			t.Errorf("help %s is not a page:\n%s", name, page)

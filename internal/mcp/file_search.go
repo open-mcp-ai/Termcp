@@ -88,7 +88,8 @@ func (t *searchTrailer) line() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %d file(s) under %s, depth %d; %d match(es)", t.files, t.root, t.depth, t.matches)
 	if t.capped {
-		fmt.Fprintf(&b, ", limit %d reached (raise --grep-limit or narrow with --glob)", maxSearchMatches)
+		fmt.Fprintf(&b, ", limit %d reached (narrow with --glob or --name; --grep-limit cannot go past %d)",
+			t.matches, maxSearchMatches)
 	}
 	if len(t.skipped) > 0 {
 		// NAMED, NOT COUNTED. "3 skipped" leaves the caller unable to tell a binary blob

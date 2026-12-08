@@ -69,7 +69,7 @@ func TestMcpHandshakeRunsOncePerHandle(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	for i := 0; i < 4; i++ {
-		out := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"jsonrpc":"2.0","id":1,"method":"tools/list"}`})
+		out := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`}})
 		if !strings.Contains(out, `"ok":true`) {
 			t.Fatalf("call %d did not reach the peer:\n%s", i, out)
 		}

@@ -26,7 +26,22 @@ type extState struct {
 	target  string
 
 	data atomic.Pointer[extStateData]
+
+	// asked records that a reconcile has been requested for this state, so the first
+	// reader of a template nobody has looked at can ask for one exactly once.
+	//
+	// A COUNTER OF ASKS WOULD BE A LOCK; this is a one-way latch, and the only thing it
+	// protects is "do not enqueue the same name twice".
+	asked atomic.Bool
 }
+
+// askOnce claims the right to request a reconcile for this state, and reports whether
+// this caller is the one that got it.
+func (st *extState) askOnce() bool { return st.asked.CompareAndSwap(false, true) }
+
+// answered records that the reconciler has read this template and established a state
+// for it, so a later reader does not enqueue a second pass for what is already done.
+func (st *extState) answered() { st.asked.Store(true) }
 
 type extStateData struct {
 	status    string
@@ -49,6 +64,21 @@ type extStateData struct {
 	lazy      bool
 	idleLimit time.Duration
 	lastUse   time.Time
+
+	// stopped is "a person pressed Stop just now", and it is RUNTIME ONLY: it is
+	// not a file, it does not survive a restart, and the next ASK clears it (Acquire,
+	// Retry, or the switch coming back on) — an edit does not, because an author
+	// fixing a typo did not ask for anything to run. It is a third thing beside the
+	// two that already exist, and the three are not variants of one another:
+	//
+	//   - enabled = false in state.toml is PERSISTENT and covers every host: the
+	//     extension holds nothing and nothing may ask for it.
+	//   - Release is the caller giving its own instance back; the reconciler is free
+	//     to bring the extension up again the moment somebody asks.
+	//   - stopped is this session saying "keep it down" — the reconciler's walk must
+	//     not start it, which is the one thing Release cannot express for a resident
+	//     or forwarding extension, because that walk is exactly what brings it back.
+	stopped bool
 
 	// restarts counts the times this extension came back up AFTER going down, and
 	// downSince marks that it is currently down (issue #325). Counting recoveries
@@ -152,6 +182,22 @@ func (st *extState) setLazy(lazy bool, limit time.Duration) {
 	st.update(func(d *extStateData) { d.lazy, d.idleLimit = lazy, limit })
 }
 
+// setStopped records "a person pressed Stop", which the walk reads to decide whether
+// it may start this extension. It is cleared by every ask, so Stop is a pause rather
+// than a second switch.
+func (st *extState) setStopped(v bool) {
+	st.update(func(d *extStateData) { d.stopped = v })
+}
+
+// isStopped reports whether a person asked for this extension to stay down.
+func (st *extState) isStopped() bool { return st.load().stopped }
+
+// clearStopped is the ask undoing a Stop: a caller that wants this extension now
+// outranks the pause, and the walk is free to bring it up again.
+func (st *extState) clearStopped() {
+	st.update(func(d *extStateData) { d.stopped = false })
+}
+
 // setIdleLimit records the window without touching anything else, for the calls
 // that arrive before the first walk has run (an Acquire on a cold daemon).
 func (st *extState) setIdleLimit(limit time.Duration) {
@@ -213,13 +259,7 @@ func (st *extState) renewSession(sessionID string) bool {
 		}
 		matched = true
 		d.lastUse = now
-		// A SNAPSHOT'S ELEMENTS ARE VALUES: the lastUse of a matching instance is
-		// written by replacing it, never by mutating shared memory.
-		for i := range d.extra {
-			if d.extra[i].sessionID == sessionID {
-				d.extra[i].lastUse = now
-			}
-		}
+		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.sessionID == sessionID }, now)
 	})
 	return matched
 }
@@ -244,6 +284,21 @@ func (st *extState) changed(ext *Extension) bool {
 			return true
 		}
 	}
+}
+
+// pending reports whether the document on disk differs from the one this extension was
+// last brought up from, WITHOUT recording the new one.
+//
+// changed() cannot answer this question: it consumes the change as it reports it, which is
+// right for the walk (the next pass must not rebuild twice) and wrong for a reader asking
+// "is anything waiting to be applied". A caller that used changed() to find out would
+// silently clear the pending state it was asking about.
+//
+// AN EMPTY FINGERPRINT MEANS NOTHING HAS BEEN APPLIED YET, so there is nothing pending —
+// an extension that has never started has no old configuration to be out of date with.
+func (st *extState) pending(ext *Extension) bool {
+	cur := st.load()
+	return cur.fingerprint != "" && cur.fingerprint != fingerprint(ext)
 }
 
 // fingerprint summarizes the template as a comparable string. The target and the
@@ -399,16 +454,40 @@ func (st *extState) renew(shellID string) bool {
 	now := time.Now()
 	matched := false
 	st.update(func(d *extStateData) {
-		for i := range d.extra {
-			if d.extra[i].shellID == shellID {
-				d.extra[i].lastUse = now
-				d.lastUse = now
-				matched = true
-				return
+		found := false
+		for _, ex := range d.extra {
+			if ex.shellID == shellID {
+				found = true
+				break
 			}
 		}
+		if !found {
+			return
+		}
+		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.shellID == shellID }, now)
+		d.lastUse = now
+		matched = true
 	})
 	return matched
+}
+
+// stampUse returns the instances with the matching ones stamped, as a NEW slice.
+//
+// A NEW SLICE, NOT AN ELEMENT WRITE. update() copies the record but not the array behind
+// it, so writing d.extra[i] in place changes memory a snapshot another goroutine is
+// reading — a real data race, measured by the detector, between a tool call renewing its
+// instance and a status read folding the same one. The comment here used to claim the
+// elements were replaced rather than mutated; the code did the opposite, and the claim was
+// what made it look checked.
+func stampUse(src []extraChannel, keep func(extraChannel) bool, now time.Time) []extraChannel {
+	out := make([]extraChannel, len(src))
+	copy(out, src)
+	for i := range out {
+		if keep(out[i]) {
+			out[i].lastUse = now
+		}
+	}
+	return out
 }
 
 // dropExtra forgets one instance and reports whether it had it.
@@ -953,6 +1032,7 @@ func (st *extState) snapshot() Status {
 		ShellID:   d.shellID,
 		Lazy:      d.lazy,
 		Instances: len(d.extra),
+		Stopped:   d.stopped,
 	}
 	// THE CHANNEL REPORTED IS ONE THE CALLER CAN DRIVE. For a template with its own
 	// channel that is the reconciler's; for an on-demand extension it is the instance

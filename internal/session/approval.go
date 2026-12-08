@@ -271,7 +271,7 @@ func (st *approvalState) scopeList() []approval.Kind {
 // ApprovalQueue returns the active queue, or nil when approval mode is off.
 // Callers use it to submit, list, and decide requests.
 func (s *Session) ApprovalQueue() *approval.Queue {
-		if st := s.approval.Load(); st != nil {
+	if st := s.approval.Load(); st != nil {
 		return st.queue
 	}
 	// A disabled or closed session retains its closed queue so readers can observe

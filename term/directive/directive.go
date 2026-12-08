@@ -228,7 +228,9 @@ type Op struct {
 	// mode. These flags must come last: a known flag after one is refused.
 	RestValue []string
 	// PayloadSpan is how a reference inside this directive's payload reaches its
-	// destination. The zero value (SpanCommandLine) is the ordinary case.
+	// destination. An unset value reads as SpanCommandLine (the ordinary case) for
+	// insertion, but a `PayloadType: PayloadVar` verb that leaves it unset gets the
+	// STRICT reading — see SpanUnset.
 	//
 	// ONE FIELD, NOT TWO FLAGS. It was a pair of booleans (PerWordRaw, FramePayload)
 	// and every reader had to know which won when both were set — a question the
@@ -236,6 +238,24 @@ type Op struct {
 	// construction: a payload is read by a shell (quoting applies), by an argv parser
 	// (whole words apply), or by a protocol peer (nothing shell-side applies).
 	PayloadSpan SpanMode
+	// TableIsPayload says a verb with NO reference in cmd takes its payload from the
+	// argument table as a whole: `cmd: "round"` with `args: {q:…, a:…, t:[…]}` is
+	// one round, and `cmd: "call s1:0"` with an object table is one frame.
+	//
+	// IT IS DECLARED, AND IT IS NARROW ON PURPOSE. The shape it enables is
+	// irreversible in one direction: a verb that treats its arguments as the payload
+	// WRITES THEM TO ITS DESTINATION, so a caller that meant "these are the flags"
+	// gets its arguments stored as prose. Only a verb whose payload is a document —
+	// a frame, a round, a patch — can declare it. A verb whose payload is a shell line
+	// cannot: there the arguments would become the command.
+	//
+	// It used to be inferred from `PayloadSpan == SpanVerbatim`, which was wrong in
+	// both directions: it opened the route to every verb that happened to declare a
+	// verbatim payload (a reason that has nothing to do with taking a table), and it
+	// hid the route from a data verb that declared no span at all. Two unrelated
+	// questions were sharing one answer — the same shape as the PayloadVar/Span pair
+	// that swallowed `$MISSING`.
+	TableIsPayload bool
 	// AlsoKnownAs lists extra spellings that resolve to this directive.
 	//
 	// They exist for the names a caller reaches for before reading `help` — the
@@ -474,7 +494,13 @@ type Error struct {
 	// It rides as a header because the body is the most specific sentence that can be
 	// said about THIS call, and an action under it competes with that sentence (the same
 	// reason Example is a header — see term.go's parseErrorSlot).
-	Hint string
+	//
+	// NoExample suppresses that header for a refusal that already names its own shape:
+	// a caller reading a prompt-argument refusal was handed `get a1f3:1 file app.log`
+	// underneath it, which is a different verb's example.
+	NoExample bool
+	NoUsage   bool
+	Hint      string
 	// Rest is the statement after Op, verbatim, so a caller-defined directive can
 	// be re-parsed once its meaning is known.
 	Rest string

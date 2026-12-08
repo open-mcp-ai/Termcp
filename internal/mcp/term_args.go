@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-mcp-ai/termcp/term"
 	"github.com/open-mcp-ai/termcp/term/directive"
 )
 
@@ -316,7 +317,7 @@ var termArgDecls = []termArgDecl{
 		Name:    "args",
 		Kind:    argValues,
 		Desc:    "Values for $1…/$NAME; cmd holds only the reference.",
-		DocNote: "The values for references in `cmd`, in either of the two shapes the substitution engine has: an **array** is positional (`$1`, `$2`, …; 1-based, `$0` refused, `${10}` for ten or more) and an **object** is named (`$NAME`), which is what carries a JSON frame without writing it as a quoted string — `call s1:0 $FRAME` with `args: {\"FRAME\": {\"jsonrpc\":\"2.0\",\"method\":\"ping\"}}`. A digit-only key is refused: `$1` is positional, so `args: {\"1\": …}` would name something no reference can reach. **A string is sent verbatim; every other JSON value is sent as its compact JSON text** (`{\"a\": 1}` → `{\"a\":1}`, `3` → `3`, `true` → `true`). Nothing quotes or escapes a string — if you want one word, write the quotes inside the value. The reference must BE the payload: the value is the shell line and cmd is DSL, so a reference beside other shell text is refused rather than guessed at. EVERY value must be referenced by cmd, and a name may appear in `args`, `vars` or `secrets` but never twice: a value nothing names is refused before anything runs, because a dropped argument is invisible in the reply. **These values ARE recorded in the server log** — as is anything typed literally into `cmd`. A password or a token belongs in `secrets`",
+		DocNote: "The values for references in `cmd`, in either of the two shapes the substitution engine has: an **array** is positional (`$1`, `$2`, …; 1-based, `$0` refused, `${10}` for ten or more) and an **object** is named (`$NAME`), which is what carries a JSON frame without writing it as a quoted string — `call s1:0 $FRAME` with `args: {\"FRAME\": {\"jsonrpc\":\"2.0\",\"method\":\"ping\"}}`. A digit-only key is refused: `$1` is positional, so `args: {\"1\": …}` would name something no reference can reach. **A string is sent verbatim; every other JSON value is sent as its compact JSON text** (`{\"a\": 1}` → `{\"a\":1}`, `3` → `3`, `true` → `true`). Nothing quotes or escapes a string — if you want one word, write the quotes inside the value. The reference must BE the payload: the value is the shell line and cmd is DSL, so a reference beside other shell text is refused rather than guessed at. EVERY value must be referenced by cmd — WITH ONE EXCEPTION THAT IS THE COMMON CASE: a `call` that writes no `$` at all takes the whole table AS the frame, key for key, because there the table is not an argument list waiting to be named, it is the request. Anywhere else a value nothing names is refused before anything runs, because a dropped argument is invisible in the reply. A name may appear in `args`, `vars` or `secrets` but never twice. **These values ARE recorded in the server log** — as is anything typed literally into `cmd`. A password or a token belongs in `secrets`",
 		Def:     nil,
 		DefText: "",
 	},
@@ -493,205 +494,24 @@ func parseTermArgs(args map[string]any) (termArgs, *directive.Error) {
 		return termArgs{}, &directive.Error{Msg: "content:false with structured_content:false asks for a reply that carries no bytes at all: both projections are declined. Send `structured_content:true` for the JSON form alone, or leave `content` on"}
 	}
 	w.NoText = !content
-	vars, derr := readNamedArg(args, "vars", true)
+	// THE SUBSTITUTION TABLE IS THE PROTOCOL'S, so it is read by the protocol package
+	// (`term.ReadBag`): which shapes `args` accepts, what text a value becomes, and
+	// which values are still the types the caller sent are rules about what a `$`
+	// reference means, not about this server. A boundary copy of them would drift
+	// from the one an embedder gets.
+	bag, derr := term.ReadBag(args)
 	if derr != nil {
 		return termArgs{}, derr
 	}
-	secrets, derr := readNamedArg(args, "secrets", false)
-	if derr != nil {
-		return termArgs{}, derr
-	}
-	named, derr := mergeNamed(vars, secrets, "vars", "secrets")
-	if derr != nil {
-		return termArgs{}, derr
-	}
-	w.Vars = named
-	w.Secrets = secrets
-	posArgs, argNames, derr := readArgsArg(args)
-	if derr != nil {
-		return termArgs{}, derr
-	}
-	w.Args = posArgs
-	if len(argNames) > 0 {
-		// THE OBJECT FORM JOINS THE SAME TABLE as vars, so "one reference, one value"
-		// stays one rule: a name defined in two places is refused here rather than
-		// silently resolved by whichever table was read last.
-		merged, derr := mergeNamed(argNames, w.Vars, "args", "vars/secrets")
-		if derr != nil {
-			return termArgs{}, derr
-		}
-		w.Vars = merged
-	}
+	w.Vars = bag.Named
+	w.Secrets = bag.Secrets
+	// THE SAME VALUES, KEPT AS TYPES. TakeFrame re-encodes this table into a frame, and
+	// text has already lost the difference between the string "2.0" and the number 2.0
+	// (see term.Bag.Raw). Secrets are left out: a secret is a string by definition, and
+	// a frame is not where one belongs.
+	w.RawVars = bag.Raw
+	w.Args = bag.Pos
 	return w, nil
-}
-
-// readArgsArg reads the positional values.
-//
-// A BARE STRING IS STILL REFUSED: `args: "pwd"` and `args: ["pwd"]` would then be the
-// same request spelled two ways, and a caller that wrote a shell-looking string would
-// never learn that its quoting reached the server as data.
-//
-// TWO SHAPES, ONE MECHANISM. An array is positional ($1, $2, …) and an object is named
-// ($NAME) — the same two halves the substitution engine already has, and the reason the
-// object exists at all: `call s1:0 $FRAME` with `args: {"FRAME": {...}}` carries a JSON
-// frame as the object it is, where the array form made the caller write that frame as a
-// quoted string inside cmd and get the quoting wrong. A digit-only key is refused
-// because `$1` is positional: the entry would name something no reference can reach.
-//
-// A STRING IS VERBATIM, EVERYTHING ELSE IS JSON. That one line is the whole rule, and
-// it is what keeps this from guessing: a string is the bytes the caller sent (unchanged
-// from before, quotes included), and `{"a": 1}`, `3`, `true` are their compact JSON
-// spellings — the value the caller wrote, in the form the reference needs.
-func readArgsArg(args map[string]any) ([]string, map[string]string, *directive.Error) {
-	raw, present := args["args"]
-	if !present || raw == nil {
-		return nil, nil, nil
-	}
-	switch v := raw.(type) {
-	case []any:
-		out := make([]string, len(v))
-		for i, e := range v {
-			s, derr := valueText(e)
-			if derr != nil {
-				return nil, nil, &directive.Error{Msg: "args[" + strconv.Itoa(i) + "]: " + derr.Msg}
-			}
-			out[i] = s
-		}
-		return out, nil, nil
-	case map[string]any:
-		out := make(map[string]string, len(v))
-		for k, e := range v {
-			if isPositionalName(k) {
-				return nil, nil, &directive.Error{Msg: "args key " + strconv.Quote(k) + " looks positional: " +
-					"`$" + k + "` is the " + k + "th value of an ar" + "ray, so this entry would name something no " +
-					"reference can reach. Put positional values in a list (`args: [\"first\", \"second\"]`), or " +
-					"give this one a name (`args: {\"row\": …}`)"}
-			}
-			s, derr := valueText(e)
-			if derr != nil {
-				return nil, nil, &directive.Error{Msg: "args[" + strconv.Quote(k) + "]: " + derr.Msg}
-			}
-			out[k] = s
-		}
-		return nil, out, nil
-	}
-	return nil, nil, &directive.Error{Msg: "args must be a list of values (positional: $1, $2, …) or an object of " +
-		"values by name (named: $NAME), got " + typeNameOf(raw) + "; write it as [\"first\", \"second\"] or " +
-		"{\"FRAME\": {…}}"}
-}
-
-// valueText renders one argument value as the text a reference expands to.
-//
-// A string is the text itself. Every other JSON value goes through json.Marshal, which
-// is both the compact spelling and the one the caller wrote: nothing here reorders a
-// map, adds whitespace or stringifies a number by hand.
-func valueText(v any) (string, *directive.Error) {
-	if s, ok := v.(string); ok {
-		return s, nil
-	}
-	// ORDER IS NOT THE CALLER'S, and that is fine: encoding/json sorts object keys, so
-	// the text is deterministic even though the object arrived through a JSON parse that
-	// had no order to keep — and JSON object order is not significant to the peer either.
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return "", &directive.Error{Msg: "value cannot be written as JSON: " + err.Error()}
-	}
-	return string(raw), nil
-}
-
-// isPositionalName reports whether a name is also a positional reference number.
-func isPositionalName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// readNamedArg reads one named-value dictionary: vars or secrets.
-//
-// The two are the same mechanism with one difference — where the values are RECORDED
-// — so one function reads both and they are merged into a single substitution table.
-// Keeping the reader single is what stops the two tables from drifting apart in what
-// they accept: a rule added for one would otherwise have to be remembered for the
-// other (issue #161 P0-1).
-//
-// Keys must be strings, and the value rule is the argument's:
-//
-//   - `vars` takes the same values `args` does (allowValues): a string verbatim,
-//     anything else as its compact JSON. A frame is one object either way, and
-//     refusing it in this spelling only taught the caller to hand-escape JSON.
-//   - `secrets` stays string-only. A credential is text; accepting an object there
-//     would be accepting a shape nothing needs and inviting a log line that says
-//     "<map>" where a value was meant.
-//
-// An empty or absent table is nil, which ParseWithSubst reads as "substitute nothing".
-func readNamedArg(args map[string]any, name string, allowValues bool) (map[string]string, *directive.Error) {
-	raw, present := args[name]
-	if !present || raw == nil {
-		return nil, nil
-	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		return nil, &directive.Error{Msg: name + " must be an object of name: value pairs, got " + typeNameOf(raw)}
-	}
-	out := make(map[string]string, len(obj))
-	for k, v := range obj {
-		if k == "" {
-			return nil, &directive.Error{Msg: name + " has an entry with an empty name; every key must name the variable it fills"}
-		}
-		if !allowValues {
-			s, isString := v.(string)
-			if !isString {
-				return nil, &directive.Error{Msg: name + "[" + k + "] must be a string, got " + typeNameOf(v)}
-			}
-			out[k] = s
-			continue
-		}
-		s, derr := valueText(v)
-		if derr != nil {
-			return nil, &directive.Error{Msg: name + "[" + k + "]: " + derr.Msg}
-		}
-		out[k] = s
-	}
-	return out, nil
-}
-
-// mergeNamed folds secrets into the table that expands `$NAME`.
-//
-// ONE TABLE, TWO RECORDS. Which table a name came from changes nothing about the
-// substitution — a `$NAME` is a `$NAME` — and only the log tells them apart. A name
-// defined in both is refused rather than resolved by precedence: the caller wrote two
-// values for one reference, and any rule picked here would be a silent choice between
-// them.
-func mergeNamed(first, second map[string]string, firstName, secondName string) (map[string]string, *directive.Error) {
-	// THE NAMES ARE ARGUMENTS so the refusal can say which two tables collided: the same
-	// rule covers vars+secrets and the named form of args, and a message that named the
-	// wrong pair would send the caller to edit the table it did not duplicate.
-	for name := range second {
-		if _, both := first[name]; both {
-			return nil, &directive.Error{Msg: "the name " + name + " is defined in both " + firstName + " and " +
-				secondName + "; a reference has one value, so put it in the table whose record you want"}
-		}
-	}
-	if len(second) == 0 {
-		return first, nil
-	}
-	if len(first) == 0 {
-		return second, nil
-	}
-	out := make(map[string]string, len(first)+len(second))
-	for k, v := range first {
-		out[k] = v
-	}
-	for k, v := range second {
-		out[k] = v
-	}
-	return out, nil
 }
 
 // readNumberArg fills dst with the argument's value, its declared default when the
@@ -708,7 +528,7 @@ func readNumberArg(args map[string]any, name string, dst *float64) *directive.Er
 	}
 	v, ok := asFloat(raw)
 	if !ok {
-		return &directive.Error{Msg: name + " must be a number, got " + typeNameOf(raw)}
+		return &directive.Error{Msg: name + " must be a number, got " + term.ValueKind(raw)}
 	}
 	if lo, ok := boundValue(d.Min); ok && v < lo {
 		return &directive.Error{Msg: name + " must be >= " + numText(lo) + ", got " + numText(v) + noteSuffix(d.BoundNote)}
@@ -731,7 +551,7 @@ func readEnumArg(args map[string]any, name string, dst *string) *directive.Error
 	}
 	s, ok := raw.(string)
 	if !ok {
-		return &directive.Error{Msg: name + " must be a string, got " + typeNameOf(raw)}
+		return &directive.Error{Msg: name + " must be a string, got " + term.ValueKind(raw)}
 	}
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" {
@@ -759,7 +579,7 @@ func readBoolArg(args map[string]any, name string, dst *bool) *directive.Error {
 	}
 	b, ok := raw.(bool)
 	if !ok {
-		return &directive.Error{Msg: name + " must be true or false, got " + typeNameOf(raw)}
+		return &directive.Error{Msg: name + " must be true or false, got " + term.ValueKind(raw)}
 	}
 	*dst = b
 	return nil
@@ -783,21 +603,6 @@ func asFloat(raw any) (float64, bool) {
 		return v, err == nil
 	}
 	return 0, false
-}
-
-// typeNameOf names what the caller actually sent, so the error is actionable.
-func typeNameOf(raw any) string {
-	switch raw.(type) {
-	case string:
-		return "a string"
-	case bool:
-		return "a boolean"
-	case []any:
-		return "an array"
-	case map[string]any:
-		return "an object"
-	}
-	return fmt.Sprintf("%T", raw)
 }
 
 // noteSuffix appends a bound's explanation, if it has one.

@@ -123,11 +123,11 @@ func TestATermcpToolDeclarationIsVerifiedNotTrusted(t *testing.T) {
 			defer upstream.Close()
 			s := newExtensionTestServer(t)
 
-			create := `create ext downstream --target internal --url ` + upstream.URL
+			lines := []string{`target = "internal"`, `url = "` + upstream.URL + `"`}
 			if tc.tool != "" {
-				create += ` --termcp-tool ` + tc.tool
+				lines = append(lines, `termcp_tool = "`+tc.tool+`"`)
 			}
-			if got := termText(t, s, map[string]any{"cmd": create}); !strings.HasPrefix(got, "TERM/1 200") {
+			if got := createExtFromDoc(t, s, "downstream", lines...); !strings.HasPrefix(got, "TERM/1 200") {
 				t.Fatalf("create ext failed:\n%s", got)
 			}
 			opened := termText(t, s, map[string]any{"cmd": "open ext downstream", "timeout": 15})

@@ -268,8 +268,11 @@ func TestTheDockBatchCloseArchivesAndDoesNotDelete(t *testing.T) {
 		t.Fatal("could not delimit dockCloseEntries")
 	}
 	body := shell[start : start+end]
-	if !strings.Contains(body, "archiveSessionById(") {
-		t.Error("the batch close must archive through archiveSessionById")
+	if !strings.Contains(body, "/terminate") {
+		t.Error("the batch close must archive through the terminate route (POST /terminate keeps the transcript)")
+	}
+	if !strings.Contains(body, "toStop.map(encodeURIComponent).join(',')") {
+		t.Error("the batch close must terminate the whole selection in one request")
 	}
 	if strings.Contains(body, "deleteSessionById(") {
 		t.Error("the batch close must not delete: the archive column is where erasing lives")
@@ -323,7 +326,7 @@ func TestTheCloseDialogCountsEveryEntryItWillClose(t *testing.T) {
 	/* The slice includes the comment above the branch, which mentions
 	   `_placeholder` by name while explaining why it is gone. Only the CODE matters,
 	   so the condition line is what gets checked. */
-	cond := between(t, act, "if (entry.sid", "{")
+	cond := between(t, act, "if (entry.sid", ";")
 	if cond == "" {
 		t.Fatal("the close action's condition is gone")
 	}
@@ -410,6 +413,7 @@ const sandbox = {
   stripSessionPrefix: s => s,
   __confirm: null,      // { count, danger } captured from the dialog
   __archived: [],       // session ids POSTed to /terminate
+  __requests: [],       // one entry per HTTP request, so the batch can be counted
   __closed: [],         // windows dropped
   __toasts: [],
   showCopyToast(m) { sandbox.__toasts.push(m); },
@@ -428,8 +432,15 @@ const sandbox = {
   },
   _dockBatch: { setMode() {} },
   fetch: (url) => {
-    sandbox.__archived.push(String(url));
-    return Promise.resolve({ ok: true, status: 204, text: () => Promise.resolve('') });
+    const raw = String(url).split('/api/sessions/')[1].replace('/terminate', '');
+    const ids = decodeURIComponent(raw).split(',');
+    sandbox.__requests.push(String(url));
+    ids.forEach(id => sandbox.__archived.push(id));
+    return Promise.resolve({
+      ok: true, status: 200,
+      json: () => Promise.resolve({ results: ids.map(id => ({ id, ok: true })) }),
+      text: () => Promise.resolve(''),
+    });
   },
 };
 vm.createContext(sandbox);
@@ -461,6 +472,7 @@ async function run(name, tabs, snap) {
   sandbox.__tabs = tabs;
   sandbox.__confirm = null;
   sandbox.__archived = [];
+  sandbox.__requests = [];
   sandbox.__closed = [];
   sandbox.__toasts = [];
   snap();
@@ -469,6 +481,7 @@ async function run(name, tabs, snap) {
   // The action runs on a promise chain; let it settle.
   await new Promise(r => setTimeout(r, 50));
   return {
+    requests: sandbox.__requests.length,
     announced: sandbox.__confirm && sandbox.__confirm.message,
     danger: sandbox.__confirm && sandbox.__confirm.danger,
     archived: sandbox.__archived.map(u => u.replace('/api/sessions/', '').replace('/terminate', '')),
@@ -484,6 +497,7 @@ async function run(name, tabs, snap) {
     tab('sess:b', windowEntry('sess:b', 'b')),
   ], () => liveSnap(['a', 'b']));
   check('two live windows: stops both', r.archived, ['a', 'b']);
+  check('two live windows: in ONE request', r.requests, 1);
   check('two live windows: drops both', r.closed, ['w-sess:a', 'w-sess:b']);
   check('two live windows: announces the window count', r.announced, 'dock.close.msg.live.other#2');
   check('two live windows: the dialog is marked destructive', r.danger, true);
@@ -526,6 +540,7 @@ async function run(name, tabs, snap) {
     tab('sess:p2', windowEntry('sess:p2', 'p2', { _placeholder: true })),
   ], () => liveSnap(['p1', 'p2']));
   check('connecting batch: both stopped', r.archived, ['p1', 'p2']);
+  check('connecting batch: in ONE request', r.requests, 1);
   check('connecting batch: the dialog warns about stopping sessions', r.danger, true);
   check('connecting batch: announces the tab count', r.announced, 'dock.close.msg.live.other#2');
 

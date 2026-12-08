@@ -62,30 +62,118 @@ var flagSummaries = map[string]map[string]string{
 		"frame":    "read one JSON-RPC frame; advances only when the frame was complete (valueless)",
 		"since":    "on a peer: the frame history after N — does not consume",
 		"at":       "page inside one frame, named by its number",
-		"offset":   "byte offset inside the frame named by --at",
-		"bytes":    "page size for --at (4 KB default)",
+		"offset":   "where to start: a file read's bytes, or the frame named by --at",
+		"bytes":    "how many bytes this call reads: the frame paged by --at (4 KB default), a file read, or a pipe source",
 		"reader":   "registered reader id to consume from; keeps its own cursor independent of the default reader",
 		"mode":     "on a file read: text (default), hex for bytes, or file to download to --local-path",
 		"local-path": "on a download: where the bytes land, on THIS machine; only with --mode file. `write` refuses it — " +
 			"bytes going in come from --data or a pipeline",
 		"wait":    "spend the whole timeout on an empty window instead of ending it when the stream goes quiet (valueless)",
-		"verify":  "read the bytes back and compare their sha256 to what was written",
-		"depth":   "on a directory read: levels to walk, 1 by default and 5 at most; a SEARCH defaults to 5",
-		"limit":   "on a directory read: entries to return, 200 by default and 2000 at most",
+		"depth":   "on a directory read: levels to walk, 1 by default; a SEARCH walks 5 and stops at 10",
+		"limit":   "on a directory read: entries to return, 200 by default",
 		"name":    "search FILE NAMES: a glob matched against the base name at any depth (`*.log`)",
 		"glob":    "limit which files --grep searches (`*.go`); a pattern with `/` matches the full path",
 		"context": "lines kept around each match, like grep -C: 0 by default and 5 at most",
+	},
+	// THE PROFILE FIELDS ARE SHARED BETWEEN create AND edit, so their tables are empty on
+	// purpose: every flag is answered from sharedFlagSummaries below, and marking the verb
+	// as migrated is what makes `help create` print a table instead of a bare name list.
+	"create": {},
+	"edit":   {},
+	// write's own table. It holds --verify because that is the verb that accepts it: the
+	// line lived under `read`, where a caller looking for "did my bytes land" would never
+	// find it and `help read` advertised a flag it refuses.
+	//
+	// EVERY OTHER FLAG IS ANSWERED HERE TOO, and that is a correction: the table used to
+	// hold --verify alone, so `help write` printed eleven flags with a blank beside each
+	// one — the reply said nothing where a caller was asking what to type. Two of the
+	// blanks were worse than blank: --mode and --op were answered from the shared table
+	// with their `read` and `create` meanings ("pipe (a program), pty (a terminal)" and
+	// "`create <session> file`: link"), describing a verb this one is not.
+	"write": {
+		"verify":    "read the bytes back and compare their sha256 to what was written",
+		"data":      "the bytes to write; escaped, or @<local file> to read them from disk",
+		"mode":      "how --data is decoded: text (default), hex, or base64",
+		"offset":    "where in the file to start writing",
+		"length":    "how many bytes to write from --data",
+		"size":      "with --op truncate: the size to cut the file to",
+		"uid":       "with --op chown: the owner to set",
+		"gid":       "with --op chown: the group to set",
+		"atime":     "with --op chtimes: the access time",
+		"mtime":     "with --op chtimes: the modification time",
+		"op":        "what to do instead of writing bytes: chmod, chown, chtimes, truncate, statvfs or replace",
+		"old-text":  "with --op replace: the text to find; must match EXACTLY once, or nothing is written",
+		"new-text":  "with --op replace: what --old-text becomes; an empty value deletes the match",
+		"recursive": "with --data @dir: write a whole directory tree, up to the declared caps",
+		"dry-run":   "answer what the call would do, and do nothing (valueless)",
+		"local-path": "REFUSED here by name: bytes going IN come from --data or a pipeline. " +
+			"It is `read --mode file`'s flag, and calling it an unknown flag would send a " +
+			"caller looking for a typo instead of at the rule",
 	},
 }
 
 // FlagSummary returns the one-line summary for one flag of one verb, if it has one.
 func FlagSummary(op, flag string) (string, bool) {
-	byFlag, ok := flagSummaries[op]
-	if !ok {
-		return "", false
+	if byFlag, ok := flagSummaries[op]; ok {
+		if line, ok := byFlag[flag]; ok {
+			return line, true
+		}
 	}
-	line, ok := byFlag[flag]
+	line, ok := sharedFlagSummaries[flag]
 	return line, ok
+}
+
+// sharedFlagSummaries is the table for flags that mean the same thing on more than one
+// verb. `create` and `edit` take the same forty profile fields — a host's `--jump-host`
+// does not change meaning because the entry already existed — and two copies of forty
+// lines is the kind of duplication that ends with one of them being wrong.
+//
+// A VERB'S OWN TABLE STILL WINS, so a verb that means something else by a shared name
+// (`read --grep`, `open --target`) keeps its own line. A verb renders this table only
+// after it has been marked as migrated (an entry in flagSummaries), which is why `create`
+// and `edit` have empty ones.
+var sharedFlagSummaries = map[string]string{
+	// a host profile
+	"name":                 "what it is called: letters, digits, `_` and `-`, up to 64 bytes",
+	"host":                 "address or name of the machine to dial",
+	"user":                 "login user on that machine",
+	"port":                 "SSH port (22 when unset)",
+	"password":             "login password; write-only, never echoed back by ls or get",
+	"private-key":          "key file on THIS machine to authenticate with",
+	"key-passphrase":       "passphrase for --private-key; write-only",
+	"trust-unknown-host":   "accept a host key on first sight (valueless). Without it an unknown key is refused",
+	"known-hosts":          "a known_hosts file to verify the host key against",
+	"dial-timeout-seconds": "how long to wait for the connection and handshake",
+	"proxy":                "SOCKS5 proxy URL to dial the SSH connection through",
+	"description":          "free text for the person reading the host list",
+	"default-shell":        "shell to assume for channels on this host",
+	"default-mode":         "pty or pipe for channels on this host",
+	"default-approval":     "start sessions here with Review on (valueless)",
+	"source":               "copy an existing profile: --source prod --name staging",
+	// a bastion
+	"jump-host":           "a bastion in front of the target; deeper hops exist only in the file shape",
+	"jump-user":           "login user on the bastion",
+	"jump-port":           "SSH port on the bastion",
+	"jump-password":       "password on the bastion; write-only",
+	"jump-private-key":    "key file for the bastion",
+	"jump-key-passphrase": "passphrase for --jump-private-key; write-only",
+	// an extension
+	//
+	// THE FIELD FLAGS ARE NOT HERE ANY MORE, and their absence is the record: --command,
+	// --allow, --resident and the rest were deleted when the extension became a document,
+	// and a summary line for a flag no verb accepts describes something that cannot be typed.
+	// The same names live on as TOML keys, documented in `help ext --all`, which is where a
+	// caller writing a document looks.
+	"target":   "the connection everything it does travels through; internal = this machine",
+	"mode":     "pipe (a program), pty (a terminal), or a template's own shape",
+	"template": "the TOML a repository ships, holes and all; --values fills them",
+	"values":   "JSON that fills the template's holes; replacing the template keeps them",
+	"apply":    "edit ext: re-read the document and make reality match it (valueless)",
+	"old-text": "edit ext: the text to find in the document; must match EXACTLY once, or nothing is written",
+	"new-text": "edit ext: what --old-text becomes; an empty value deletes the match",
+	// the file shapes
+	"op":        "`create <session> file`: link, and nothing else (mkdir is the default action)",
+	"link-path": "create <session> file --op link: the link being made",
 }
 
 // HasSummaries reports whether a verb has a summary table at all, which is the
@@ -99,17 +187,19 @@ func HasSummaries(op string) bool {
 // separate from the table because an example is not a flag and does not belong in a
 // column of them.
 var summaryExamples = map[string]string{
-	"read":    "read a1f3:1 --grep 'error|fail' --tail 5        # the last 5 failures, with line numbers",
-	"run":     `run a1f3:1 $1                                 # one line, one wait; args: ["ls -la"]`,
-	"input":   `input a1f3:1 $1 -- args ["echo hi"]           # type without submitting`,
-	"key":     "key a1f3:1 enter                              # submit what was typed",
-	"send":    "send a1f3:1 {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
-	"call":    `call a1f3:1 mcp:1 ping {"a":1}                 # a tool on a mounted peer`,
+	"read":  "read a1f3:1 --grep 'error|fail' --tail 5        # the last 5 failures, with line numbers",
+	"run":   `run a1f3:1 $1                                 # one line, one wait; args: ["ls -la"]`,
+	"input": `input a1f3:1 $1 -- args ["echo hi"]           # type without submitting`,
+	"key":   "key a1f3:1 enter                              # submit what was typed",
+	// THE EXAMPLE IS THE SPELLING THAT WORKS: a frame written into the line is refused, so
+	// both peer examples carry the arguments the way they actually travel.
+	"send":    `send a1f3:1 $1                                # a raw frame, from args`,
+	"call":    `call a1f3:1 mcp:1 ping  args:[{"a":1}]         # a tool; the object IS the arguments`,
 	"open":    "open a1f3 --pty --argv bash                   # a second channel on a session",
 	"connect": "connect internal --name build                 # a session, then `ls` shows it",
 	"close":   "close a1f3:1                                  # one channel; the session stays",
 	"write":   `write a1f3:1 file app.log --data "line\n"     # append bytes to a file`,
-	"get":     "get a1f3:1 file app.log --tail 20             # read part of a file",
+	"get":     "get a1f3:1 file app.log                          # read a file; `read` is the windowed one",
 	"ls":      "ls                                           # everything this instance holds",
 	// THE REST OF THE VOCABULARY, because an error is exactly where a caller who does not
 	// know the shape ends up (issue #317): a verb with no example sent nothing at all, so

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
@@ -47,10 +48,16 @@ type Server struct {
 	extensions *extensions.Reconciler
 	// extEvents is who asked to hear from which extension (#275's narrow half). Nil in a
 	// construction path that never registered the methods, which is why every use checks.
-	extEvents  *extEventSubs
-	baseURL    string // http://host:port, set from Start()
-	docsFS     fs.FS  // embedded agent docs, set via SetDocsFS
-	NoInternal bool   // when true, hide and refuse the built-in loopback profile
+	extEvents *extEventSubs
+	// extPublishBusy keeps one status sweep in flight, so a burst of reconciles does not
+	// become a queue of them (see PublishExtensionStatus).
+	extPublishBusy atomic.Bool
+	// extPublishPending says a pass was asked for while one was already running, so the
+	// sweep serves the newest request instead of finishing on stale data.
+	extPublishPending atomic.Bool
+	baseURL           string // http://host:port, set from Start()
+	docsFS            fs.FS  // embedded agent docs, set via SetDocsFS
+	NoInternal        bool   // when true, hide and refuse the built-in loopback profile
 	// ManageSSHConfigs enables the profile write actions (create/edit/copy/delete)
 	// of the `profile` directive; main sets it from --mcp-manage-ssh-configs.
 	ManageSSHConfigs bool
@@ -226,6 +233,11 @@ func (s *Server) SetExtensionReconciler(r *extensions.Reconciler) {
 	// somebody is listening to.
 	if r != nil {
 		r.SetWatched(s.hasExtWatchers)
+		// THE SUBSCRIBERS HEAR ABOUT STATE, NOT ONLY ABOUT WHAT THE PEER SAID. Until this,
+		// the only source of a `state` frame was the extension endpoint's pump, which exists
+		// only while a client is attached to it — so a subscriber on the main endpoint never
+		// learned that its peer had ended. See PublishExtensionStatus.
+		r.SetOnState(s.PublishExtensionStatus)
 	}
 	// A TEMPLATE'S `alias` TABLE IS A COMMAND SOURCE, resolved on demand rather than
 	// copied into the table: editing a template (or upgrading it) then takes effect

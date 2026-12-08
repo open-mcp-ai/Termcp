@@ -100,7 +100,7 @@ func TestMCPHighLevelToolCallFillsEnvelopeAndStripsResult(t *testing.T) {
 	}
 
 	// 2. High-level call: no envelope, text directly in the reply.
-	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` echo {"msg":"world"}`})
+	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` echo $1`, "args": []any{`{"msg":"world"}`}})
 	if !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("tool call failed:\n%s", got)
 	}
@@ -112,13 +112,13 @@ func TestMCPHighLevelToolCallFillsEnvelopeAndStripsResult(t *testing.T) {
 	}
 
 	// 3. --json keeps the envelope intact.
-	asJSON := termText(t, s, map[string]any{"cmd": `call ` + h + ` --json echo {"msg":"world"}`})
+	asJSON := termText(t, s, map[string]any{"cmd": `call ` + h + ` --json echo $1`, "args": []any{`{"msg":"world"}`}})
 	if !strings.Contains(asJSON, `"jsonrpc"`) || !strings.Contains(asJSON, `"result"`) {
 		t.Errorf("--json did not return the frame:\n%s", asJSON)
 	}
 
 	// 4. isError turns into a 500 failure with ERROR: prefix.
-	failed := termText(t, s, map[string]any{"cmd": `call ` + h + ` fail_tool {}`})
+	failed := termText(t, s, map[string]any{"cmd": `call ` + h + ` fail_tool $1`, "args": []any{`{}`}})
 	if !strings.HasPrefix(failed, "TERM/1 500") {
 		t.Fatalf("a failing tool must answer 500, not 200:\n%s", failed)
 	}
@@ -127,7 +127,7 @@ func TestMCPHighLevelToolCallFillsEnvelopeAndStripsResult(t *testing.T) {
 	}
 
 	// 5. Raw frame escape hatch still works bit-for-bit.
-	raw := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"jsonrpc":"2.0","id":99,"method":"tools/list"}`})
+	raw := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":99,"method":"tools/list"}`}})
 	if !strings.Contains(raw, `"tools"`) {
 		t.Errorf("raw frame escape hatch failed:\n%s", raw)
 	}
