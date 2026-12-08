@@ -348,8 +348,8 @@ func TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold(t *testing.T) {
 
 	// A template that stays up, so there is something running the old configuration. A
 	// lazy one that never started has nothing to be out of date with.
-	doc := extDoc(`target = "internal"`, `mode = "pty"`, `command = "ping"`,
-		`args = ["-t", "127.0.0.1"]`, `allow = ["shell.input", "shell.output", "session.info"]`)
+	doc := extDoc(`target = "internal"`, `mode = "pty"`, `command = "cat"`, `resident = true`,
+		`allow = ["shell.input", "shell.output", "session.info"]`)
 	if got := termText(t, s, map[string]any{
 		"cmd":  `create ext live --template $F`,
 		"vars": map[string]any{"F": doc},
@@ -368,7 +368,7 @@ func TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold(t *testing.T) {
 	// reconciler is never told about.
 	if got := termText(t, s, map[string]any{
 		"cmd":  `write internal file ext:live/config.toml --data $D`,
-		"vars": map[string]any{"D": strings.Replace(doc, `"-t"`, `"-n"`, 1)},
+		"vars": map[string]any{"D": strings.Replace(doc, `"session.info"]`, `"session.info", "shell.resize"]`, 1)},
 	}); !strings.Contains(got, "TERM/1 200") {
 		t.Fatalf("the file write was refused: %s", got)
 	}
