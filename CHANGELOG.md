@@ -82,6 +82,14 @@
   and its absence means the state is unknown. Two headers a caller sees in replies
   (`Status` / `Exit-Code` on a one-shot, `Expanded` on a `dry_run`) appeared in no table.
 
+- **`edit ext <name> --apply` now really re-reads the file.** It answered "config.toml had
+  changed … so it was re-read and what it holds was rebuilt from the new template" and then
+  did neither: the call went to the retry path, which never reads the document, so the
+  fingerprint kept describing the old template and `pending_change` stayed set forever — a
+  second `--apply` said the same thing again. `write <session> file ext:<name>/config.toml`,
+  an editor and a git pull all reach the reconciler through this one door, so the one door
+  has to actually open it.
+
 - **A zero channel index is told where the counting starts.** `<session>:0` reads as "the
   first channel" to anyone counting from zero, and a handle whose index is 0 names the
   session — so the lookup fell through to `Shell 'x:0' not found`, a 404 about a name the

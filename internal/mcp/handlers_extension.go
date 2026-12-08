@@ -518,6 +518,19 @@ func (s *Server) handleExtensionRetry(ctx context.Context, request mcp.CallToolR
 	if _, err := s.extensions.Store().Load(name); err != nil {
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
+	// A DOCUMENT THAT MOVED WITHOUT THE STORE IS RE-READ HERE, because this is the only
+	// door a file-write caller has. `write <session> file ext:<name>/config.toml`, an
+	// editor, a git pull — none of them tell the store, so no walk is queued and the
+	// reconciler's fingerprint still describes the old template. Retrying without reading
+	// handed back the old configuration and left `pending_change` set forever: the reply
+	// said "re-read and rebuilt" while nothing had been read.
+	//
+	// ONLY WHEN SOMETHING IS ACTUALLY WAITING. A retry of a healthy extension is a probe,
+	// and walking the template on every retry would tear down what the probe is about to
+	// find (#322).
+	if st, ok := s.extensions.Status(name); ok && st.PendingChange {
+		s.extensions.Sync(ctx, name)
+	}
 	if err := s.extensions.RetryTarget(name, strings.TrimSpace(getString(args, "target", ""))); err != nil {
 		return toolError(CodeOperationFailed, "retrying extension %q: %s", name, err), nil
 	}
