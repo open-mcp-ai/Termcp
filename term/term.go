@@ -47,6 +47,13 @@
 // slots the statement produced — a slice because a verb may address several
 // objects at once, and collapsing that would break the alignment above.
 //
+// Payload IS THE CALLER'S BYTES, already separated from the syntax — `--` inside it
+// is text, not a separator, and a quote in it is a character they sent. A verb that
+// wants a body reads it here. It never has to render the Statement back into a line
+// and split that again: the only thing such a round trip can produce is a second
+// parser on the far side of a format the caller cannot see, plus an escaping layer to
+// keep the body from being re-read as syntax.
+//
 // Handle must be safe for concurrent use: Run executes an & group in parallel.
 //
 // # Your own verbs
@@ -68,6 +75,23 @@
 // lives where the capability layer that answers those verbs lives, so that a
 // caller reading `term` sees the language and nothing else.
 //
+// # A verb whose payload IS a document may take the whole table
+//
+// `call s1:0` with `args: {"method":"tools/list"}` and no `$` anywhere is one frame,
+// not an argument list waiting to be named. That route belongs to the verb, so it is
+// declared on the Op:
+//
+//	{Name: "round", Kind: term.KindPayload, PayloadType: term.PayloadVar,
+//	 PayloadSpan: term.SpanVerbatim, TableIsPayload: true, Usage: "round [<tree>] $ROUND"}
+//
+// Both declarations are required and they are not the same one. SpanVerbatim says a
+// shell never reads the payload — a frame is bytes — while TableIsPayload says a call
+// that references nothing means its ARGUMENTS as the payload. Only a document verb may
+// declare the second: for a verb whose payload is a shell line, "the arguments are the
+// payload" means "the arguments are the command", so the route is refused by default
+// rather than inherited from a span mode. `Bag.TakeFrame` is the reader; nothing fires
+// for a vocabulary that declares neither.
+//
 // # What is here besides those two
 //
 //   - the vocabulary type — Grammar and the Op, Kind and TargetKind declarations
@@ -75,7 +99,9 @@
 //     from; the table itself is the caller's;
 //   - the reply envelope — Slot and Reply rendered as an HTTP-style answer, with
 //     the range and truncation rules;
-//   - addresses — termcp:// locators and `<session>:<index>` handles.
+//   - addresses — termcp:// locators and `<session>:<index>` handles;
+//   - the argument table — Bag, read from a call's `vars`/`secrets`/`args` by
+//     ReadBag, so what a `$` reference means is one rule and not one per entrance.
 //
 // Nothing in this package knows what a session is, opens a socket, reads a file,
 // or looks at a clock. `go list -deps ./term` names no internal package.
@@ -151,8 +177,13 @@ const (
 	TargetChain   = directive.TargetChain
 
 	// The PayloadSpan values, for the verbs that declare how their payload's
-	// references are read (issue #297). The zero value is SpanCommandLine; a frame or
-	// an identifier payload declares SpanVerbatim, and a word list declares SpanWords.
+	// references are read (issue #297). SpanUnset is the zero value and means the
+	// verb never said: it reads as SpanCommandLine for every insertion rule, and a
+	// PayloadVar verb that leaves it unset gets the STRICT reading (issue #298),
+	// because forgetting half a declaration must not silently store a `$NAME` as
+	// literal bytes. A shell line is declared with SpanCommandLine, a word list with
+	// SpanWords, and a frame or identifier with SpanVerbatim.
+	SpanUnset       = directive.SpanUnset
 	SpanCommandLine = directive.SpanCommandLine
 	SpanWords       = directive.SpanWords
 	SpanVerbatim    = directive.SpanVerbatim

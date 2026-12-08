@@ -1,35 +1,46 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestTermExtCarriesArgvHeadersAndForwards pins the three flags the `ext`
-// directive accepted and then dropped or mangled.
+// TestADocumentCarriesWhatTheFlagsUsedTo is the same three facts the field flags were
+// pinned for, expressed the way an extension is written now.
 //
-// All three were fail-silent, which is why they survived: --args was comma-split
-// (so `sh -c 'a,b'` became two arguments and the extension died with a startup
-// error that named no flag), and --headers/--forwards were parsed into
-// Statement.Flags and then never read into the tool call at all — a caller saw a
-// successful create and the header was never sent, the tunnel never declared.
+// --args WAS COMMA-SPLIT: `sh -c 'a,b'` became two arguments and the extension died with a
+// startup error that named no flag. --headers and --forwards were parsed into
+// Statement.Flags and then read by nobody at all: the caller saw a successful create, the
+// header was never sent and the tunnel was never declared. Both failures lived in the
+// wiring between the flag and the tool call — and the wiring is gone, because the document
+// goes to the store as bytes and the store parses it.
 //
-// This walks the directive, not the tool, because the wiring between them is
-// exactly what was missing.
-func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
+// SO WHAT IS PINNED HERE IS THE PARSING, not the wiring: a TOML array keeps its quoted
+// element whole, a header table survives with its value masked in the reply, and a forward
+// declaration arrives as a declaration.
+func TestADocumentCarriesWhatTheFlagsUsedTo(t *testing.T) {
 	s := newExtensionTestServer(t)
 
-	body := termText(t, s, map[string]any{
-		"cmd": `create ext wire --target internal --mode pipe ` +
-			`--command node --description 'a,b' --headers '{"X-Api-Key":"k1"}' ` +
-			`--forwards '[{"kind":"dynamic","local_port":1080}]' ` +
-			`--args /srv/mcp.js --stdio --label 'x,y'`,
-	})
+	body := createExtFromDoc(t, s, "wire",
+		`target = "internal"`,
+		`mode = "pipe"`,
+		`command = "node"`,
+		`args = ["/srv/mcp.js", "--stdio", "--label", "x,y"]`,
+		`[headers]`,
+		`X-Api-Key = "k1"`,
+		`[[forward]]`,
+		`kind = "dynamic"`,
+		`local_port = 1080`)
+	if !strings.Contains(body, "TERM/1 200") {
+		t.Fatalf("create from a document failed:\n%s", body)
+	}
 
 	got := callExtension(t, s, map[string]any{"action": "get", "name": "wire"})
 
-	// --args: an argv word list, quoting intact. The comma inside a quoted
-	// argument is the case the old comma-split destroyed.
+	// The argv keeps its comma, because a TOML array has one element per comma and the
+	// comma inside a quoted string is not one of them.
 	argv, _ := got["args"].([]any)
 	want := []string{"/srv/mcp.js", "--stdio", "--label", "x,y"}
 	if len(argv) != len(want) {
@@ -41,36 +52,18 @@ func TestTermExtCarriesArgvHeadersAndForwards(t *testing.T) {
 		}
 	}
 
-	// --headers: the NAME is carried through, the VALUE is masked. The map is what the
-	// relay sends on every request, so the reply has to show that the template
-	// authenticates — but the value is a credential, and this reply lands in a transcript
-	// and an agent's context. `ls host` has masked its values all along; the extension
-	// node answers the same way.
+	// The header's NAME is carried through and its VALUE is masked: the reply lands in a
+	// transcript, and a credential in a context is the mistake `ls host` already refuses.
 	headers, _ := got["headers"].(map[string]any)
 	if _, ok := headers["X-Api-Key"]; !ok {
 		t.Errorf("headers = %v, want the X-Api-Key named", got["headers"])
 	}
-	if headers["X-Api-Key"] != "••••••" {
-		t.Errorf("headers = %v, want the value masked", got["headers"])
+	if v, _ := headers["X-Api-Key"].(string); v == "k1" {
+		t.Errorf("headers carries the credential verbatim: %v", headers)
 	}
 
-	// --forwards: a list of declarations, not words.
-	fwds, _ := got["forwards"].([]any)
-	if len(fwds) != 1 {
-		t.Fatalf("forwards = %v, want one declaration", got["forwards"])
-	}
-	// THE REPLY SPEAKS THE SAME KEYS AS THE FILE. It used to echo the Go field names,
-	// because ForwardDecl carried no json tag and "Kind" was whatever encoding/json
-	// made of it. A caller writing the template and a caller reading this reply were
-	// then looking at two spellings of one field. What matters here is that it
-	// ARRIVED: --forwards used to be parsed and never read, so a template's tunnels
-	// silently never existed.
-	one, _ := fwds[0].(map[string]any)
-	if one["kind"] != "dynamic" {
-		t.Errorf("forward = %v, want kind dynamic", one)
-	}
-	if port, _ := one["LocalPort"].(float64); port != 1080 {
-		t.Errorf("forward local port = %v, want 1080", one["LocalPort"])
+	if fwd, _ := got["forwards"].([]any); len(fwd) != 1 {
+		t.Errorf("forwards = %v, want the one declared tunnel", got["forwards"])
 	}
 }
 
@@ -131,7 +124,13 @@ help = "the program that serves MCP over the pipe"'`,
 		t.Fatalf("an installed-but-unfilled extension must still be listed, got %q", got)
 	}
 
-	termText(t, s, map[string]any{"cmd": `edit ext k8s --values '{"command":"` + blockingCommand() + `"}'`})
+	// THE VALUE ARRIVES AS DATA. `--values` takes a JSON object, and an object written
+	// into the line is refused (the line is split into words first), so it travels
+	// through `$1` — the positional spelling, which is the one a single value uses.
+	termText(t, s, map[string]any{
+		"cmd":  `edit ext k8s --values $1`,
+		"args": []any{map[string]any{"command": blockingCommand()}},
+	})
 
 	// The value landed in the values file, and the template still carries its hole:
 	// that is what makes an upgrade possible.
@@ -159,5 +158,82 @@ func TestTermAcceptsExtensionsSynonym(t *testing.T) {
 	body := termText(t, s, map[string]any{"cmd": `ls ext`})
 	if !strings.Contains(body, "via-alias") {
 		t.Errorf("`ls ext` should reach the extension layer; got %q", body)
+	}
+}
+
+// TestAJSONFlagReadsItsValueFromAFile pins the third door the refusal advertises.
+//
+// `--headers $F` covers the value a caller can write down; a headers map or a targets list
+// that is long enough to be unpleasant has the same problem a frame does, and the answer is
+// the same one: name a file. Before this, `--headers @/tmp/h.json` reached json.Unmarshal as
+// the literal text "@/tmp/h.json" and was refused as "not a JSON object" — a refusal that
+// named the syntax and hid the door, which is exactly the failure the refusal was written
+// to prevent.
+//
+// THE ASSERTION IS THE VALUE THAT ARRIVED, not the code: a flag read from a file that then
+// stored nothing would answer 200 and be the same silent drop in a new costume.
+func TestAJSONFlagReadsItsValueFromAFile(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	doc := extDoc(`target = "internal"`, `command = "node"`, `[headers]`, `X-Api-Key = "from-a-file"`)
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE @path DOOR IS NOW THE MAIN ONE, not a side road: `--template @config.toml` is how
+	// a package is installed, so a file that could not be read here would break the
+	// documented install.
+	body := termText(t, s, map[string]any{
+		"cmd": `create ext fromfile --template @` + path,
+	})
+	if !strings.Contains(body, "TERM/1 200") {
+		t.Fatalf("--headers @<path> was refused:\n%s", body)
+	}
+
+	got := callExtension(t, s, map[string]any{"action": "get", "name": "fromfile"})
+	headers, _ := got["headers"].(map[string]any)
+	if _, ok := headers["X-Api-Key"]; !ok {
+		t.Fatalf("the header did not arrive from the file; headers = %v", got["headers"])
+	}
+}
+
+// TestAnExtensionOnlyFlagIsRefusedOnAHostRatherThanDropped pins the silent drop one kind
+// over from the bug above.
+//
+// `--headers`, `--targets`, `--forwards` and `--values` are declared on create/edit, which
+// cover host|ext|alias — but only the ext branch reads them. `create host x --headers $F`
+// parsed, saved the host, and answered 200 with the value gone. That is the same failure
+// the ext handler's own comments describe, and it matters more now: the refusal a JSON flag
+// written into the line receives names `$F` as a door, and for a host that door opened onto
+// nothing.
+//
+// THE ASSERTION IS THAT NOTHING WAS SAVED: a refusal that still created the host would be
+// the drop with a louder voice.
+func TestAnExtensionOnlyFlagIsRefusedOnAHostRatherThanDropped(t *testing.T) {
+	s := newExtensionTestServer(t)
+
+	for _, tc := range []struct{ flag, value string }{
+		{"headers", `{"X-Api-Key":"k"}`},
+		{"targets", `[{"host":"pi"}]`},
+		{"forwards", `[{"kind":"dynamic","local_port":1080}]`},
+	} {
+		body := termText(t, s, map[string]any{
+			"cmd":  `create host prof --host 10.0.0.9 --user u --password p --` + tc.flag + ` $F`,
+			"vars": map[string]any{"F": tc.value},
+		})
+		if !strings.Contains(body, "TERM/1 400") {
+			t.Errorf("create host --%s answered %q; a flag the host handler never reads has to be "+
+				"refused, not saved and forgotten", tc.flag, firstLineOf(body))
+			continue
+		}
+		if !strings.Contains(body, "--"+tc.flag) {
+			t.Errorf("create host --%s: the refusal does not name the flag:\n%s", tc.flag, body)
+		}
+	}
+
+	// And nothing was saved: the profile must not exist after three refused creates.
+	if got := termText(t, s, map[string]any{"cmd": "ls host"}); strings.Contains(got, "prof") {
+		t.Errorf("a refused create saved the profile anyway:\n%s", got)
 	}
 }

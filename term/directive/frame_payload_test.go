@@ -58,16 +58,25 @@ func TestAFrameAsOneValueStillWorks(t *testing.T) {
 	}
 }
 
-// TestADollarThatIsNotAReferenceStillTravels: a `$` that is part of the JavaScript is not
-// splicing. jQuery's `$(` and a bare `$` pass; the object form carries them unchanged, so
-// refusing a reference-shaped one costs nothing.
-func TestADollarThatIsNotAReferenceStillTravels(t *testing.T) {
+// TestADollarInsideAFrameIsSafeBecauseTheFrameIsAValue: a `$` that is part of the
+// JavaScript is not splicing — jQuery's `$(`, a bare `$` sign — and the way that is
+// guaranteed is that the frame no longer travels as line text at all. It is a value, and
+// a value is never rescanned for references.
+func TestADollarInsideAFrameIsSafeBecauseTheFrameIsAValue(t *testing.T) {
 	for _, frame := range []string{
 		`{"expression":"$(\".x\").length"}`,
 		`{"expression":"a $ sign"}`,
 	} {
-		if _, err := ParseWithSubst(`call h `+frame, Subst{}); err != nil {
-			t.Errorf("frame %q must be accepted: %v", frame, err)
+		if _, err := ParseWithSubst(`call h `+frame, Subst{}); err == nil {
+			t.Errorf("the frame %q was accepted as line text", frame)
+		}
+		f, err := ParseWithSubst(`call h $1`, Subst{Pos: []string{frame}})
+		if err != nil {
+			t.Errorf("the frame %q was refused as a value: %v", frame, err)
+			continue
+		}
+		if got := f.Statements[0].Payload; got != frame {
+			t.Errorf("payload = %q, want the frame unchanged", got)
 		}
 	}
 }

@@ -94,13 +94,13 @@ func (s *Server) stdioMCPChannel(handle string) string {
 	return name
 }
 
-// extStdioToolCall answers `call <extension stdio channel> <tool> [<json-args>]`.
+// extStdioToolCall answers `call <extension stdio channel> <tool>`.
 //
 // send writes the frame and returns at once, the way `--send` does for every other peer:
 // a fire-and-forget tool call has no answer to wait for, and waiting would spend the
 // caller's window on a reply nobody reads.
 func (s *Server) extStdioToolCall(ctx context.Context, stmt directive.Statement, handle, payload string, win termArgs, send bool) envelope.Slot {
-	tool, args, bad := splitToolCallAt(stmt, payload, "call "+handle+" <tool> [<json-args>]")
+	tool, args, bad := splitToolCallAt(stmt, payload, "call "+handle+" <tool>")
 	if bad != nil {
 		return *bad
 	}
@@ -161,7 +161,7 @@ func (s *Server) extStdioToolList(ctx context.Context, stmt directive.Statement,
 			"Path": stmt.Path, "Hint": "this is not a tools/list answer; `read " + handle + " --frame` shows the frames as they arrive",
 		}, Body: reply}
 	}
-	return renderToolTable(stmt, tools, handle, handle, tool)
+	return renderToolTable(stmt, tools, handle, stableRef(stmt, handle), tool)
 }
 
 // extStdioAsk sends one request and waits for its answer.

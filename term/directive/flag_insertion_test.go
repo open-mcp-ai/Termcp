@@ -53,15 +53,17 @@ var flagProbes = map[string]string{
 	// payload would be part of the frame, not a flag.
 	"call":   `call h:1 --file ${1}`,
 	"notify": `notify --level ${1} --on ${2} --title ${3} --for ${4} body`,
+	// An extension has no field flags (its fields are keys in config.toml), so the two
+	// that carry a document are the only ones left to probe here. --values is JSON and is
+	// measured by its own domain test; --template is free text and is measured here.
 	"create": `create host --name ${1} --host ${2} --user ${3} --port ${4} --password ${5} --private-key ${6} --key-passphrase ${7} ` +
 		`--known-hosts ${8} --dial-timeout-seconds ${9} --proxy ${10} --description ${11} --default-shell ${12} --default-mode ${13} ` +
 		`--jump-host ${14} --jump-user ${15} --jump-port ${16} --jump-password ${17} --jump-private-key ${18} --jump-key-passphrase ${19} ` +
-		`--source ${20} --target ${21} --command ${22} --url ${23} --headers ${24} --allow ${25} --paths ${26} ` +
-		`--notes ${27} --forwards ${28} --link-path ${29} --mode ${30} --op ${31} --args ${32}`,
+		`--source ${20} --target ${21} --link-path ${22} --mode ${23} --op ${24} --template ${25}`,
 	"edit": `edit host ${1} --name ${2} --host ${3} --user ${4} --port ${5} --password ${6} --private-key ${7} --key-passphrase ${8} ` +
 		`--known-hosts ${9} --dial-timeout-seconds ${10} --proxy ${11} --description ${12} --default-shell ${13} --default-mode ${14} ` +
 		`--jump-host ${15} --jump-user ${16} --jump-port ${17} --jump-password ${18} --jump-private-key ${19} --jump-key-passphrase ${20} ` +
-		`--target ${21} --command ${22} --url ${23} --headers ${24} --allow ${25} --paths ${26} --notes ${27} --forwards ${28} --args ${29}`,
+		`--target ${21} --template ${22}`,
 }
 
 // TestEveryVerbWithValueFlagsIsProbed keeps the map above honest.
@@ -309,6 +311,13 @@ func domainSamples(domain string) (good, bad string) {
 		return choices[0], "not-one-of-those"
 	case domain == "geometry":
 		return "40x120", "not-a-geometry"
+	case strings.HasPrefix(domain, "json="):
+		// A JSON flag's good sample has to be VALID JSON, and its bad one has to be
+		// something a caller could plausibly write — not-a-number is not.
+		if strings.Contains(domain, "array") {
+			return `[{"host":"pi"}]`, "[not json]"
+		}
+		return `{"X-Api-Key":"k"}`, "{not json}"
 	default: // number
 		return "3", "not-a-number"
 	}

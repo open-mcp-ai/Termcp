@@ -130,9 +130,35 @@ func (s *Server) handleExtensionGet(ctx context.Context, request mcp.CallToolReq
 		}
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
+	// THE DOCUMENT ITSELF, WHEN ASKED FOR. config.toml is not a dump of the struct: it
+	// carries comments and keys this build does not model, and an author who keeps
+	// either has no way to edit the file through a reply that only lists what termcp
+	// recognises — they would rewrite the document from memory and delete what they
+	// could not see. `--template` returns the bytes on disk, so read-modify-write is
+	// possible at all; the parsing question ("what did you recognise?") is answered
+	// beside it by `unrecognised` below.
+	if getBool(args, "template", false) {
+		doc, tErr := s.extensions.Store().Template(name)
+		if tErr != nil {
+			return toolError(CodeInvalidArgument, "reading the template of %q: %s", name, tErr), nil
+		}
+		// THE DOCUMENT IS THE WHOLE ANSWER, not a field of a JSON envelope. This reply
+		// exists so its bytes can be edited and sent back, and wrapping them means every
+		// caller strips a wrapper before it can paste — with the wrapper's indentation
+		// and quoting rules to get right first. What comes back is what `--template`
+		// accepts.
+		return mcp.NewToolResultText(string(doc)), nil
+	}
 	entry := extensionConfigMap(ext)
 	if holes, hErr := s.extensions.Store().Holes(name); hErr == nil && len(holes) > 0 {
 		entry["holes"] = holes
+	}
+	// WHAT THIS BUILD DID NOT RECOGNISE, named rather than dropped. A template may
+	// carry a table for another consumer; the file keeps it (SaveUpdate writes only
+	// what changed), but until now nothing said so, and an author could not tell a
+	// field that works from one that is merely stored.
+	if un := s.extensions.Store().Unrecognised(name); len(un) > 0 {
+		entry["unrecognised"] = un
 	}
 	st, _ := s.extensions.Status(name)
 	s.extensionRuntimeFields(entry, st, true)
@@ -212,10 +238,13 @@ func (s *Server) handleExtensionUpdate(ctx context.Context, request mcp.CallTool
 		}
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
 	}
+	before := extensions.DocMap(ext)
 	if err := extensions.ApplyArgs(ext, args, true); err != nil {
 		return extensionSaveError(err), nil
 	}
-	if err := extensions.SaveStruct(s.extensions.Store(), ext); err != nil {
+	// A DIFFERENCE, NOT THE WHOLE STRUCT: a template may carry keys this build does not
+	// model (extensions.SaveUpdate).
+	if err := extensions.SaveUpdate(s.extensions.Store(), ext, before); err != nil {
 		return extensionSaveError(err), nil
 	}
 	return extensionSaved(s, ext)
@@ -319,14 +348,21 @@ func templateArgErr(args map[string]any) (doc string, ok bool, err error) {
 	if !isString {
 		return "", false, nil
 	}
-	s = strings.TrimSpace(s)
-	if s == "" {
+	// THE TRIMMED COPY DECIDES; THE ORIGINAL IS WHAT GETS STORED.
+	//
+	// Trimming the value itself looked harmless and was not: `get ext x --template` returns
+	// the file byte for byte, so a caller that pastes that document into `edit ext x
+	// --template` expects the same file back — and every pass silently ate the trailing
+	// newline, which is a one-byte edit to a document the caller did not ask to change.
+	// A reply that cannot be sent back unchanged is not the other half of a door.
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
 		return "", false, nil
 	}
-	if !strings.HasPrefix(s, "@") {
+	if !strings.HasPrefix(trimmed, "@") {
 		return s, true, nil
 	}
-	path := strings.TrimSpace(strings.TrimPrefix(s, "@"))
+	path := strings.TrimSpace(strings.TrimPrefix(trimmed, "@"))
 	if path == "" {
 		return "", false, fmt.Errorf("template starts with @ but names no file: write --template @config.toml, or pass the TOML itself")
 	}
@@ -406,6 +442,13 @@ func (s *Server) handleExtensionUse(ctx context.Context, request mcp.CallToolReq
 	}
 	st, err := s.extensions.AcquireChannel(name, target, channel, extensionUseBudget)
 	if err != nil {
+		// A PARKED EXTENSION IS A CONFLICT, NOT A FAILURE: nothing is broken and nothing will
+		// change by retrying, because the reason is a key in a file that only a person edits.
+		// 409 with the sentence intact is what lets the caller relay it instead of inventing
+		// a diagnosis — 500 says "the server tried and could not", which is the wrong news.
+		if errors.Is(err, extensions.ErrDisabled) {
+			return toolError(CodeConflict, "%s (%s)", err.Error(), name), nil
+		}
 		return toolError(CodeOperationFailed, "starting extension %q: %s", name, err), nil
 	}
 	entry := extensionConfigMap(ext)
@@ -474,6 +517,19 @@ func (s *Server) handleExtensionRetry(ctx context.Context, request mcp.CallToolR
 	}
 	if _, err := s.extensions.Store().Load(name); err != nil {
 		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+	}
+	// A DOCUMENT THAT MOVED WITHOUT THE STORE IS RE-READ HERE, because this is the only
+	// door a file-write caller has. `write <session> file ext:<name>/config.toml`, an
+	// editor, a git pull — none of them tell the store, so no walk is queued and the
+	// reconciler's fingerprint still describes the old template. Retrying without reading
+	// handed back the old configuration and left `pending_change` set forever: the reply
+	// said "re-read and rebuilt" while nothing had been read.
+	//
+	// ONLY WHEN SOMETHING IS ACTUALLY WAITING. A retry of a healthy extension is a probe,
+	// and walking the template on every retry would tear down what the probe is about to
+	// find (#322).
+	if st, ok := s.extensions.Status(name); ok && st.PendingChange {
+		s.extensions.Sync(ctx, name)
 	}
 	if err := s.extensions.RetryTarget(name, strings.TrimSpace(getString(args, "target", ""))); err != nil {
 		return toolError(CodeOperationFailed, "retrying extension %q: %s", name, err), nil
@@ -637,6 +693,23 @@ func (s *Server) extensionRuntimeFields(entry map[string]any, st extensions.Stat
 			}
 		}
 	}
+	if st.PendingChange {
+		// THE DOCUMENT MOVED AND NOTHING REBUILT FROM IT. This is the answer to a question
+		// a caller otherwise has to remember asking: `write <session> file
+		// ext:<name>/config.toml` puts bytes in the right place and answers 200, and the
+		// store — the only writer that tells the reconciler — was not involved. So does an
+		// editor, a git pull, a script. Rather than guard one write path, this compares the
+		// file against the fingerprint the extension was brought up from, which covers all
+		// of them.
+		//
+		// IT IS A FACT, NOT A REFUSAL: the file is legitimately writable and a caller may
+		// be assembling a change across several writes. What is not acceptable is silence.
+		entry["pending_change"] = true
+		entry["next"] = "config.toml has changed since this extension was brought up, and the running " +
+			"one is still the old template. `edit ext " + name + " --apply` re-reads it and rebuilds only " +
+			"if the change is real. (`edit ext " + name + " --old-text` makes the change and the " +
+			"notification in one call, so it never lands here.)"
+	}
 	if st.Lazy {
 		// HOW LONG IT HAS BEEN IDLE, AND HOW LONG IT HAS LEFT. Both are facts the
 		// caller cannot derive: the clock starts at the last ask, which may have been
@@ -714,7 +787,12 @@ func statusOr(st extensions.Status, def string) string {
 // not being retried, so the key names the way out.
 func retryIn(nextRetryMs int64) string {
 	if nextRetryMs <= 0 {
-		return "none scheduled; use action=retry to try again"
+		// THE WAY OUT IS A LINE, NOT A TOOL ARGUMENT. This used to say "use
+		// action=retry", naming the `extension` tool's own parameter — which the
+		// single-tool build does not expose (`tools/list` answers `term` alone), so a
+		// caller that followed the instruction had nothing to pass it to. The DSL
+		// spelling is the one that works from the tool a caller actually has.
+		return "none scheduled; `edit ext <name> --apply` retries it by hand"
 	}
 	if d := time.Until(time.UnixMilli(nextRetryMs)); d > 0 {
 		return "in " + d.Round(time.Second).String()

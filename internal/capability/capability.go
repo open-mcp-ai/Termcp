@@ -162,6 +162,15 @@ var table = []Capability{
 	{ID: "ext.update", Kind: approval.KindExtensionUpdate, Gate: GateReview},
 	{ID: "ext.delete", Gate: GateDevice},
 	{ID: "ext.retry", Gate: GateDevice},
+	// ext.call is `call ext:<name> <tool>`: the extension's OWN tools, addressed by name.
+	//
+	// IT IS ITS OWN ROW AND NOT mcp.open, because the two answer different questions. mcp.open
+	// is "may this session open a conversation with an endpoint it names" — the peer address
+	// comes from the caller. This one is "may this session use the tool surface of an
+	// extension the install already declared", which is a narrower reach: the URL, the headers
+	// and the whitelist are the document's, and the caller only names a tool. Folding them
+	// together would mean a session granted `call ext:logs` could also `open mcp <any url>`.
+	{ID: "ext.call", Gate: GateReview},
 
 	// --- Frame channels: reaching a peer this process did not start ---
 	//
@@ -304,6 +313,7 @@ const (
 	ExtSet    = "ext.set"
 	ExtDelete = "ext.delete"
 	ExtRetry  = "ext.retry"
+	ExtCall   = "ext.call"
 
 	// The frame-channel doors. They are one capability each rather than one per
 	// subcommand: `open` is what reaches a new peer, and a caller that may open
@@ -344,17 +354,30 @@ var toolIDs = map[string]string{
 	"forward":                 "forward.open",
 	"file_read":               "file.read",
 	"file_write":              "file.write",
-	"file_stat":               "file.stat",
-	"file_delete":             "file.delete",
-	"file_rename":             "file.rename",
-	"file_mkdir":              "file.mkdir",
-	"file_urls":               "file.urls",
-	"file_perm":               "file.perm",
-	"file_link":               "file.link",
-	"file_fs":                 "file.fs",
-	"file_getwd":              "file.getwd",
-	"ssh_config":              "profile.list",
-	"extension":               "ext.list",
+	// file_replace IS A WRITE, and it was the one file tool with no row here. It is the
+	// same operation as file_write (same capability, same review gate) — editing bytes in a
+	// file — so leaving it out did not make it safer, it made it differently broken:
+	//
+	//   - A RESTRICTED SESSION COULD NOT REACH IT AT ALL. checkSession refuses an operation
+	//     with no capability row, because "no row" means "no entry a whitelist could name".
+	//     So a template that granted file.write got a 403 on `--op replace` while the rest of
+	//     file.write worked, and the refusal named a capability that does not exist.
+	//   - An UNRESTRICTED ONE SKIPPED THE PATH WORK. PathArgs is what settles the spelling of
+	//     a path before the handler sees it, so replace was the one file operation where a
+	//     Windows path stayed spelled with backslashes and — since this round — where
+	//     `ext:<name>/…` never resolved.
+	"file_replace": "file.write",
+	"file_stat":    "file.stat",
+	"file_delete":  "file.delete",
+	"file_rename":  "file.rename",
+	"file_mkdir":   "file.mkdir",
+	"file_urls":    "file.urls",
+	"file_perm":    "file.perm",
+	"file_link":    "file.link",
+	"file_fs":      "file.fs",
+	"file_getwd":   "file.getwd",
+	"ssh_config":   "profile.list",
+	"extension":    "ext.list",
 }
 
 // toolForID is the reverse index, so a whitelist entry written as a tool name and

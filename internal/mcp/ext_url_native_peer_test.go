@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/open-mcp-ai/termcp/internal/extensions"
 )
 
 // TestExtURLMountsAsNativeMCPPeer pins route 2 (issue #271):
@@ -81,10 +84,15 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	s := newExtensionTestServer(t)
 
-	// 1. Create the extension with URL and Authorization header:
-	createRes := termText(t, s, map[string]any{
-		"cmd": `create ext mymcp --target internal --url ` + srv.URL + ` --headers '{"Authorization":"Bearer test-token-123"}'`,
-	})
+	// 1. Create the extension from its document. The URL and the Authorization header are
+	// keys in it now, not flags: an extension's write is the file, byte for byte, because
+	// the flag form went through the struct and back out through toml.Marshal — which is
+	// what dropped an author's comments and any key this build does not model.
+	createRes := createExtFromDoc(t, s, "mymcp",
+		`target = "internal"`,
+		`url = "`+srv.URL+`"`,
+		`[headers]`,
+		`Authorization = "Bearer test-token-123"`)
 	if !strings.HasPrefix(createRes, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", createRes)
 	}
@@ -116,7 +124,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 3. AI calls the tool DIRECTLY BY NAME, with NO JSON-RPC ENVELOPE:
 	callRes := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello world"}`,
+		"cmd": `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello world"}`},
 		"timeout": 10,
 	})
 	if !strings.HasPrefix(callRes, "TERM/1 200") {
@@ -138,7 +146,7 @@ func TestExtURLMountsAsNativeMCPPeer(t *testing.T) {
 
 	// 5. The released peer is gone, not silently kept alive:
 	callClosed := termText(t, s, map[string]any{
-		"cmd":     `call ` + handle + ` echo_tool {"text":"hello"}`,
+		"cmd": `call ` + handle + ` echo_tool $1`, "args": []any{`{"text":"hello"}`},
 		"timeout": 5,
 	})
 	if strings.HasPrefix(callClosed, "TERM/1 200") {
@@ -177,7 +185,7 @@ func TestExtURLExtensionAddressIsRecoverable(t *testing.T) {
 	defer srv.Close()
 
 	s := newExtensionTestServer(t)
-	if got := termText(t, s, map[string]any{"cmd": `create ext recov --target internal --url ` + srv.URL}); !strings.HasPrefix(got, "TERM/1 200") {
+	if got := createExtFromDoc(t, s, "recov", `target = "internal"`, `url = "`+srv.URL+`"`); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create ext failed:\n%s", got)
 	}
 	if got := termText(t, s, map[string]any{"cmd": "open ext recov", "timeout": 10}); !strings.HasPrefix(got, "TERM/1 200") {
@@ -197,7 +205,7 @@ func TestExtURLExtensionAddressIsRecoverable(t *testing.T) {
 		t.Fatalf("ls ext does not name the peer address (got %q):\n%s", addr, listing)
 	}
 	// And the recovered address works without a second `open ext`.
-	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping {}`, "timeout": 10})
+	call := termText(t, s, map[string]any{"cmd": `call ` + addr + ` ping $1`, "args": []any{`{}`}, "timeout": 10})
 	if !strings.HasPrefix(call, "TERM/1 200") || !strings.Contains(call, "pong") {
 		t.Fatalf("recovered address does not answer:\n%s", call)
 	}
@@ -227,7 +235,32 @@ func TestOpenExtSummaryFoldsNotesWithoutAll(t *testing.T) {
 	defer srv.Close()
 
 	s := newExtensionTestServer(t)
-	if got := termText(t, s, map[string]any{"cmd": `create ext fold --target internal --url ` + srv.URL}); !strings.HasPrefix(got, "TERM/1 200") {
+	// THE WHITELIST IS THE DOCUMENT'S TO DECLARE. There used to be a flag path that filled
+	// `allow` with the narrow surface an endpoint needs; an extension is now written as a
+	// file, so a template that wants to be mounted spells it out. The reply below is about
+	// the NOTES, and a template with no capabilities would never mount far enough to have
+	// any — so this one says what it needs, exactly as a package would.
+	// THE DOCUMENT CARRIES WHAT THE FLAG PATH USED TO FILL IN.
+	//
+	// `allow` and `notes` were both supplied at create time by ApplyDefaults, which ran on
+	// the field path and nowhere else. There is no field path now, so the file says what it
+	// wants: an endpoint that should be drivable needs `mcp.open` and the shell capabilities
+	// its channel uses, and the essay below is the real one rather than a stub.
+	//
+	// AN EMPTY `allow` IS NOT "NOTHING", IT IS "NO WHITELIST" — the whole surface. A package
+	// that omits it is not narrowed by anything, which is why a shipped document states the
+	// list instead of leaving it out.
+	shape := extensions.Extension{Target: "internal", URL: srv.URL}
+	extensions.ApplyDefaults(&shape)
+	quoted := make([]string, 0, len(shape.Allow))
+	for _, c := range shape.Allow {
+		quoted = append(quoted, strconv.Quote(c))
+	}
+	if got := createExtFromDoc(t, s, "fold",
+		`target = "internal"`,
+		`url = "`+srv.URL+`"`,
+		`allow = [`+strings.Join(quoted, ", ")+`]`,
+		`notes = `+strconv.Quote(shape.Notes)); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create failed: %s", got)
 	}
 
@@ -292,7 +325,7 @@ func TestConcurrentMountPerformsOneHandshake(t *testing.T) {
 	defer srv.Close()
 
 	s := newExtensionTestServer(t)
-	if got := termText(t, s, map[string]any{"cmd": `create ext once --target internal --url ` + srv.URL}); !strings.HasPrefix(got, "TERM/1 200") {
+	if got := createExtFromDoc(t, s, "once", `target = "internal"`, `url = "`+srv.URL+`"`); !strings.HasPrefix(got, "TERM/1 200") {
 		t.Fatalf("create failed: %s", got)
 	}
 	open := termText(t, s, map[string]any{"cmd": "open ext once", "timeout": 15})

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
+	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/transcript"
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
@@ -194,20 +195,51 @@ func writeTranscriptError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
+// shellList is the shell list of one session, as the caller reads it: a live
+// session lists its in-memory channel children, and a DEAD/restored one falls
+// back to the persisted snapshot so its tabs survive a restart. Never null, so a
+// caller iterating it never has to ask whether the answer was "none" or "nothing
+// said".
+func shellList(sess *session.Session) []api.Session {
+	if sess == nil {
+		return []api.Session{}
+	}
+	if shells := sess.ShellsForView(); shells != nil {
+		return shells
+	}
+	return []api.Session{}
+}
+
+// handleListShells answers GET /api/sessions/{id}/shells.
+//
+// {id} may be a comma-separated batch (a,b,c), answered as a per-id `results`
+// array — the same shape the delete routes take, for the same reason: a
+// workspace with several panels open reads every shell list it needs in one
+// request instead of one per panel, and it reads them on every sessions frame.
+// A session that is gone answers `session_not_found` rather than 404, because a
+// batch cannot have one status for several answers. A single id is unchanged.
 func (h *Handler) handleListShells(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess := h.Sessions.Get(id)
-	if sess == nil {
+	if strings.Contains(id, ",") {
+		results := make([]map[string]any, 0)
+		for _, sid := range splitBatch(id) {
+			if sess := h.Sessions.Get(sid); sess != nil {
+				results = append(results, map[string]any{"id": sid, "ok": true, "shells": shellList(sess)})
+				continue
+			}
+			results = append(results, map[string]any{
+				"id": sid, "ok": false, "code": "session_not_found",
+				"error": "session '" + sid + "' not found", "shells": []api.Session{},
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+		return
+	}
+	if h.Sessions.Get(id) == nil {
 		http.NotFound(w, r)
 		return
 	}
-	// Live sessions list in-memory channel children; DEAD/restored sessions fall
-	// back to the persisted shell snapshot so their tabs survive a restart.
-	shells := sess.ShellsForView()
-	if shells == nil {
-		shells = []api.Session{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"shells": shells})
+	writeJSON(w, http.StatusOK, map[string]any{"shells": shellList(h.Sessions.Get(id))})
 }
 
 // handleCloseShell closes one shell channel by shell_id (DELETE /api/shells/{id}).

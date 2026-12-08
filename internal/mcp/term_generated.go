@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -166,8 +167,8 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 	// A generated reply is capped by the same window as a byte stream: a listing is
 	// exactly as capable of flooding a context as a log is, and the directives with
 	// no stream to continue are the ones with no other protection.
-	body, code, cut, total := capGeneratedCounted(body, win)
-	noteTruncated(headers, code, cut, total, win)
+	body, code, cut, total, totalLines := capGeneratedCounted(body, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -242,9 +243,9 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 		writeKV(&b, "shell", fmt.Sprintf("%s %s %s %s",
 			handleOf(info.ID, sh.Index), sh.Status, dash(string(sh.Mode)), dash(sh.Name)))
 	}
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -284,9 +285,9 @@ func (s *Server) channelSlot(stmt directive.Statement, win termArgs, cs *session
 	// address cannot describe a stream two ways.
 	writeKV(&b, "bytes", fmt.Sprint(s.streamLen(cs)))
 	writeKV(&b, "created", ageOf(info.CreatedAt))
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
@@ -1236,64 +1237,62 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if _, ok := args["name"]; !ok && len(rest) > 0 {
 		args["name"] = rest[0]
 	}
-	if slot, bad := stringFlags(args, stmt,
-		[2]string{"target", "target"},
-		[2]string{"description", "description"},
-		[2]string{"command", "command"},
-		[2]string{"url", "url"},
-		[2]string{"mode", "mode"},
-		[2]string{"notes", "notes"},
-		// The idle window of an on-demand extension. A string, not a number: it is a
-		// duration the caller reads and writes the way it thinks about it ("10m"),
-		// and the template stores exactly what was written.
-		[2]string{"idle-timeout", "idle_timeout"},
-	); bad {
-		return slot
-	}
-	if slot, bad := numericFlags(args, stmt,
-		[2]string{"rows", "rows"},
-		[2]string{"cols", "cols"},
-	); bad {
-		return slot
-	}
-	/* --args carries a program's argv, so it is an ARGV WORD LIST — the same
-	   grammar --argv uses for pipe/pty — and not a comma list: an argument may
-	   contain a comma, and the split mangled it silently. Its value is the rest
-	   of the line, so it must come last. */
-	if err := setFlagArgvList(args, stmt, "args", "args"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --headers is the JSON object an HTTP MCP template sends on every relay
-	   request, so it takes the same treatment. It used to be in the parser's
-	   flag list and read by nobody at all, which is worse than not accepting it:
-	   the caller saw success and the header was never sent. */
-	if err := setFlagJSONObject(args, stmt, "headers", "headers"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --termcp-tool names the peer tool that speaks TERM/1 (#274). It is a plain
-	   string because it is a name, and a name is not a shape to validate here:
-	   whether the peer actually has that tool is answered by the peer, at mount,
-	   where the answer can be reported rather than guessed. */
-	setFlagString(args, stmt, "termcp-tool", "termcp_tool")
-	setFlagList(args, stmt, "allow", "allow")
-	setFlagList(args, stmt, "paths", "paths")
-	/* --forwards declares tunnels, and a tunnel is a structure rather than a
-	   word: it takes a JSON array of declarations. It also used to be accepted
-	   and ignored, so a template's tunnels never came up. */
-	if err := setFlagJSONList(args, stmt, "forwards", "forwards"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --targets declares hosts and their per-host forwards as a JSON array of
-	   objects or host strings, keeping multi-target configuration scoped under
-	   the extension. */
-	if err := setFlagJSONList(args, stmt, "targets", "targets"); err != nil {
-		return badRequest(stmt, err.Error())
-	}
-	/* --template is the document itself: a package's config.toml, holes and all.
-	   A repository ships a file, not a set of flags, and installing it must not
-	   require translating that file into flags and back. */
+	/* THE DOCUMENT AND ITS HOLES, AND NOTHING ELSE.
+	   Every field an extension has is a key in config.toml, and the flags that used to
+	   name them here are gone from the grammar (see the create/edit flag lists). What
+	   remains is the pair that carries a document whole: --template (the bytes, or @path
+	   to read them from) and --values (what fills its holes on this machine).
+
+	   THE FIELD MAPPING WAS NOT WRONG, IT WAS THE WRONG WRITE. Each of these flags went
+	   through ApplyArgs into the struct and back out through toml.Marshal, so the file
+	   was rewritten from its values: a comment or a key order did not survive, and a key
+	   this build does not model was one bad write from being deleted. An author keeps
+	   notes in that file, so the only writer it can have is one that writes what it was
+	   given. */
 	if slot, bad := stringFlags(args, stmt, [2]string{"template", "template"}); bad {
 		return slot
+	}
+	/* --old-text/--new-text EDIT ONE PLACE instead of sending the whole file back. The
+	   same pair the file verbs take, with the same rule: the old text must appear exactly
+	   once. It is the shorter way to change a line in a document you have already read,
+	   and it saves through the store, so the document is validated and the reconciler is
+	   told — which pointing the file verbs at the extension directory would not do. */
+	var editedLine int
+	oldText, hasOld := stmt.Flag("old-text")
+	newText, hasNew := stmt.Flag("new-text")
+	if hasOld || hasNew {
+		if action != "update" {
+			return badRequest(stmt, "--old-text/--new-text edit a stored document, so they go with `edit ext`, "+
+				"not `"+action+"`")
+		}
+		if !hasOld {
+			return badRequest(stmt, "--new-text needs --old-text: the pair names the place and what replaces it")
+		}
+		if _, lerr := s.extensions.Store().Load(stmt.Key); lerr != nil {
+			return envelope.Slot{Code: 404, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": CodeRuleNotFound},
+				Body: "extension " + quoteOrDash(stmt.Key) + " not found"}
+		}
+		rep, err := s.editDocument(stmt.Key, oldText, newText)
+		if err != nil {
+			// THE REFUSALS COME FROM THE SHARED RULE, so their wording is the file verbs'
+			// wording — it names what did not match or how many times it did. What this
+			// door adds is the promise the other one cannot make so plainly: nothing was
+			// stored. The document is edited in a buffer and saved only when the rule
+			// holds, so a refused edit leaves the file exactly as it was.
+			return badRequest(stmt, err.Error()+
+				"\nNothing was changed: `get ext "+stmt.Key+" --template` returns the bytes, and what you "+
+				"copy out of them matches exactly."+
+				"\nExample: get ext "+stmt.Key+" --template   # the bytes; what you copy out of them matches exactly")
+		}
+		// THE ANSWER IS THE STORED TEMPLATE, exactly as `edit ext --template` answers, so
+		// the two ways of changing a line are read back the same way. The line the edit
+		// landed on is a header rather than a body prefix: the body has to stay the
+		// document, or a caller that wanted to read the result back would have to strip a
+		// sentence off it first.
+		editedLine = rep.Line
+		action = "get"
+		args["action"] = "get"
 	}
 	/* --values fills the template's holes. It is the installation step, and the
 	   one place a caller names what goes into the recipe. JSON, because a value is
@@ -1301,11 +1300,12 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if err := setFlagJSONObject(args, stmt, "values", "values"); err != nil {
 		return badRequest(stmt, err.Error())
 	}
-	if boolFlag(stmt, "enabled") {
-		args["enabled"] = true
-	}
-	if boolFlag(stmt, "resident") {
-		args["resident"] = true
+	/* --template IS VALUELESS ON A GET AND A DOCUMENT ON A CREATE, so it is read by the
+	   action rather than by the flag. On `get` it selects the answer (the bytes on disk);
+	   on `create`/`update` the value was already taken above by stringFlags. Passing it
+	   here as a boolean is what lets one word mean the same door in both directions. */
+	if action == "get" && boolFlag(stmt, "template") {
+		args["template"] = true
 	}
 	res, fail := s.callTool(ctx, "extension", args)
 	if fail != nil {
@@ -1315,13 +1315,44 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		return held.slot(stmt.Path)
 	}
 	if action == "list" {
+		if boolFlag(stmt, "json") {
+			// THE TABLE IS FOR READING, AND ITS COLUMNS ARE NOT SPLITTABLE. The handle column
+			// holds an address, which may itself contain a space (`<session> mcp:2`), so a
+			// caller that parsed the tab-separated form with a regex was reading it wrong and
+			// would sometimes cut a handle in half. This is the same reply as the tool's,
+			// unchanged — the reason `--json` exists is that the shape was already right and
+			// only the rendering stood between the caller and it.
+			return envelope.Slot{Code: 200, Body: toolResultText(res)}
+		}
 		// The boot manifest: one extension per line, with its state and handle, so
 		// a caller that lost its context gets its toolset back in one call. Capped like
 		// the rest: a host with twenty installed extensions is a reply, not a receipt.
-		return generatedSlot(stmt, win, s.extensionListing(res, boolFlag(stmt, "all")))
+		//
+		// --tools ADDS THE TOOL NAMES, which is what makes the manifest answer "which of
+		// these publishes the tool I was told about" without one call per extension. It
+		// starts the lazy ones, so it is opt-in: `ls ext` stays a cheap read.
+		return generatedSlot(stmt, win, s.extensionListing(ctx, stmt, win, res, boolFlag(stmt, "all"), boolFlag(stmt, "tools")))
+	}
+	if action == "get" && boolFlag(stmt, "template") {
+		// THE DOCUMENT IS NOT A DOCUMENT-SHAPED REPLY. Every other branch here renders a
+		// map of fields through compactDocument, and TOML is not JSON: the map reader
+		// found nothing to unpack and the answer came back empty with a 200. The bytes
+		// are the answer, exactly as `--template` on create accepts them.
+		//
+		// NOT toolResultText: it joins blocks with "; " and unwraps a "{...}" envelope, and
+		// a TOML document may legitimately begin with one. The first block is the document.
+		doc := ""
+		if len(res.Content) > 0 {
+			doc = res.Content[0].Text
+		}
+		return generatedSlot(stmt, win, doc)
 	}
 	doc, _ := toolResultMap(res)
-	return generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	slot := generatedSlot(stmt, win, compactDocument(extDocSummary(doc, "", boolFlag(stmt, "all"))))
+	if editedLine > 0 {
+		slot.Headers["Edited-Line"] = strconv.Itoa(editedLine)
+	}
+	return slot
 }
 
 // directiveExtensionUse is `open ext <name>`: the ask that starts an on-demand
@@ -1611,22 +1642,22 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// time a binary was rebuilt.
 			if name := stmt.Args[0]; name == "version" || name == "about" {
 				body := versionPage(s.version)
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			if name := stmt.Args[0]; name == "capability" || name == "capabilities" || name == "allow" {
 				body := capabilityPage()
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			if page, ok := directive.TopicPage(stmt.Args[0], boolFlag(stmt, "errors")); ok {
-				capped, code, cut, total := capGeneratedCounted(page, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(page, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			// A NOUN IS NOT A VERB, BUT IT IS A WORD IN THE GRAMMAR.
@@ -1697,9 +1728,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				if decl.DocNote != "" {
 					body += "\n" + decl.DocNote + "\n"
 				}
-				capped, code, cut, total := capGeneratedCounted(body, win)
+				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
-				noteTruncated(headers, code, cut, total, win)
+				noteTruncated(headers, code, cut, total, totalLines, win)
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			// 400, NOT 404 — AND THE SAME 400 THE BARE WORD GETS.
@@ -1710,7 +1741,20 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// concludes opposite things about the same missing verb depending on
 			// whether it asked for help first. Nothing is a resource here; the caller
 			// named a directive this build does not have, which is a bad request.
-			return envelope.Slot{Code: 400, Headers: map[string]string{"Path": stmt.Path, "Error-Code": "unknown_directive"},
+			//
+			// THE SUGGESTION COMES FROM THE SAME PLACE, which is the point: `conect`
+			// answered "Hint: did you mean connect?" while `help conect` — the line a
+			// caller types exactly BECAUSE it is unsure of the spelling — answered
+			// nothing but the word back. Asking the parser rather than growing a second
+			// matcher here is what keeps the two answers from disagreeing later.
+			headers := map[string]string{"Path": stmt.Path, "Error-Code": "unknown_directive"}
+			if _, perr := directive.Parse(stmt.Args[0]); perr != nil {
+				var derr *directive.Error
+				if errors.As(perr, &derr) && derr.Hint != "" {
+					headers["Hint"] = derr.Hint
+				}
+			}
+			return envelope.Slot{Code: 400, Headers: headers,
 				Body: "unknown directive: " + stmt.Args[0]}
 		}
 		body := op.Usage + "\n"
@@ -1760,9 +1804,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			body += "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n" +
 				"`help " + decl.Name + "` is its own page (--all for the whole contract).\n"
 		}
-		capped, code, cut, total := capGeneratedCounted(body, win)
+		capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 		headers := map[string]string{"Path": stmt.Path}
-		noteTruncated(headers, code, cut, total, win)
+		noteTruncated(headers, code, cut, total, totalLines, win)
 		return envelope.Slot{Code: code, Headers: headers, Body: capped}
 	}
 	var b strings.Builder
@@ -1781,9 +1825,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 	b.WriteString(versionLine + strings.Repeat(" ", 2+len("help ")+directive.TopicNameWidth()+2-len(versionLine)) +
 		"which build this instance is serving\n")
 	b.WriteString(directive.TopicList() + "\n")
-	capped, code, cut, total := capGeneratedCounted(b.String(), win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 
@@ -1806,12 +1850,19 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// grammar arrives; everything below is for the second visit.
 	b.WriteString("SHORTEST PATH — `run` does the whole loop, one call:\n")
 	b.WriteString("  ls host                      what is there (local and ssh, in columns)\n")
-	b.WriteString("  connect <host>               opens a channel, answers its channel (a1f3:1)\n")
+	// STEP ONE HAS A NAME THE READER ALREADY HAS. `connect <host>` is a template, and the
+	// one page a blank session reads gave no filled-in version of it anywhere: `ls host`
+	// lists names, but a reader who has not called it yet has nothing to type. The local
+	// machine is a built-in entry, so it is always the answer to "which name?" — and saying
+	// so costs one parenthetical instead of one round trip.
+	b.WriteString("  connect internal             opens a channel on THIS machine; answers its\n")
+	b.WriteString("                               address (a1f3:1). `internal` is always there;\n")
+	b.WriteString("                               `ls host` lists it beside your saved profiles.\n")
 	b.WriteString("  run a1f3:1 $1                types the line, presses Enter, reads what came back\n")
 	// THE SHORT-CIRCUIT FORM, one line after the channel form so the two are read
 	// together: most calls are one command whose only product is its output, and
 	// connect + run + close both costs two extra turns and leaves an archive tile.
-	b.WriteString("  run use:<host> $1            or, with no session of yours: uses a pooled\n")
+	b.WriteString("  run use:internal $1          or, with no session of yours: uses a pooled\n")
 	b.WriteString("                               connection, runs one command, answers with its\n")
 	b.WriteString("                               output and exit code. The pool keeps ONE session\n")
 	b.WriteString("                               per host, visible in ls and reaped when idle —\n")
@@ -1831,13 +1882,18 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// THE ONE-KEY SHORTCUT, named where the shortest path is named: a single shell line
 	// is the most common request a caller has, and the DSL shape for it costs a
 	// placeholder, an args array and a parse it did not ask for.
-	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"<session>\"}   skips the DSL: one shell line,\n")
+	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"a1f3\"}       skips the DSL: one shell line,\n")
 	b.WriteString("                               verbatim, no placeholders/flags (shell: <ch> for a\n")
 	b.WriteString("                               live shell that keeps cd/env).\n")
 	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
 	b.WriteString("  long-running command you want to watch between calls.\n")
 	b.WriteString("  connect when the job is interactive or long; `run use:<host>` when it is one command.\n\n")
 	b.WriteString("cmd = the DSL.  run = one shell line, verbatim (the {\"run\": \"...\"} shortcut)." + "\n")
+	// THE TOOL'S OWN ARGUMENTS ARE A SURFACE TOO, AND NOTHING NAMED THE WAY IN. Each one
+	// has a page — `help run`, `help session`, `help shell`, `help args` all answer — but a
+	// caller that has only ever seen `cmd` in an example does not know to ask, and the
+	// difference between `cmd` and `run` is the one mistake this tool costs a turn on.
+	b.WriteString("Each argument has a page of its own: help run | session | shell | cmd | args." + "\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")
@@ -1863,8 +1919,8 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("           metadata and upload/download URLs exist only for sessions.\n")
 	b.WriteString("  forward  <session> forward <id>     — open/close/ls\n")
 	b.WriteString("  peer     <session> mcp|cdp|jrpc <url> — open once, then call/read/close.\n")
-	b.WriteString("           mcp peers: call <peer> <tool> {json} runs tools directly.\n")
-	b.WriteString("           cdp peers: call <peer> {method} speaks the DevTools protocol.\n")
+	b.WriteString("           mcp peers: call <peer> <tool> runs tools, args:[{…}]\n")
+	b.WriteString("           cdp peers: call <peer> speaks DevTools, frame in args\n")
 	b.WriteString("           All reach the peer through that session's network.\n")
 	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1`\n")
 	b.WriteString("  or `read|write use:<host> file <path>`; no session is created or archived.\n\n")
@@ -1880,7 +1936,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	for _, row := range []struct{ need, door string }{
 		{"move a file, or copy one onto THIS machine", "help file   (pipe, or --mode file --local-path)"},
 		{"several files, or a whole directory", "help file   (--recursive --data '{…}')"},
-		{"drive a browser (the person's own)", "help cdp    (open <s> cdp <debug-url>)"},
+		{"drive a browser you start (never the person's)", "help cdp    (open <s> cdp <debug-url>)"},
 		{"call another MCP server, or use a skill", "ls ext, then open <s> mcp <url>"},
 		{"your own JSON-RPC or websocket API", "open <s> jrpc <url>, then call"},
 		{"reach a service on the far machine", "open <s> forward (local, remote, SOCKS)"},
@@ -1906,6 +1962,12 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		b.WriteString("  ls ext  CAPABILITY HUB — start here. Lists resident, capability-trimmed\n")
 		b.WriteString("          extensions: mcp servers, skills (read-only SFTP), prompts.\n")
 		b.WriteString("          Notes inside an extension are its operating manual.\n")
+		// AN EXTENSION'S EVENTS ARE NOT ON THIS SURFACE, and the one place that said so was
+		// `help events` — a page a caller only opens after it has already gone looking for
+		// `subscribe` and found nothing. The row is where the capability hub is described,
+		// so the boundary belongs here, next to the thing that has it.
+		b.WriteString("          Its EVENTS are MCP-endpoint-only: `term` cannot subscribe, that is\n")
+		b.WriteString("          a property of this client, not of the server (`help events`).\n")
 		b.WriteString("          Need something repeated? `create ext` or `open <session> mcp <url>` adds it.\n")
 		b.WriteString("  ls      SSH STATE & LIFECYCLE — every link, channel, forward and peer.\n")
 		b.WriteString("          Pass learn_mode:true and it expands the verbs that take the\n")
@@ -1961,9 +2023,9 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 			b.WriteString("  " + line + "\n")
 		}
 	}
-	body, code, cut, total := capGeneratedCounted(b.String(), win)
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return termReply{win: win, slots: []envelope.Slot{{Code: code, Headers: headers, Body: body}}}
 }
 
@@ -2061,99 +2123,26 @@ func setFlagNumber(args map[string]any, stmt directive.Statement, flag, arg stri
 	return "", nil
 }
 
-// setFlagList copies a comma-separated flag into a handler's array argument.
-//
-// This is right for a flag whose VALUES cannot contain a comma — a capability
-// name, a path (comma is legal in a path, but a path list written on one line is
-// the caller's own choice), an extension name. It is WRONG for a flag carrying a
-// command line, which is why --args does not use it: see setFlagJSONList.
-
-func setFlagList(args map[string]any, stmt directive.Statement, flag, arg string) {
-	v, ok := stmt.Flag(flag)
-	if !ok || v == "" {
-		return
-	}
-	parts := strings.Split(v, ",")
-	out := make([]any, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	args[arg] = out
-}
-
-// setFlagArgvList copies a flag written as an ARGV WORD LIST into a handler's
-// array argument, and refuses a value that is not one.
-//
-// The WHOLE word list is the value: in `--command node --args /srv/mcp.js mcp`,
-// --command names the program and --args carries the server script and its
-// arguments, so the first word is not dropped. The grammar is --argv's (the
-// shell's quoting, no expansion), because a program's arguments are a word list
-// everywhere else in this protocol and a second grammar here would be a trap.
-//
-// It replaced a comma split, which could not express an argument containing a
-// comma (`sh -c 'a,b'` became two arguments) and failed SILENTLY: the extension
-// started with a mangled argv and reported a startup error that named no flag.
-//
-// Empty is "not set" rather than an error: a caller clearing args on update
-// sends no flag at all, and an empty --args value is the same intent.
-
-func setFlagArgvList(args map[string]any, stmt directive.Statement, flag, arg string) error {
-	v, ok := stmt.Flag(flag)
-	if !ok || strings.TrimSpace(v) == "" {
-		return nil
-	}
-	// SplitArgv gives the command and the rest separately; both belong here, so
-	// the command goes back in front. Reading the two halves apart is still right:
-	// it is what refuses a command LINE (shell syntax) instead of a word list.
-	cmd, rest, err := directive.SplitArgv(v)
-	if err != nil {
-		return fmt.Errorf("--%s: %v", flag, err)
-	}
-	out := make([]any, 0, len(rest)+1)
-	if cmd != "" {
-		out = append(out, cmd)
-	}
-	for _, w := range rest {
-		out = append(out, w)
-	}
-	args[arg] = out
-	return nil
-}
-
 // setFlagJSONObject copies a flag written as a JSON object into a handler's map
 // argument (--headers). An HTTP template's headers are a map with caller-chosen
 // keys, which neither a comma list nor an argv can express.
+//
+// THE VALUE IS READ AS DATA: a `@path` names a file (see jsonFlagValue), and the
+// literal form is refused by the parser before this runs.
 
 func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg string) error {
 	v, ok := stmt.Flag(flag)
 	if !ok || strings.TrimSpace(v) == "" {
 		return nil
 	}
+	v, err := jsonFlagValue(v)
+	if err != nil {
+		return fmt.Errorf("--%s: %w", flag, err)
+	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(v), &out); err != nil {
-		return fmt.Errorf("--%s must be a JSON object, e.g. --%s '%s' (got %q)",
-			flag, flag, `{"X-Api-Key":"..."}`, v)
-	}
-	args[arg] = out
-	return nil
-}
-
-// setFlagJSONList copies a flag written as a JSON array into a handler's array
-// argument, and refuses anything else. For a value that is a STRUCTURE rather
-// than a command line (--forwards: a list of tunnel declarations), where an argv
-// word list has no shape to describe it.
-
-func setFlagJSONList(args map[string]any, stmt directive.Statement, flag, arg string) error {
-	v, ok := stmt.Flag(flag)
-	if !ok || strings.TrimSpace(v) == "" {
-		return nil
-	}
-	var out []any
-	if err := json.Unmarshal([]byte(v), &out); err != nil {
-		return fmt.Errorf("--%s must be a JSON array, e.g. --%s '%s' (got %q)",
-			flag, flag, `[{...}]`, v)
+	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
+		return fmt.Errorf("--%s must be a JSON object, e.g. --%s $F with vars:{\"F\":{\"X-Api-Key\":\"...\"}}, "+
+			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
 	}
 	args[arg] = out
 	return nil

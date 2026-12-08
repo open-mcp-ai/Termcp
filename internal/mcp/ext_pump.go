@@ -73,6 +73,12 @@ type extPump struct {
 	// sessID is the connection the shell lives on, kept for Touch: the reconciler reaps
 	// an idle extension, and a client that is attached and receiving pushes is not idle.
 	sessID string
+	// replayTo is who was subscribed when this pump was created, and it is what makes the
+	// replay honest: the frames already in the buffer are delivered to THEM and to nobody
+	// else. A subscriber that arrives afterwards sees exactly what `from_now` promised,
+	// and a `call` that reads the channel later cannot make a subscriber miss a frame that
+	// was written while nobody was reading.
+	replayTo map[string]bool
 
 	// waiters is keyed by minted id, and NO INVARIANT SPANS TWO KEYS: a waiter is claimed
 	// by exactly one reader, with LoadAndDelete deciding who got it. That is a sync.Map
@@ -103,13 +109,24 @@ func (s *Server) extPumpFor(shellID string) (*extPump, error) {
 		return nil, fmt.Errorf("channel %s is not running", shellID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	name := s.extNameOfShell(shellID)
+	// WHO THE REPLAY IS FOR. Read once, here, because it is a question about the moment
+	// this pump started: whoever is subscribed already has been waiting for the channel
+	// and has to be told what it said in the meantime.
+	replayTo := map[string]bool{}
+	if s.extEvents != nil {
+		for _, sub := range s.extEvents.targets(name) {
+			replayTo[sub.sess.SessionID()] = true
+		}
+	}
 	p := &extPump{
-		s:      s,
-		shell:  shellID,
-		name:   s.extNameOfShell(shellID),
-		sessID: child.ParentSessionID(),
-		cancel: cancel,
-		done:   make(chan struct{}),
+		s:        s,
+		shell:    shellID,
+		name:     name,
+		sessID:   child.ParentSessionID(),
+		replayTo: replayTo,
+		cancel:   cancel,
+		done:     make(chan struct{}),
 	}
 	actual, loaded := s.extPumps.LoadOrStore(shellID, p)
 	if loaded {
@@ -153,14 +170,27 @@ func (p *extPump) run(ctx context.Context) {
 	if child == nil {
 		return
 	}
-	// FROM NOW, NOT FROM THE START. A reader registered at the beginning would replay
-	// every frame the peer ever emitted — including other clients' replies — and the first
-	// client to attach would receive answers to questions it never asked.
-	rid, err := child.RegisterReader()
+	// FROM THE START, NOT FROM NOW. THE PUMP IS NOT A SUBSCRIBER: it is the deliverer, and
+	// a subscriber that arrives after the peer has already spoken must still hear what it
+	// said. Starting at "now" left every frame written before the pump existed stranded in
+	// the buffer, delivered only if some later `call` happened to read the channel — so an
+	// extension that spoke while nobody was attached was, for a subscriber, mute until
+	// something else read its channel.
+	//
+	// Replaying is safe because route() only ever REPLAYS a notification: a reply has no
+	// waiter left to claim it (dropped), and a server-initiated request is not answered on
+	// the replay path (it may already have been answered by a `call`).
+	rid, err := child.RegisterReaderFromBufferStart()
 	if err != nil {
 		slog.Debug("ext pump: cannot register reader", "shell", p.shell, "err", err)
 		return
 	}
+	// THE BOUNDARY BETWEEN REPLAY AND LIVE, in absolute buffer offsets: everything at or
+	// before it was written before this pump existed. The batch that straddles the boundary
+	// counts as LIVE, because the two mistakes are not equal — answering a stale request is
+	// a frame the peer can ignore, while dropping a live one leaves the peer waiting for a
+	// reply that never comes, which is how a stdio server deadlocks.
+	liveAt := child.ReaderCursor(rid) + child.BufferLen()
 	// AN UNREGISTERED READER PINS THE BUFFER'S COMPACTION WATERMARK: the channel's output
 	// would grow without bound for as long as the process runs.
 	defer child.UnregisterReader(rid)
@@ -204,20 +234,40 @@ func (p *extPump) run(ctx context.Context) {
 		}
 		// A CLIENT ATTACHED TO THIS ENDPOINT IS USING THE EXTENSION (issue #183): without
 		// this the idle sweep would reap the process out from under a subscriber between
-		// two events.
-		if p.s.extensions != nil {
+		// two events. AND A PUMP NOBODY IS WATCHING IS NOT USE: the pump now outlives the
+		// subscription that created it (it is only dropped when the channel ends), so an
+		// unconditional Touch would keep every extension that was ever subscribed to alive
+		// for ever, which is the idle sweep disabled by a side effect.
+		if p.s.extensions != nil && p.s.hasExtWatchers(p.name) {
 			p.s.extensions.Touch(p.shell, p.sessID)
 		}
 		frames, rest := splitFrames(carry, raw)
 		carry = rest
+		replay := child.ReaderCursor(rid) <= liveAt
 		for _, frame := range frames {
-			p.route(ctx, frame)
+			p.route(ctx, frame, replay)
 		}
 	}
 }
 
 // route sends one frame down the road its shape names.
-func (p *extPump) route(ctx context.Context, frame []byte) {
+//
+// replay says this frame was already in the buffer when the pump started, so it is being
+// read for the subscribers rather than for a caller. It changes exactly one thing: a
+// server-initiated request is not answered, because the pump cannot tell whether a `call`
+// already answered it while the pump was not there, and answering twice is a protocol
+// error. Notifications are replayed; replies find no waiter and are dropped either way.
+func (p *extPump) route(ctx context.Context, frame []byte, replay bool) {
+	// NOBODY WATCHING MAY NOT STOP THE CHANNEL. Everything this function does that leaves
+	// the process — a subscriber's Notify, a frame written back to the peer — used to run
+	// on the pump's own context, which can only be cancelled. A subscriber that stopped
+	// reading blocks Notify, and the pump then waited for ever: the entry stayed in
+	// extPumps, so the `call` path kept yielding to a reader that was not reading
+	// (publishReadNotification), and the whole channel went silent with no timeout, no log
+	// and no count. The status publisher one door over was already bounded by
+	// extPublishTimeout; this is the same rule for the same reason.
+	opCtx, stopOP := context.WithTimeout(ctx, extPublishTimeout)
+	defer stopOP()
 	var env struct {
 		ID     *json.RawMessage `json:"id"`
 		Method string           `json:"method"`
@@ -231,20 +281,29 @@ func (p *extPump) route(ctx context.Context, frame []byte) {
 	switch {
 	case env.Method != "" && !hasID:
 		// A NOTIFICATION IS THE POINT OF THIS FILE: it goes to every attached client,
-		// whether or not anybody asked for it.
-		if p.tr() != nil {
+		// whether or not anybody asked for it. A REPLAYED ONE GOES TO THE SUBSCRIBERS WHO
+		// WERE ALREADY WAITING instead — an MCP client that connects now did not ask what
+		// the peer said before it arrived, and the extension endpoint's own contract is
+		// the same "from now on" the subscriber's is.
+		var only map[string]bool
+		if replay {
+			only = p.replayTo
+		} else if p.tr() != nil {
 			p.tr().Broadcast(frame)
 		}
 		// AND TO WHOEVER SUBSCRIBED ON THE MAIN ENDPOINT (#275's narrow half), which is
 		// the same event wrapped with the extension's name — the extension endpoint
 		// cannot tell a client which extension spoke, because each endpoint serves one.
-		p.s.publishExtEvent(ctx, p.name, env.Method, env.Params)
+		p.s.publishExtEvent(opCtx, p.name, env.Method, env.Params, only)
 	case env.Method != "" && hasID:
+		if replay {
+			return
+		}
 		// THE PEER ASKS US SOMETHING. Nothing on this endpoint accepts server-initiated
 		// requests (no client here declared sampling or elicitation), so answering with an
 		// error is the honest reply — silently dropping it would leave the peer waiting for
 		// a response that never comes, which is how a stdio server deadlocks.
-		p.s.extWriteLine(ctx, p.shell, string(extErrorFrame(*env.ID, extCodePeer,
+		p.s.extWriteLine(opCtx, p.shell, string(extErrorFrame(*env.ID, extCodePeer,
 			"this endpoint does not accept server-initiated requests: attach with `call`/`recv` on the "+
 				"directive surface, where a request from the extension can be answered")))
 	case hasID:

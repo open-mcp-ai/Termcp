@@ -69,10 +69,12 @@ func TestAShellOwnedDollarStaysALiteral(t *testing.T) {
 	}
 
 	// And the shell-line value region: `run h:1 $cmd` with no vars hands `$cmd` to the
-	// terminal, which expands it. Refusing it would break a documented spelling.
+	// terminal, which expands it. Refusing it would break a documented spelling — and it
+	// is why `run` declares SpanCommandLine instead of leaving the field unset.
 	run := NewGrammar([]Op{{
 		Name: "run", Kind: KindPayload, Target: true, PayloadType: PayloadVar,
-		Usage: "run <channel> $1",
+		PayloadSpan: SpanCommandLine,
+		Usage:       "run <channel> $1",
 	}})
 	f, err = ParseGrammar("run h:1 $cmd", Subst{}, run)
 	if err != nil {
@@ -120,5 +122,149 @@ func TestTheSpacedChannelAddressIsOneWordInBothWalks(t *testing.T) {
 	}
 	if st.Payload != "echo hi" {
 		t.Errorf("payload = %q, want the caller's value", st.Payload)
+	}
+}
+
+// TestHalfADeclarationFailsTowardRefusal pins the defect #298's own fix left behind.
+//
+// `PayloadType: PayloadVar` says the payload is ONE REFERENCE. Who reads the text that
+// reference resolves to is a second question, and when the zero value answered it, a
+// verb that declared only the first half inherited the shell's PERMISSIVE reading from a
+// field nobody wrote. The result was the worst shape a data verb can have:
+//
+//	put daily:fact $MISSING     with no vars     →  ok, and "$MISSING" is stored
+//
+// — the eight literal characters, written into the database, answered 200. The same call
+// with a table that merely lacked that ONE name was refused, so the rule fired in exactly
+// one direction. A caller that never passed `vars` at all — the common case for a shell
+// piping text in — could not hit the good direction.
+//
+// THE FIX IS NOT A NEW RULE, IT IS WHERE THE DEFAULT POINTS. Forgetting half a
+// declaration must fail toward "refuse and name the variable", never toward "write the
+// reference into the destination". So the permissive reading has to be DECLARED
+// (SpanCommandLine, which is what `run` and `input` do — their value is a shell line) and
+// the undeclared default is the strict one.
+func TestHalfADeclarationFailsTowardRefusal(t *testing.T) {
+	// The declaration exactly as an embedder writes it when it forgets the second half:
+	// no PayloadSpan at all.
+	g := NewGrammar([]Op{{
+		Name: "put", Kind: KindPayload, Target: true, TargetOptional: true,
+		PayloadType: PayloadVar,
+		Flags:       []string{"session", "at"},
+		Usage:       "put [<tree>] [--session <id>] $TEXT",
+	}})
+	for _, line := range []string{
+		"put daily:fact $MISSING",
+		"put --session s1 $MISSING",
+		"put daily:fact --at 2026-01-01 $MISSING",
+	} {
+		_, err := ParseGrammar(line, Subst{}, g)
+		if err == nil {
+			t.Errorf("%q was accepted and stored the reference's literal bytes", line)
+			continue
+		}
+		if !strings.Contains(err.Error(), "vars does not define $MISSING") {
+			t.Errorf("%q must be refused by naming the variable:\n%v", line, err)
+		}
+	}
+
+	// THE OTHER DIRECTION IS STILL OPEN, which is what keeps the default honest rather
+	// than merely strict: a verb that DECLARES a shell line keeps passing an undefined
+	// name through for the remote shell to expand.
+	if _, err := ParseGrammar("put daily $cmd", Subst{}, NewGrammar([]Op{{
+		Name: "put", Kind: KindPayload, Target: true, PayloadType: PayloadVar,
+		PayloadSpan: SpanCommandLine, Usage: "put <tree> $1",
+	}})); err != nil {
+		t.Errorf("a declared shell-line payload was refused: %v", err)
+	}
+
+	// And the verbs this build ships that ARE shell lines must keep working with no
+	// table, because that is a documented spelling and `run … $cmd` appears in the probe
+	// tables on purpose.
+	for _, line := range []string{"run h:1 $cmd", "run h:1 $MISSING", "input h:1 $cmd"} {
+		if _, err := ParseWithSubst(line, Subst{}); err != nil {
+			t.Errorf("%q is a shell line with no table and must pass through: %v", line, err)
+		}
+	}
+}
+
+// TestTheShippedShellLineVerbsDeclareTheirSpan is the mechanical half: the fix above is
+// only correct while `run` and `input` SAY a shell reads their value. Reading it from an
+// absent field is what broke the data verbs, so the two that rely on the permissive
+// reading have to carry the declaration rather than inherit it.
+func TestTheShippedShellLineVerbsDeclareTheirSpan(t *testing.T) {
+	for _, name := range []string{"run", "input"} {
+		op, ok := DefaultGrammar.Lookup(name)
+		if !ok {
+			t.Fatalf("%s is not in the default grammar", name)
+		}
+		if op.PayloadSpan != SpanCommandLine {
+			t.Errorf("%s relies on the permissive reading but does not declare it: PayloadSpan = %v.\n"+
+				"Its payload is a shell line, so it must say SpanCommandLine explicitly — an unset span is "+
+				"read strictly for a PayloadVar verb, and that is the rule that stops `$MISSING` from being "+
+				"stored as literal bytes.", name, op.PayloadSpan)
+		}
+	}
+	// The data verbs in this build go the other way: `call` declares a verbatim frame,
+	// and an unset span on a data verb is the strict default.
+	if op, ok := DefaultGrammar.Lookup("call"); !ok || op.PayloadSpan != SpanVerbatim {
+		t.Errorf("call must keep declaring SpanVerbatim")
+	}
+	for _, op := range DefaultGrammar.Ops() {
+		if op.PayloadType != PayloadVar {
+			continue
+		}
+		if op.Name != "run" && op.Name != "input" && op.PayloadSpan == SpanCommandLine {
+			t.Errorf("%s declares a shell-line payload; only run and input should, because a shell "+
+				"reading a value is what makes an undefined name pass through instead of being reported", op.Name)
+		}
+	}
+}
+
+// TestTheOtherNamespaceHasTheSameHole is the positional half of the same rule.
+//
+// #298 was reported as `$MISSING` being stored as eight literal characters. The
+// argument namespace had the identical hole and the fix above left it open: with no
+// `args` at all, `put daily $1` was accepted and stored the two characters `$1`, while
+// `put daily $2` — the same mistake one index over — was refused because the list was
+// shorter than the index. One rule, two answers, decided by which namespace the caller
+// happened to use.
+//
+// The exemption that made it possible is the shell's, not the empty table's: with no
+// args, `run h:1 $1` is the shell's own positional parameter, and that spelling must
+// keep working. What decides is whether a shell reads the region — the same question
+// `$NAME` asks — so the two namespaces now answer alike.
+func TestTheOtherNamespaceHasTheSameHole(t *testing.T) {
+	g := NewGrammar([]Op{{
+		Name: "put", Kind: KindPayload, Target: true, TargetOptional: true,
+		PayloadType: PayloadVar, Usage: "put [<tree>] $1",
+	}})
+	for _, line := range []string{"put daily $1", "put daily $0"} {
+		_, err := ParseGrammar(line, Subst{}, g)
+		if err == nil {
+			t.Errorf("%q was accepted and stored the reference's literal bytes", line)
+			continue
+		}
+		if !strings.Contains(err.Error(), "args") {
+			t.Errorf("%q must be refused by naming the argument channel:\n%v", line, err)
+		}
+	}
+
+	// A value that IS there still fills the payload.
+	if f, err := ParseGrammar("put daily $1", Subst{Pos: []string{"the text"}}, g); err != nil {
+		t.Fatalf("put daily $1 with one arg: %v", err)
+	} else if got := f.Statements[0].Payload; got != "the text" {
+		t.Errorf("payload = %q, want the caller's value", got)
+	}
+
+	// And the shell keeps its own `$1`, because a declared shell line is where a shell
+	// reads it. This is the case that must not be dragged along by the fix.
+	if f, err := ParseGrammar("put daily $1", Subst{}, NewGrammar([]Op{{
+		Name: "put", Kind: KindPayload, Target: true, PayloadType: PayloadVar,
+		PayloadSpan: SpanCommandLine, Usage: "put <tree> $1",
+	}})); err != nil {
+		t.Errorf("a declared shell-line payload lost the shell's own $1: %v", err)
+	} else if got := f.Statements[0].Payload; got != "$1" {
+		t.Errorf("payload = %q, want $1 untouched", got)
 	}
 }

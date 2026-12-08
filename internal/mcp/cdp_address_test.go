@@ -128,7 +128,7 @@ func TestCdpOneShotAttachesAndDetaches(t *testing.T) {
 
 	// NO INDEX: the target alone is the one-shot form. With an index the target is
 	// expected to be attached already, which is a different command.
-	out := termText(t, s, map[string]any{"cmd": `call internal cdp@T1 {"method":"Page.reload"}`})
+	out := termText(t, s, map[string]any{"cmd": `call internal cdp@T1 $1`, "args": []any{`{"method":"Page.reload"}`}})
 	if !statusLineIs(out, "200") {
 		t.Fatalf("the one-shot form failed: %s", out)
 	}
@@ -160,7 +160,7 @@ func TestCdpSendReturnsBeforeTheAnswer(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` --send {"method":"Browser.close"}`})
+	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` --send $1`, "args": []any{`{"method":"Browser.close"}`}})
 	if !statusLineIs(out, "202") {
 		t.Fatalf("--send did not answer 202:\n%s", out)
 	}
@@ -203,7 +203,7 @@ func TestReadGrepFiltersTheWindow(t *testing.T) {
 
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
-	termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.getTargets"}`})
+	termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.getTargets"}`}})
 
 	hit := termText(t, s, map[string]any{"cmd": `read ` + h + ` --since 0 --grep Page.loadEventFired`})
 	if !strings.Contains(hit, "Page.loadEventFired") {
@@ -234,12 +234,15 @@ func TestPeerAddressRefusals(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		{"unknown connection", `call internal cdp:999 {"method":"Page.enable"}`, "no cdp:999"},
-		{"page syntax on a kind without children", `call ` + mcpPeer + `@T1 {"method":"x"}`, "only a cdp peer has"},
-		{"unknown target", `call ` + first + `@NOSUCH {"method":"x"}`, "NOSUCH names nothing"},
+		{"unknown connection", `call internal cdp:999 $1`, "no cdp:999"},
+		{"page syntax on a kind without children", `call ` + mcpPeer + `@T1 $1`, "only a cdp peer has"},
+		{"unknown target", `call ` + first + `@NOSUCH $1`, "NOSUCH names nothing"},
 	}
 	for _, tc := range cases {
-		out := termText(t, s, map[string]any{"cmd": tc.cmd})
+		// THE FRAME IS A VALUE, so what this table is asking about is the ADDRESS: the
+		// refusal it waits for is the one about the peer, and a frame typed into the line
+		// would answer with a different refusal and hide the one under test.
+		out := termText(t, s, map[string]any{"cmd": tc.cmd, "args": []any{`{"method":"Page.enable"}`}})
 		if !strings.Contains(out, tc.want) {
 			t.Errorf("%s: the reply does not say %q:\n%s", tc.name, tc.want, out)
 		}
@@ -262,7 +265,7 @@ func TestBareKindIsRefusedWhenTwoConnectionsExist(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + a})
 	defer termText(t, s, map[string]any{"cmd": "close " + b})
 
-	out := termText(t, s, map[string]any{"cmd": `call internal cdp {"method":"Target.getTargets"}`})
+	out := termText(t, s, map[string]any{"cmd": `call internal cdp $1`, "args": []any{`{"method":"Target.getTargets"}`}})
 	if statusCode(t, out) != 400 || !strings.Contains(out, "ambiguous") {
 		t.Fatalf("an unqualified address was not refused:\n%s", out)
 	}
@@ -283,7 +286,7 @@ func TestBigAnswerIsAReceiptAndPagesBack(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Runtime.evaluate","params":{"expression":"x"}}`})
+	out := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Runtime.evaluate","params":{"expression":"x"}}`}})
 	// The receipt now names the WINDOW that stopped it rather than saying "too big"
 	// about a constant (issue #204). What this test is about is unchanged: the frame
 	// is not inlined, it is named and pageable.

@@ -129,7 +129,7 @@ func TestAnOversizedFrameIsAReceiptAndPagesBack(t *testing.T) {
 	handle := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 
 	// Runtime.evaluate answers with 36 KB of multibyte text.
-	got := termText(t, s, map[string]any{"cmd": `call internal cdp@T1 '{"method":"Runtime.evaluate","params":{"expression":"1"}}'`})
+	got := termText(t, s, map[string]any{"cmd": `call internal cdp@T1 $1`, "args": []any{`{"method":"Runtime.evaluate","params":{"expression":"1"}}`}})
 	if !strings.HasPrefix(got, "TERM/1 2") {
 		t.Fatalf("the oversized answer was not accepted:\n%s", got)
 	}

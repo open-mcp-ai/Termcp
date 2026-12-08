@@ -75,6 +75,31 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	case "reader":
 		return []envelope.Slot{s.directiveReader(ctx, stmt, win)}
 	case "get":
+		// `get ext:<name> tools` IS THE DISCOVERY HALF OF `call ext:<name> <tool>`. Same name,
+		// same resolution, same restart transparency — and the words that follow `get` (`tools`,
+		// `prompts`) are the ones the address already answers, so nothing new is being taught.
+		//
+		// `get ext <name>` (no colon) stays the SAVED extension: its document, its fields, its
+		// status. The colon form is the one that is RUNNING. A caller that wanted the file and
+		// got the live instance has mixed up two words, so the refusal for a wrong word names
+		// both spellings.
+		if name, ok := extNameFromTarget(stmt.Target); ok {
+			resolved, bad := s.resolveExtAddress(ctx, stmt, name)
+			if bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			stmt = resolved
+		}
+		// --template NAMES A DOCUMENT, AND ONLY AN EXTENSION HAS ONE. On `get host` it
+		// would parse and be dropped, which is the failure this codebase keeps repeating:
+		// a flag accepted by the grammar and read by nobody. Refused by name, before the
+		// handler can answer as though it had honoured it.
+		if stmt.Kind != "ext" && boolFlag(stmt, "template") {
+			return []envelope.Slot{badRequest(stmt,
+				"--template reads an extension's config.toml, and `get "+stmt.Kind+"` has no document. "+
+					"`get "+stmt.Kind+"` already reads every field it holds.\n"+
+					"Example: get ext <name> --template   # the document, which `edit ext <name> --template` accepts back")}
+		}
 		if stmt.Kind == "task" {
 			// A RECEIPT IS READ WITHOUT A SESSION behind it: the transfer it describes
 			// outlived the call that started it, and the caller may have no session
@@ -94,6 +119,11 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// <name>` refusable by name rather than by a shrug. Without it the only way
 			// to see one extension was the full listing, so a caller that mistyped a
 			// name got fourteen rows and believed it had filtered (issue #143).
+			//
+			// `--template` IS FORWARDED AS THE SAME NAME on the other side, because it is
+			// the other half of one door: `get ext x --template` returns what
+			// `edit ext x --template` takes. A valueless selector here, a document there,
+			// and neither spelling has to be learned twice.
 			return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{
 				"action": "get", "name": stmt.Key,
 			}), win)}
@@ -138,6 +168,19 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				}
 				return []envelope.Slot{s.mcpToolList(ctx, stmt, h, win, tool)}
 			}
+			// `prompts` IS THE PEER'S OTHER NAMED TABLE. It sits on the same verb and in
+			// the same positions, because the question is the same one (`what does this
+			// peer publish, by name`) and only the answer's shape differs.
+			if stmt.Kind == "mcp" && (stmt.Key == "prompts" || (len(stmt.Args) > 0 && stmt.Args[0] == "prompts")) {
+				rest := stmt.Args
+				if stmt.Key != "prompts" {
+					rest = stmt.Args[1:]
+				}
+				if len(rest) == 0 {
+					return []envelope.Slot{s.mcpPromptList(ctx, stmt, h, win)}
+				}
+				return []envelope.Slot{s.mcpPromptGet(ctx, stmt, h, win, rest)}
+			}
 			// A WORD THE PEER DOES NOT HAVE IS REFUSED, not ignored. `get a1f3 mcp:1
 			// bogus` used to answer 200 with the generic description: the reply looked
 			// like success and said nothing about the word, so the caller read it as
@@ -161,13 +204,17 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				// NOT badRequest: that helper appends the verb's generic example, and the
 				// generic `get` example reads a file. Two lines below a peer refusal, a
 				// file example is one more address to reconcile (the failure #356 counts).
+				//
+				// ONE PAIR OF LINES PER WORD, built from the table, and both columns aligned
+				// against the WIDEST spelling (a word plus ` <name>`): a refusal that printed
+				// the first word twice ("the list" / "one entry's full detail") stopped being
+				// true the moment a second word existed, and a ragged column is where a
+				// caller concludes it is reading two different grammars.
 				return []envelope.Slot{{Code: 400, Headers: map[string]string{
 					"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
 					Body: "`" + stmt.Args[0] + "` is not something `" + stmt.Target + " " + stmt.Kind +
 						":` answers. The words that follow the address are: " + strings.Join(words, ", ") +
-						", and each takes an optional name after it:\n" +
-						"  " + addr + " " + words[0] + "          the list\n" +
-						"  " + addr + " " + words[0] + " <name>   one entry's full detail"}}
+						", and each takes an optional name after it:\n" + wordLines(addr, wordForms(words))}}
 			}
 			return []envelope.Slot{s.cdpDescribe(stmt, h, index)}
 		}
@@ -177,17 +224,38 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		// holds — the handle `open ext` printed. On any other channel `tools` is not a
 		// word this address answers, and the ordinary channel description is the reply
 		// (that is the unchanged path below).
-		if stmt.Kind == "" && (stmt.Key == "tools" || (len(stmt.Args) > 0 && stmt.Args[0] == "tools")) &&
-			s.stdioMCPChannel(stmt.Target) != "" {
-			tool := ""
-			if stmt.Key == "tools" {
-				if len(stmt.Args) > 0 {
-					tool = stmt.Args[0]
-				}
-			} else if len(stmt.Args) > 1 {
-				tool = stmt.Args[1]
+		//
+		// A WORD IT DOES NOT HAVE IS REFUSED BY NAME on such a channel, the same rule the
+		// `mcp:` branch above applies. Without it `get <handle> resources` answered the
+		// ORDINARY CHANNEL DESCRIPTION with 200 — the same "success that answers a
+		// different question" the peer branch exists to remove, on the address whose
+		// whole point is being a real MCP server.
+		if stmt.Kind == "" && s.stdioMCPChannel(stmt.Target) != "" {
+			word, rest := stmt.Key, stmt.Args
+			if word == "" && len(rest) > 0 {
+				word, rest = rest[0], rest[1:]
 			}
-			return []envelope.Slot{s.extStdioToolList(ctx, stmt, stmt.Target, win, tool)}
+			switch word {
+			case "":
+				// No word: the ordinary channel description, below.
+			case "tools":
+				tool := ""
+				if len(rest) > 0 {
+					tool = rest[0]
+				}
+				return []envelope.Slot{s.extStdioToolList(ctx, stmt, stmt.Target, win, tool)}
+			case "prompts":
+				if len(rest) == 0 {
+					return []envelope.Slot{s.extStdioPromptList(ctx, stmt, stmt.Target, win)}
+				}
+				return []envelope.Slot{s.extStdioPromptGet(ctx, stmt, stmt.Target, win, rest)}
+			default:
+				return []envelope.Slot{{Code: 400, Headers: map[string]string{
+					"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
+					Body: "`" + word + "` is not something `" + stmt.Target + "` answers. The words that follow " +
+						"this address are: " + strings.Join(stdioMCPWords, ", ") + ", and each takes an optional " +
+						"name after it:\n" + wordLines(stmt.Target, wordForms(stdioMCPWords))}}
+			}
 		}
 		// `--offset`/`--length` ON `get` BELONG TO `--op sha256` ONLY: accepting them on
 		// `get <session>` or `--op stat` and dropping them would answer a different
@@ -455,6 +523,14 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			if mode, ok := stmt.Flag("mode"); ok {
 				flags["mode"] = mode
 			}
+			// `--bytes N` BOUNDS THE READ. It already means exactly this one shape over —
+			// `read … file … --bytes 5 | write …` moves 5 bytes — so accepting it here and
+			// returning the whole file answered a different question than the one asked,
+			// and the caller had no way to tell: 5 was asked for, everything came back.
+			// `read` has no `--length`, so there is no second spelling to disambiguate.
+			if n, ok := stmt.Flag("bytes"); ok {
+				flags["length"] = n
+			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		}
 		// A REGISTRY HANDLE IS ALWAYS A FRAME SOURCE; A SHELL IS BYTES UNLESS ASKED.
@@ -573,6 +649,20 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	// "something that speaks JSON-RPC", and the caller should not have to know which
 	// kind of pipe it is talking through — so one verb covers both.
 	case "call":
+		// `call ext:<name> <tool>` IS THE STABLE ADDRESS: the name resolves to whatever
+		// instance exists now, so a restart does not hand the caller a dead handle. The
+		// resolution runs per call and only for this spelling — every other target is left
+		// exactly as written.
+		if name, ok := extNameFromTarget(stmt.Target); ok {
+			if bad := s.extAddressRefusal(ctx, stmt); bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			resolved, bad := s.resolveExtAddress(ctx, stmt, name)
+			if bad != nil {
+				return []envelope.Slot{*bad}
+			}
+			stmt = resolved
+		}
 		return s.peerChannel(ctx, stmt, win, "call", nil)
 
 	// --- ls on a peer lists what it holds, not what the SSH side holds ---
@@ -592,11 +682,18 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// Only create reaches here: a file is made with mkdir, or as a symlink when
 			// --target names what it points at.
 			//
-			// THE LINK GROUP NEEDS AN --op AS WELL AS THE ACTION, and the caller should not
-			// have to supply one: --target already says this is a symlink, so requiring
-			// `--op symlink` too would be a second way to say the same thing. Note the
-			// argument order flips going in: the node's key is the LINK path and --target
-			// is what it points at, while the handler calls those link_path and target.
+			// `--op` NAMES EXACTLY ONE WORD HERE (link), and saying so is what stops the
+			// other words from being accepted: `--op mkdir` happened to work because
+			// mkdir IS the default action, while `--op rename` or `--op delete` — the
+			// words a caller guesses from what it wants — were accepted and then made a
+			// directory instead. The answer lists where each of them actually lives.
+			if op, ok := stmt.Flag("op"); ok && op != "link" {
+				return []envelope.Slot{badRequest(stmt, "`create <session> file` takes one --op: link "+
+					"(a hard link, with --target naming the file that already exists). Without --op it makes a "+
+					"directory; --target alone makes a SYMLINK. Everything else that changes a file is `write "+
+					"<session> file <path> --op chmod|chown|chtimes|truncate|statvfs`, and removing one is `rm "+
+					"<session> file <path>`. Got --op "+quoteOrDash(op)+".")}
+			}
 			action := "mkdir"
 			flags := map[string]string{"action": action, "remote-path": stmt.Key}
 			if target, ok := stmt.Flag("target"); ok {
@@ -618,16 +715,39 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, flags), win)}
 		case "host":
+			if bad := refuseExtensionFlagsOnKind(stmt, "host"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveHost(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
 			}), win)}
 		case "ext":
+			// Two facts `--apply` needs across the call below: whether the file had moved
+			// before it ran, and whether it ran at all.
+			var applyWasPending, applyRan bool
+
+			// AN EXTENSION HAS FOUR FLAGS AND FIFTEEN IT DOES NOT.
+			//
+			// Its fields live in config.toml, and every one of them used to have a flag
+			// here — --command, --url, --allow, --paths, --forwards, --headers, --targets,
+			// --args and the rest. Those are gone from the grammar. What is left in it are
+			// the flags other kinds read, and on an ext they would parse and be dropped by a
+			// handler that never looks at them: `create ext x --description foo` answered
+			// 200 and stored nothing.
+			//
+			// THE REFUSAL IS THE POINT OF THE REMOVAL. A document is written whole, so a
+			// field flag could not be honoured even in principle without re-marshalling the
+			// file — which is what dropped the author's comments. Refused by name, before
+			// the handler runs, with the three lines that do work.
+			if bad := refuseNonDocumentFlags(stmt); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			// `update` was the old name for the same write; ext kept it because the
 			// config file calls the field `update`. One verb here, one word there.
 			if act == "edit" {
 				act = "update"
 			}
-			// --restart REBUILDS THE SESSION, and it is the one thing on this node that is
+			// --apply RE-READS THE DOCUMENT, and it is the one thing on this node that is
 			// not a configuration change. An edit already rebuilds when it changes the
 			// session template — the reconciler compares a fingerprint — but not when the
 			// template reads the same and only the FILE it names has changed, which is
@@ -635,13 +755,25 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			// DSL is the only entrance an agent gets, so without this it had no way to say
 			// "rebuild it": the reconciler's action was reachable from the MCP tool and the
 			// admin API, but not from the language the agent actually speaks.
-			if boolFlag(stmt, "restart") {
-				if other := firstFlagOtherThan(stmt, "restart"); other != "" {
+			//
+			// IT IS ALSO THE ONLY DOOR A FILE-WRITE CALLER HAS. `write <session> file
+			// ext:<name>/config.toml` puts bytes in the right place and the store — the only
+			// writer that notifies the reconciler — was not involved. So this is what makes
+			// the two layers compose instead of one being a trap.
+			if boolFlag(stmt, "apply") {
+				if other := firstFlagOtherThan(stmt, "apply"); other != "" {
 					return []envelope.Slot{badRequest(stmt,
-						"--restart rebuilds the session and changes no configuration, so it cannot be combined with --"+
-							other+"; send the edit and the rebuild as two calls")}
+						"--apply re-reads the document and changes no configuration, so it cannot be combined with --"+
+							other+"; send the edit and the apply as two calls")}
 				}
 				act = "retry"
+				// WHAT IT WAS BEFORE, so the answer can say what changed. `success: true`
+				// cannot: nothing rebuilt and everything rebuilt are the same word, and the
+				// caller's actual question is "did it pick up my edit".
+				if st, ok := s.extensions.Status(stmt.Key); ok {
+					applyWasPending = st.PendingChange
+				}
+				applyRan = true
 			}
 			// --values WITHOUT --template IS THE INSTALLATION STEP, not an edit of the
 			// document. The two are different questions (what the extension IS, versus what
@@ -652,10 +784,17 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 					act = "set"
 				}
 			}
-			return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{
+			slot := s.directiveExtension(ctx, withFlags(stmt, map[string]string{
 				"action": act, "name": stmt.Key,
-			}), win)}
+			}), win)
+			if applyRan && slot.Code == 200 {
+				slot.Body = applyNote(applyWasPending) + slot.Body
+			}
+			return []envelope.Slot{slot}
 		case "alias":
+			if bad := refuseExtensionFlagsOnKind(stmt, "alias"); bad != nil {
+				return []envelope.Slot{*bad}
+			}
 			return []envelope.Slot{s.directiveAlias(ctx, aliasStatement(stmt, false), win)}
 		}
 		usage := ""
@@ -1044,3 +1183,58 @@ func fileGroupForOp(op string) (string, bool) {
 // shorter than the default; an explicit 0 means "do not wait", which is not a deadline a
 // request/response call can use, so it falls back to the peer default.
 const defaultPeerWindow = 15 * time.Second
+
+// wordForm is one word an address answers, and what a refusal has to say about it: the
+// spelling, what its bare form gives back, and what naming one gives back.
+//
+// ONE TABLE FOR BOTH DOORS. The peer refusal and the stdio-channel refusal name the same
+// two words, and describing `tools` as "the list" on one address and "list the tools" on
+// the other is how a caller concludes it is reading two grammars. The words themselves
+// come from whoever enforces them (peerSubcommands, stdioMCPWords); this only says what
+// each one does.
+var mcpWordForms = map[string][2]string{
+	"tools":   {"list the tools", "one tool's input schema"},
+	"prompts": {"list the prompts", "one prompt's messages"},
+}
+
+// wordForms fills in the description of each word, in the order given.
+//
+// A WORD WITH NO ENTRY IS STILL LISTED, with the generic pair: a word that exists must
+// appear in a refusal that exists to name the words that exist, and inventing a specific
+// description for one nobody has described yet would be worse than saying less.
+func wordForms(words []string) []wordForm {
+	forms := make([]wordForm, 0, len(words))
+	for _, w := range words {
+		d, ok := mcpWordForms[w]
+		if !ok {
+			d = [2]string{"the list", "one entry's full detail"}
+		}
+		forms = append(forms, wordForm{w, d[0], d[1]})
+	}
+	return forms
+}
+
+type wordForm struct{ word, list, one string }
+
+// wordLines renders both forms of every word, aligned against the widest spelling (a word
+// plus ` <name>`). Alignment is not decoration: a ragged column is where a caller
+// concludes it is reading two different grammars.
+func wordLines(addr string, forms []wordForm) string {
+	widest := 0
+	for _, f := range forms {
+		if n := len(f.word) + len(" <name>"); n > widest {
+			widest = n
+		}
+	}
+	var b strings.Builder
+	for _, f := range forms {
+		list := addr + " " + f.word
+		b.WriteString("  " + list + strings.Repeat(" ", widest-len(f.word)) + "  " + f.list + "\n")
+		b.WriteString("  " + list + " <name>" + strings.Repeat(" ", widest-len(f.word)-len(" <name>")) + "  " + f.one + "\n")
+	}
+	return b.String()
+}
+
+// stdioMCPWords is the grammar of an extension's stdio MCP channel, for the refusal that
+// prints it. The switch in directiveGet is what enforces the same two words.
+var stdioMCPWords = []string{"tools", "prompts"}

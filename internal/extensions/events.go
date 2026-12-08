@@ -47,7 +47,7 @@ func (r *Reconciler) reviveTargets(ctx context.Context) {
 			continue
 		}
 		st.resetRetryBudget()
-		r.notifyChange()
+		r.notifyChange(st.name())
 		r.retryTargetNow(st.name(), st.host())
 	}
 }
@@ -67,11 +67,12 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 		// forgetting a broken extension leaves "unavailable forever, reason unknown".
 		if r.store.Exists(name) {
 			for _, st := range r.statesOfName(name) {
+				st.answered()
 				st.leaveGroup()
 				st.mark(StatusUnavailable)
 				st.recordFailure("target", "extension config is no longer valid: "+err.Error())
 			}
-			r.notifyChange()
+			r.notifyChange(name)
 			return
 		}
 		r.Forget(name)
@@ -80,11 +81,12 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 	idleLimit, idleErr := ext.IdleTimeoutDuration()
 	if idleErr != nil {
 		for _, st := range r.statesOfName(name) {
+			st.answered()
 			st.leaveGroup()
 			st.mark(StatusUnavailable)
 			st.recordFailure("target", idleErr.Error())
 		}
-		r.notifyChange()
+		r.notifyChange(name)
 		return
 	}
 	targets := ext.EffectiveTargets()
@@ -105,6 +107,10 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 	for _, t := range targets {
 		view := forTarget(ext, t.Host)
 		st := r.stateFor(name, t.Host)
+		// THE RECONCILER HAS NOW READ THIS TEMPLATE, so a reader that finds the state
+		// afterwards must not enqueue the same pass again. Without this, the first `ls ext`
+		// of a running instance would queue one redundant Sync per template.
+		st.answered()
 		st.setRun(ctx)
 		st.setLazy(view.Lazy(), idleLimit)
 
@@ -119,8 +125,43 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 				r.detach(st)
 				st.mark(StatusDisabled)
 				st.resetRetryBudget()
-				r.notifyChange()
+				r.notifyChange(name)
 			}
+			continue
+		}
+
+		// A STOPPED EXTENSION IS ONE A PERSON PRESSED STOP ON, and this walk is the
+		// thing that would otherwise undo it: a resident or forwarding template is
+		// brought up here on every pass, so a stop that only closed the channels
+		// looked like a switch that sprang back the moment anything re-read the file.
+		//
+		// THE CLEARING IS A CALLER'S, NEVER THIS LOOP'S. Acquire and Retry undo it, and
+		// nothing here does — including an edit, which is about the document and not a
+		// request to run it. A walk that decided for itself when to forget the stop
+		// would make the button's meaning depend on timing.
+		//
+		// THE SWITCH IS NOT AN ASK EITHER, and this is where that is enforced. The two
+		// answers are orthogonal: the switch says whether this package is installed here
+		// — a file, a restart survives it, it covers every host — and Stop says whether
+		// this run should continue — runtime only, and a restart forgets it. Neither is
+		// a statement about the other, so re-enabling a package does NOT resume a stopped
+		// extension. It comes back installed and available and still down, which is what
+		// the person asked for; only an ask starts it. Making the switch resume a run
+		// would give Stop the meaning "until somebody flips an unrelated switch", and
+		// this loop would have to infer that a switch moved from state it writes itself —
+		// a timing question rather than a fact.
+		if st.isStopped() {
+			// The status word follows the switch: an enabled extension that is stopped is
+			// "not running", even if the last thing the state saw was the switch being
+			// off. Without the second half a stop that outlived a disable would come
+			// back showing `disabled` over an enabled template — the card would offer
+			// nothing because it believed the switch was still off.
+			if had := st.leaveGroup(); had || st.statusOf() != StatusIdle {
+				r.detach(st)
+				st.mark(StatusIdle)
+				r.notifyChange(name)
+			}
+			st.stopIdle()
 			continue
 		}
 
@@ -143,7 +184,7 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 			st.stopIdle()
 			st.mark(StatusUnavailable)
 			st.resetRetryBudget()
-			r.notifyChange()
+			r.notifyChange(name)
 		}
 
 		// The connection is not a caller's to hold: a channel belongs to the caller that
@@ -201,11 +242,15 @@ func (r *Reconciler) Forget(name string) {
 		r.states.Delete(stateKey(name, st.host()))
 	}
 	r.closeUnnamedGroups()
-	r.notifyChange()
+	r.notifyChange(name)
 	slog.Debug("extension removed", "name", name)
 }
 
 // closeUnnamedGroups closes every connection no state names any more.
+//
+// A GROUP MID-DIAL IS MARKED, NOT CLOSED AND NOT FORGOTTEN. It names no session yet,
+// so there is nothing here to close; deleting it is what leaked the connection the
+// dial was about to make. The attempt closes what it built instead.
 func (r *Reconciler) closeUnnamedGroups() {
 	var groups []*extGroup
 	r.groups.Range(func(_, v any) bool {
@@ -214,6 +259,10 @@ func (r *Reconciler) closeUnnamedGroups() {
 	})
 	for _, g := range groups {
 		if r.groupNamed(g.key) {
+			continue
+		}
+		if g.dialing.Load() != nil {
+			g.abandoned.Store(true)
 			continue
 		}
 		r.closeGroup(g)
@@ -274,7 +323,7 @@ func (r *Reconciler) startProbe(ctx context.Context, name, target string) {
 	if !claimed {
 		return
 	}
-	r.notifyChange()
+	r.notifyChange(name)
 	r.probes.Add(1)
 	go func() {
 		defer r.probes.Done()

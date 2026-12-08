@@ -1,12 +1,14 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/open-mcp-ai/termcp/internal/clock"
+	"github.com/open-mcp-ai/termcp/internal/extensions"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/mcp"
 	"github.com/open-mcp-ai/termcp/pkg/api"
@@ -234,7 +236,7 @@ func listFromDoc(res *mcp.CallToolResult, listKey, field string) string {
 // pastes — so a caller that copies this row can act on it directly instead of
 // calling `get ext` to translate.
 
-func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
+func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement, win termArgs, res *mcp.CallToolResult, all, withTools bool) string {
 	doc, ok := toolResultMap(res)
 	if !ok {
 		return toolResultText(res)
@@ -264,6 +266,34 @@ func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
 		name := getString(item, "name", "")
 		state := getString(item, "status", "")
 		handle := getString(item, "session_id", "")
+		// A SHAPE WITHOUT A TOOL SURFACE HAS NO LIVE HANDLE TO OFFER, and it is the shape most
+		// likely to be read from this list alone: a file window or a tunnel used to end its
+		// row with a dash and no line, so the reader had to guess whether it was broken,
+		// disabled, or simply not a tool server. The next call is the one that shape has.
+		//
+		// THE HINT COMES FROM THE DOCUMENT, so a row this instance cannot read gets none: a
+		// promise made about an extension that is not there would be a guess. A tool server
+		// that has not started yet is the common case on a fresh instance, and its call works
+		// anyway — the name starts what it needs.
+		shapeLine := ""
+		if name != "" && s.extensions != nil {
+			if ext, err := s.extensions.Store().Load(name); err == nil {
+				if ch, ok := ext.ChannelNamed(""); !ok || !channelSpeaksTools(ch) {
+					shapeLine = extShapeNextCall(name, ext, ch)
+				} else if withTools {
+					// THE CALLER ASKED FOR THE MAP, so the names replace the placeholder — whether
+					// or not the extension was already running. Checking this only on the
+					// not-running branch is how the flag first shipped doing nothing at all: a row
+					// with a live handle took the branch below and printed the generic hint, so the
+					// one call that was supposed to answer the question answered it only for
+					// extensions nobody had used yet.
+					names, why := s.extToolNames(ctx, stmt, name, win)
+					shapeLine = extToolHintNames(name, names, why)
+				} else {
+					shapeLine = extToolHint(name, "")
+				}
+			}
+		}
 		if shell := getString(item, "shell_id", ""); shell != "" {
 			// The address when it can be derived, the id otherwise: a shell-less
 			// extension (an SFTP-only window) has no channel and reports its
@@ -297,10 +327,16 @@ func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
 		// again on forty rows would bury the rows that do carry something to copy. The
 		// rule the line exists for is "this address is live, take it from here", and a
 		// dash is not an address.
-		if isLiveHandle(handle) {
-			if next := extNextCall(handle); next != "" {
+		if withTools && shapeLine != "" {
+			// --tools ANSWERS THE QUESTION IT WAS ASKED even when the handle is live: the caller
+			// wanted the names, and `call ext:<name> <tool>` is the one thing it already knew.
+			b.WriteString("    → " + shapeLine + "\n")
+		} else if isLiveHandle(handle) {
+			if next := s.extNextCall(name, handle); next != "" {
 				b.WriteString("    → " + next + "\n")
 			}
+		} else if shapeLine != "" {
+			b.WriteString("    → " + shapeLine + "\n")
 		}
 	}
 	if b.Len() == 0 {
@@ -309,41 +345,7 @@ func (s *Server) extensionListing(res *mcp.CallToolResult, all bool) string {
 	if hidden > 0 {
 		b.WriteString(fmt.Sprintf("(%d more not shown; `ls ext --all` lists every extension)\n", hidden))
 	}
-	// ONE REAL ADDRESS, COPIED FROM WHAT THIS REPLY JUST PRINTED. Placeholders
-	// (`<peer>`, `<session>`) teach that an address is a shape to fill in; it is a
-	// live value that drifts, and the callers who got it wrong copied an index from an
-	// earlier `open ext` rather than inventing one (#356). A tail line that is already
-	// a working call is worth more than a sentence about one.
-	if sum := s.lsExtSummary(items); sum != "" {
-		b.WriteString(sum)
-	}
 	return b.String()
-}
-
-// lsExtSummary is the "start here" tail: the first address this listing printed,
-// already written as a call, plus the one fact a reader of an address column needs.
-func (s *Server) lsExtSummary(items []any) string {
-	for _, raw := range items {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		handle := getString(item, "session_id", "")
-		if shell := getString(item, "shell_id", ""); shell != "" {
-			handle = s.addressOf(getString(item, "session_id", ""), shell)
-		} else if peer := s.extPeerHandleOf(getString(item, "session_id", ""), getString(item, "name", "")); peer != "" {
-			handle = peer
-		}
-		if !isLiveHandle(handle) {
-			continue
-		}
-		next := "call " + handle + " '<frame>'"
-		if strings.Contains(handle, " mcp:") {
-			next = "get " + handle + " tools"
-		}
-		return "\nnext: " + next + "   (an address is live: re-run `ls ext` after opening or closing one)\n"
-	}
-	return ""
 }
 
 // addressOf turns a session id and a channel id into the address the rest of the
@@ -376,13 +378,13 @@ func (s *Server) addressOf(sessionID, shellID string) string {
 // three axes that bound a stream bound a listing or a document.
 
 func generatedSlot(stmt directive.Statement, win termArgs, body string) envelope.Slot {
-	capped, code, cut, total := capGeneratedCounted(body, win)
+	capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 	headers := map[string]string{"Path": stmt.Path}
-	noteTruncated(headers, code, cut, total, win)
+	noteTruncated(headers, code, cut, total, totalLines, win)
 	return envelope.Slot{Code: code, Headers: headers, Body: capped}
 }
 
-func noteTruncated(headers map[string]string, code, cut, total int, win termArgs) {
+func noteTruncated(headers map[string]string, code, cut, total, totalLines int, win termArgs) {
 	if code != 200 && total > 0 {
 		// The same Content-Range a streamed read uses, saying only how long the reply
 		// would have been. A generated reply has no cursor, so `bytes */N` is the whole
@@ -400,16 +402,42 @@ func noteTruncated(headers map[string]string, code, cut, total int, win termArgs
 	// needed are already here: the whole reply's size (`total`) and the caller's own
 	// `total_bytes_limit`, so the next call can be spelled out instead of described.
 	// A generated reply has no cursor, so re-issuing is the only move — say it.
-	next := fmt.Sprintf("re-issue with bytes_limit=%d", total)
-	if limit := win.TotalBytesLimit; limit > 0 && total > limit {
-		next += fmt.Sprintf(" and total_bytes_limit=%d", total)
+	//
+	// BOTH WINDOWS HAVE TO BE NAMED, because either one can be the binding one and the
+	// caller cannot tell which from the reply. Measured: `help ext --all` is 264 lines /
+	// 18 KB, and a call that raised bytes_limit to 20000 still came back cut, because
+	// lines_limit was 200 — the advice named only the byte window and re-issuing with it
+	// changed nothing. So each axis is raised only if it is the one that cut, and the
+	// arithmetic is done here rather than left to the caller.
+	next := ""
+	raiseBytes, raiseLines := 0, 0
+	if win.BytesLimit > 0 && total > win.BytesLimit {
+		raiseBytes = total
+	}
+	if win.LinesLimit > 0 && totalLines > win.LinesLimit {
+		raiseLines = totalLines
+	}
+	if raiseBytes > 0 || raiseLines > 0 {
+		parts := make([]string, 0, 2)
+		if raiseBytes > 0 {
+			parts = append(parts, fmt.Sprintf("bytes_limit=%d", raiseBytes))
+		}
+		if raiseLines > 0 {
+			parts = append(parts, fmt.Sprintf("lines_limit=%d", raiseLines))
+		}
+		next = "re-issue with " + strings.Join(parts, " and ")
+		if limit := win.TotalBytesLimit; limit > 0 && raiseBytes > 0 && raiseBytes > limit {
+			next += fmt.Sprintf(" and total_bytes_limit=%d", raiseBytes)
+		}
+	} else {
+		next = "re-issue with a larger window"
 	}
 	headers["Truncated"] = fmt.Sprintf("%d bytes withheld by this call's window (bytes_limit %d, lines_limit %d); next: %s — a generated reply has no cursor to continue from",
 		cut, win.BytesLimit, win.LinesLimit, next)
 }
 
 func capGenerated(body string, win termArgs) (string, int) {
-	capped, code, _, _ := capGeneratedCounted(body, win)
+	capped, code, _, _, _ := capGeneratedCounted(body, win)
 	return capped, code
 }
 
@@ -427,14 +455,15 @@ func capGenerated(body string, win termArgs) (string, int) {
 // foldOrTruncate already appends its own notice to a truncated body; this number is for
 // the reply's headers, which is where a caller looks before reading the body at all.
 
-func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, total int) {
+func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, total, totalLines int) {
 	total = len(body)
+	totalLines = strings.Count(body, "\n")
 	if win.BytesLimit == 0 {
 		// The schema's zero-byte window: streamed replies hand back a handle and
 		// consume nothing; a generated reply has no stream, so it is simply empty.
 		// The total still travels, because "how big is this page" is the one fact a
 		// caller needs before deciding to spend a window on it.
-		return "", 204, 0, total
+		return "", 204, 0, total, totalLines
 	}
 	code = 200
 	cut = 0
@@ -456,7 +485,7 @@ func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, t
 			}
 		}
 	}
-	return body, code, cut, total
+	return body, code, cut, total, totalLines
 }
 
 // setFlagString copies a string flag into a handler argument.
@@ -613,11 +642,70 @@ func isLiveHandle(handle string) bool {
 // extNextCall derives the call a handle invites, from the handle alone.
 //
 // MECHANICAL, NOT CONFIGURED: every extension already reports what it is — a peer
-// address, a channel index, or a session — and the three shapes have three different
-// next calls. Asking each template to describe itself would be a second source of
-// truth for a fact the state already holds, and the one template that forgot to answer
-// would be the one a caller is stuck on.
-func extNextCall(handle string) string {
+// address, a channel index, or a session — and the shapes have different next calls.
+// Asking each template to describe itself would be a second source of truth for a fact
+// the state already holds, and the one template that forgot to answer would be the one
+// a caller is stuck on.
+//
+// A BARE `<session>:<idx>` IS NOT ONE KIND. It is every channel that has no `mcp:`/`jrpc:`/
+// `cdp:` suffix, and the two things living there want opposite instructions: an ordinary
+// pipe takes a raw frame, while an extension process speaking MCP over a pipe is reached
+// with `get … tools` / `call … <tool>`. The first version guessed from the string alone
+// and told every bare channel to "handshake first", so a stdio MCP extension's own row
+// invited the one call its notes say not to make. The kind is asked of the registry, which
+// already answers this question for `call` and `get`.
+// extShapeNextCall is the next step for an extension that is not a tool server. One
+// sentence per shape, because "no tools" is not a repair on its own.
+func extShapeNextCall(name string, ext *extensions.Extension, ch extensions.Channel) string {
+	switch {
+	case ch.Kind == extensions.ChannelPTY || strings.EqualFold(ch.Mode, "pty"):
+		return "open ext " + name + "   (a terminal: then `input <channel> $1` and `read <channel> --tail 20`)"
+	case len(ext.Paths) > 0:
+		return "read <session> file ext:" + name + "/<path>   (a file window: `ls ext " + name + "` lists what it holds)"
+	case len(ext.Exposes) > 0:
+		return "get ext " + name + " --all   (publishes an HTTP surface; the target answers it)"
+	default:
+		return "get ext " + name + " --all   (a forward: `ls <session> forward` shows the live tunnels)"
+	}
+}
+
+// extToolHint is what a tool-bearing row hands over: the name to keep, and the address
+// that works right now, named as such. Both spellings appear because they answer different
+// questions — "what do I write down" and "what can I type this second" — and the row that
+// printed only the handle is the one a witness run followed into an address that expired
+// on the next restart.
+// extToolHintNames is extToolHint with the tool names in place of `<tool>`, which is the
+// whole of `ls ext --tools`: the row already said where to call, this says what to call.
+// extToolHintNames is the row for `ls ext --tools`: the names when the extension answered,
+// and the reason when it did not. A reason replaces the whole hint, because a row that says
+// "call ext:v1cat answered something that is not a tool table" reads as if the CALL failed —
+// nothing was called, the extension was asked what it offers.
+func extToolHintNames(name, names, why string) string {
+	if strings.TrimSpace(names) == "" {
+		if why == "" {
+			return extToolHint(name, "")
+		}
+		return "no tools to list: " + why
+	}
+	return "call ext:" + name + " " + names + "   (args:[{…}]; `get ext:" + name + " tools` has the schemas)"
+}
+
+func extToolHint(name, handle string) string {
+	if name == "" {
+		return "get " + handle + " tools   ·   call " + handle + " <tool>   (args:[{…}])"
+	}
+	if handle == "" {
+		// Nothing is running, so there is no live address to name — and the call still works,
+		// because the name starts what it needs.
+		return "get ext:" + name + " tools   ·   call ext:" + name + " <tool>   (args:[{…}]; " +
+			"nothing to start by hand)"
+	}
+	return "get ext:" + name + " tools   ·   call ext:" + name + " <tool>   (args:[{…}]; " +
+		"the live address " + handle + " is renumbered when the extension restarts, " +
+		"so `ext:" + name + "` is the form to write down)"
+}
+
+func (s *Server) extNextCall(name, handle string) string {
 	switch {
 	case strings.Contains(handle, " mcp:") || strings.Contains(handle, " jrpc:") || strings.Contains(handle, " cdp:"):
 		kind := "mcp"
@@ -627,14 +715,30 @@ func extNextCall(handle string) string {
 			kind = "cdp"
 		}
 		if kind == "mcp" {
-			return "get " + handle + " tools   ·   call " + handle + " <tool> {…}"
+			// THE STABLE SPELLING FIRST, THE LIVE ADDRESS SECOND.
+			//
+			// This line used to hand out only the handle — a session id and a peer number —
+			// which is exactly the address `help ext` tells the reader NOT to write down,
+			// because a restart renumbers it. A witness run measured the cost: the page the
+			// guide calls the capability hub taught the volatile form, the durable one lived
+			// on a page the reader had to guess to ask for, and it took two extra turns to
+			// find `ext:<name>` while holding a working-but-expiring address.
+			//
+			// The handle stays, because it works right now and this row is about right now —
+			// it is named as the LIVE address rather than as the thing to remember.
+			return extToolHint(name, handle)
 		}
 		if kind == "cdp" {
-			return "ls " + handle + "   ·   call " + handle + " {method}"
+			return "ls " + handle + "   ·   call " + handle + "   (frame in args)"
 		}
-		return "call " + handle + " '<json-rpc frame>'   (a pipe: it answers only after the peer handshakes)"
+		return "call " + handle + " $FRAME   (a pipe: it answers only after the peer handshakes; pass the frame as args)"
 	case strings.Contains(handle, ":"):
-		return "call " + handle + " '<json-rpc frame>'   (a pipe: handshake first; idle closes it and the index can drift)"
+		if s.stdioMCPChannel(handle) != "" {
+			return extToolHint(name, handle)
+		}
+		// A PTY EXTENSION HAS NO TOOL TABLE, so the name form does not exist for it: what
+		// a caller does next is type into a channel, and only the handle says which.
+		return "call " + handle + " $FRAME   (a pipe: handshake first; idle closes it and the index can drift; pass the frame as args)"
 	default:
 		return "run " + handle + " <idx> $1   ·   read " + handle + " <idx> --tail 40"
 	}

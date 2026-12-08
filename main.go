@@ -274,7 +274,18 @@ func main() {
 	}
 
 	if err := cfg.Validate(); err != nil {
+		// A REJECTED --host MAY BE A DIFFERENT COMMAND. The non-loopback refusal is about
+		// what this process would BIND; a caller that typed a remote address at
+		// `daemon stdio` was trying to reach an instance that already runs there, which is
+		// the bridge one command over. The error explains a server's requirement and cannot
+		// know what the caller meant, so the pointer is offered beside it, not instead.
 		fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+		if bridging && config.IsNonLoopbackHost(cfg.Host) {
+			fmt.Fprintf(os.Stderr,
+				"to bridge to an instance that already runs on %s, name the URL instead: "+
+					"`termcp stdio %s` (run `termcp daemon start` on that machine if nothing is listening there yet)\n",
+				cfg.Host, daemon.BaseURL(cfg.Host, cfg.Port))
+		}
 		os.Exit(2)
 	}
 

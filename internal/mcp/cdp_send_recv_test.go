@@ -29,7 +29,7 @@ func TestPeerSendThenRecvDeliversTheAnswer(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	sent := termText(t, s, map[string]any{"cmd": `call ` + h + ` --send {"id":7,"method":"Target.getTargets","params":{}}`})
+	sent := termText(t, s, map[string]any{"cmd": `call ` + h + ` --send $1`, "args": []any{`{"id":7,"method":"Target.getTargets","params":{}}`}})
 	if !strings.HasPrefix(sent, "TERM/1 202") {
 		t.Fatalf("send did not answer 202:\n%s", sent)
 	}
@@ -109,7 +109,7 @@ func TestRecvOnAStreamableHttpMcpChannelReadsUnsolicitedEvents(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	// One call to negotiate the session ID.
-	initGot := termText(t, s, map[string]any{"cmd": "call " + h + ` '{"id":1,"method":"init"}'`})
+	initGot := termText(t, s, map[string]any{"cmd": "call " + h + ` $1`, "args": []any{`{"id":1,"method":"init"}`}})
 	if !strings.HasPrefix(initGot, "TERM/1 2") {
 		t.Fatalf("init call failed:\n%s", initGot)
 	}
@@ -155,7 +155,7 @@ func TestCloseForgetsTheChannel(t *testing.T) {
 func TestCallOnAHandleThatIsNotThere(t *testing.T) {
 	s := newTestServer(t)
 	internalSession(t, s)
-	got := termText(t, s, map[string]any{"cmd": `call nosuchhandle {"jsonrpc":"2.0","id":1,"method":"x"}`})
+	got := termText(t, s, map[string]any{"cmd": `call nosuchhandle $1`, "args": []any{`{"jsonrpc":"2.0","id":1,"method":"x"}`}})
 	if !strings.HasPrefix(got, "TERM/1 4") && !strings.HasPrefix(got, "TERM/1 5") {
 		t.Fatalf("a frame sent to a handle that does not exist was accepted:' + bs + 'n%s", got)
 	}
@@ -212,7 +212,7 @@ func TestACallToADeadPeerIsAConnectionFailure(t *testing.T) {
 	srv := deadPeer(t)
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 
-	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"id":1,"method":"Target.getTargets","params":{}}`, "timeout": 2})
+	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"id":1,"method":"Target.getTargets","params":{}}`}, "timeout": 2})
 	if !strings.HasPrefix(got, "TERM/1 5") {
 		t.Fatalf("a call to a dead peer was answered as if it succeeded:\n%s", got)
 	}
@@ -236,7 +236,7 @@ func TestACallOnAJrpcChannelThatDiedIsAlsoAConnectionFailure(t *testing.T) {
 	ws := "ws" + strings.TrimPrefix(srv.URL, "http") + "/rpc"
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal jrpc " + ws}))
 
-	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"id":1,"method":"ping"}`, "timeout": 2})
+	got := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"id":1,"method":"ping"}`}, "timeout": 2})
 	if !strings.HasPrefix(got, "TERM/1 5") {
 		t.Fatalf("a call on a dead jrpc channel was answered as if it succeeded:\n%s", got)
 	}

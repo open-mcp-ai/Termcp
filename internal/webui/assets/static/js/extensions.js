@@ -35,12 +35,9 @@
 // cards from the same rows rather than from a cache of its own.
 var _extRows = null;
 
-// Reconciler statuses, in the order the panel lists them: what can be used
-// first, what is being brought up, what needs attention, what was put away.
-/* Order is the panel's reading order, and it is a claim about what the reader
-   should look at first: something running, then something one ask away, then
-   something trying, then something down, then something parked. */
-var EXT_STATUS_ORDER = ['available', 'idle', 'probing', 'unavailable', 'disabled'];
+// The cards the last frame drew, keyed by name, so a repaint can update the ones
+// that changed and leave the rest alone. See renderExtensionGrid.
+var _extCards = {};
 
 // The lamp class is keyed on the status, so a status the panel has never seen
 // falls back to the down lamp rather than to no dot at all.
@@ -56,11 +53,12 @@ var EXT_LAMP_CLASSES = {
   disabled: 'is-disabled'
 };
 
-// A clockwise arrow, read as "try again": the one per-card key, for the
-// repair an author is most often looking at a down extension to make.
-// A trash can, read as "remove this extension": the card is where an author
-// looks when a template is no longer wanted.
-var SVG_EXT_RETRY = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8a6 6 0 11-1.9-4.4"/><path d="M14 1.6V4.6H11"/></svg>';
+/* STOP AND RUN ARE THE ONLY TWO FACES OF ONE KEY: a square while it is running, a
+   triangle while it is not. A third "retry" arrow was here for a moment and it was a
+   mistake — a down extension has exactly one thing to do next, and two glyphs that
+   both mean "bring it up" made the reader stop and compare them. */
+var SVG_EXT_STOP = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>';
+var SVG_EXT_RUN = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><path d="M5 3.2l8 4.8-8 4.8z"/></svg>';
 
 function extLampClass(status) {
   return EXT_LAMP_CLASSES[status] || 'is-offline';
@@ -76,6 +74,12 @@ function extStatusLabel(status) {
     case 'idle': return t('ext.status.idle');
     case 'probing': return t('ext.status.probing');
     case 'disabled': return t('ext.status.disabled');
+    /* THERE IS NO SEPARATE WORD FOR "a person stopped it". A stopped extension and one
+       nobody has asked for are the same observable state — nothing is running, and the
+       key beside the card starts it either way — so one word covers both. The previous
+       split said "on demand" for the second, which reads as a POLICY ("this starts
+       itself when asked") in a slot that answers a FACT ("is it running"), and a reader
+       who had just pressed Stop had no way to see it was the same situation. */
     default: return t('ext.status.unavailable');
   }
 }
@@ -88,15 +92,18 @@ function extForwardLabel(kind) {
   return (s === key) ? (kind || '') : s;
 }
 
-/* Sort by what the reader is here for, then by name: an extension that is up is
-   above one that is trying, which is above one that is down, and a disabled one
-   is out of the way at the bottom. */
+/* NAME ORDER, AND NOTHING ELSE.
+ *
+ * It sorted by runtime status first — up, then one ask away, then trying, then
+ * down, then parked — which is a good reading order right up to the moment somebody
+ * acts on a card. Pressing the switch on a running extension parked it, and a parked
+ * card belonged at the bottom, so the card moved out from under the hand that had just
+ * touched it; stopping one moved it down a row; one coming up jumped over its
+ * neighbours. A list that reorders itself whenever its own contents change is not
+ * sorted, it is unstable, and the reader's one reliable fact — where a thing is
+ * — is gone. The lamp and the word on the card already say what state it is in,
+ * so the order does not have to. */
 function extRowOrder(a, b) {
-  var ai = EXT_STATUS_ORDER.indexOf(a.status);
-  var bi = EXT_STATUS_ORDER.indexOf(b.status);
-  if (ai < 0) ai = EXT_STATUS_ORDER.length;
-  if (bi < 0) bi = EXT_STATUS_ORDER.length;
-  if (ai !== bi) return ai - bi;
   return String(a.name || '').localeCompare(String(b.name || ''));
 }
 
@@ -115,8 +122,148 @@ function extRowByName(name) {
   return null;
 }
 
+/* THE FOUR VERBS THAT ARE NOT THE SHARED COMPONENT'S: stop, start, enable,
+ * disable.
+ *
+ * THEY ARE BUILT HERE RATHER THAN IN index.html because the markup file has a size
+ * budget (index.html is a shell; the columns bring their own parts) and because
+ * these four words are this plate's vocabulary — batch-bar.js is shared with two
+ * other columns that have no use for them, so it must not learn them.
+ *
+ * THEY ARE ONE DROPDOWN, NOT FOUR KEYS. Four wordless glyphs were the widest thing
+ * on this bar in the state that matters — a selection makes export, delete and all
+ * four appear at once, and on a narrow column that strip ran off the end. Worse,
+ * disable and enable were a circled slash and a circled tick that at 14px read as
+ * the same dot twice: a key nobody can name is a key nobody presses. A menu item
+ * carries its WORD, which is the part that was missing, and the whole vocabulary
+ * costs one key.
+ *
+ * STOP AND DISABLE ARE NOT THE SAME KEY, and the tooltips plus the words are where
+ * that is learned: stop is "not now" (the next ask undoes it, a restart forgets it),
+ * disable is "not here" (a file, and it covers every later process). Both are
+ * offered because a batch of five extensions is exactly when the difference
+ * matters — stopping them to free the box is not the same intent as parking them.
+ *
+ * THE ORDER IS THE LIKELY INTENT: stop, start, disable, enable — the two runtime
+ * verbs first, the two file verbs after them.
+ */
+var EXT_BATCH_VERBS = [
+  { id: 'ext-batch-stop', verb: 'stop', key: 'ext.batch.stopTitle', title: t('ext.batch.stopTitle'),
+    labelKey: 'ext.batch.stop', label: t('ext.batch.stop'),
+    svg: '<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/>' },
+  { id: 'ext-batch-start', verb: 'retry', key: 'ext.batch.startTitle', title: t('ext.batch.startTitle'),
+    labelKey: 'ext.batch.start', label: t('ext.batch.start'),
+    svg: '<path d="M5 3.2l8 4.8-8 4.8z" fill="currentColor"/>' },
+  { id: 'ext-batch-disable', verb: 'disable', key: 'ext.batch.disableTitle', title: t('ext.batch.disableTitle'),
+    labelKey: 'ext.status.disable', label: t('ext.status.disable'),
+    svg: '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+      '<path d="M5.2 5.2l5.6 5.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' },
+  { id: 'ext-batch-enable', verb: 'enable', key: 'ext.batch.enableTitle', title: t('ext.batch.enableTitle'),
+    labelKey: 'ext.status.enable', label: t('ext.status.enable'),
+    svg: '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+      '<path d="M4.6 8.2l2.2 2.2 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' }
+];
+
+/* Built once, on the first paint, immediately LEFT of the delete key — the bar's
+   rightmost keys are fixed and new keys grow leftwards, so the pointer's path to
+   delete never moves. Idempotent: a repaint that ran this twice would stack two
+   menus on one bar. */
+function closeExtBatchMenu() {
+  var m = document.getElementById('ext-batch-menu');
+  var k = document.getElementById('ext-batch-verbs');
+  if (m) m.hidden = true;
+  if (k) k.setAttribute('aria-expanded', 'false');
+}
+
+function ensureExtBatchVerbKeys() {
+  var anchor = document.getElementById('ext-batch-delete');
+  if (!anchor || !anchor.parentNode) return;
+  if (document.getElementById('ext-batch-verbs')) return;
+  var bar = anchor.parentNode;
+
+  var wrap = document.createElement('div');
+  wrap.className = 'ext-verb-menu-wrap';
+  wrap.id = 'ext-batch-verbs-wrap';
+  wrap.hidden = true;
+
+  var key = document.createElement('button');
+  key.type = 'button';
+  key.className = 'ext-key';
+  key.id = 'ext-batch-verbs';
+  key.setAttribute('aria-haspopup', 'menu');
+  key.setAttribute('aria-expanded', 'false');
+  key.title = t('ext.batch.actionsTitle');
+  key.setAttribute('aria-label', t('ext.batch.actionsTitle'));
+  /* Both attributes so a language switch re-translates the key: the catalog's own
+     pass walks data-i18n-* markers, and a key built by script has no other way to
+     be found. */
+  key.setAttribute('data-i18n-title', 'ext.batch.actionsTitle');
+  key.setAttribute('data-i18n-aria', 'ext.batch.actionsTitle');
+  key.innerHTML = '<span data-i18n="ext.batch.actions">' + escapeHtml(t('ext.batch.actions')) + '</span>' +
+    '<svg viewBox="0 0 12 8" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 2l5 4 5-4"/></svg>';
+
+  var menu = document.createElement('div');
+  menu.className = 'nethub-open-menu ext-verb-menu';
+  menu.id = 'ext-batch-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', t('ext.batch.actionsTitle'));
+  menu.setAttribute('data-i18n-aria', 'ext.batch.actionsTitle');
+  menu.hidden = true;
+
+  EXT_BATCH_VERBS.forEach(function (def) {
+    var item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'nethub-menu-item';
+    item.id = def.id;
+    item.setAttribute('role', 'menuitem');
+    item.title = def.title;
+    item.setAttribute('aria-label', def.title);
+    item.setAttribute('data-i18n-title', def.key);
+    item.setAttribute('data-i18n-aria', def.key);
+    var label = document.createElement('span');
+    label.textContent = def.label;
+    label.setAttribute('data-i18n', def.labelKey);
+    item.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' + def.svg + '</svg>';
+    item.appendChild(label);
+    item.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var names = _extBatch.selected();
+      if (!names.length) return;
+      closeExtBatchMenu();
+      /* THE ITEM STAYS PRESSED UNTIL THE REQUESTS LAND, which is the receipt: the
+         reconciler repaints the grid and the item comes back enabled. Pressing it
+         twice while the first batch is in flight would queue a second walk. */
+      item.disabled = true;
+      extBatchVerb(names, def.verb).then(function () { item.disabled = false; });
+    });
+    menu.appendChild(item);
+  });
+
+  wrap.appendChild(key);
+  wrap.appendChild(menu);
+  bar.insertBefore(wrap, anchor);
+
+  key.addEventListener('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    menu.hidden = !menu.hidden;
+    key.setAttribute('aria-expanded', String(!menu.hidden));
+  });
+  menu.addEventListener('click', function (e) { e.stopPropagation(); });
+  document.addEventListener('click', function (e) {
+    if (menu.hidden) return;
+    if (e.target && e.target.closest &&
+        (e.target.closest('#ext-batch-menu') || e.target.closest('#ext-batch-verbs'))) return;
+    closeExtBatchMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !menu.hidden) closeExtBatchMenu();
+  });
+}
+
 function renderExtensionGrid(rows) {
   _extRows = rows || [];
+  ensureExtBatchVerbKeys();
   var grid = document.getElementById('ext-grid');
   if (!grid) return;
   if (_extRows.length) {
@@ -164,19 +311,75 @@ function renderExtensionGrid(rows) {
      state is where the first extension is created from — a panel that
      disappeared when empty was a panel the author could not open to author
      with. */
-  grid.innerHTML = '';
+  /* REBUILT ONLY WHERE IT CHANGED, and that is the whole difference between a panel
+   * that breathes and one that flinches.
+   *
+   * The frame carries the whole list, and this used to answer every frame by emptying
+   * the grid and building all the cards again. That threw away the node the reader was
+   * touching — the switch they had just pressed, its focus, its hover — and,
+   * because the cards are laid out by the scroll container itself, it emptied a
+   * scrolled column for the instant it took to rebuild, which snaps the scroll back to
+   * the top. Every status transition of any extension moved the whole panel.
+   *
+   * So a card is memoised by name and rebuilt only when its own row differs from the
+   * one it was drawn from; the rest are moved into place, which keeps the node. The
+   * signature is the row as the panel receives it: if nothing that is on the card
+   * changed, nothing about the card changes.
+   *
+   * The order this paints in is extRowOrder's, and it is stable by construction now
+   * that the sort key is the name. */
+  /* A rebuilt card is a new node, and a new node has no focus. The one card that
+     changes while the reader is on it is the one they just acted on, so the element
+     they are holding is the thing to carry across: its identity inside the card
+     (tick, switch, run key, gear) survives the rebuild, its node does not. */
+  var held = document.activeElement;
+  var heldIn = held && grid.contains(held) ? held.className : '';
+  var draw = {};
+  var prev = null;
+  list.forEach(function (ext) {
+    var name = ext.name || '';
+    var sig = JSON.stringify(ext);
+    var node = _extCards[name];
+    if (!node || node._extSig !== sig) {
+      var rebuilt = renderExtensionCard(ext);
+      if (heldIn && node && node.contains(held)) {
+        var same = rebuilt.querySelector('.' + heldIn.split(' ')[0]);
+        if (same) same.focus();
+      }
+      /* The new node takes the old one's place, or the old one stays on the plate
+         beside it and the reader sees the card twice. */
+      if (node && node.parentNode) node.parentNode.replaceChild(rebuilt, node);
+      node = rebuilt;
+      node._extSig = sig;
+      _extCards[name] = node;
+    }
+    /* insertBefore, not appendChild: an append moves the node to the end whether or
+       not it is already where it belongs, and a move can drop the focus the reader
+       left on it. */
+    var want = prev ? prev.nextSibling : grid.firstChild;
+    if (node !== want) grid.insertBefore(node, want);
+    prev = node;
+    draw[name] = true;
+  });
+  /* WHAT THE FRAME NO LONGER NAMES IS GONE — a deleted extension, or one the
+     filter box no longer matches. Both were removals the wipe used to do for free. */
+  Object.keys(_extCards).forEach(function (name) {
+    if (draw[name]) return;
+    var stale = _extCards[name];
+    if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+    delete _extCards[name];
+  });
   /* THE PLATE'S WORDS ARE ITS EMPTY STATE, so they go the moment a card exists —
      the same rule the archive applies to its own sentence. The element stays in
      the DOM (it is part of the plate) and is toggled, never re-created: a node
      that came and went would be another thing the next render has to know about. */
   var inscription = document.getElementById('ext-inscription');
   if (inscription) inscription.hidden = list.length > 0;
+  var empty = grid.querySelector('.ext-empty');
   if (list.length === 0) {
-    grid.appendChild(renderExtensionEmpty());
-  } else {
-    list.forEach(function (ext) {
-      grid.appendChild(renderExtensionCard(ext));
-    });
+    if (!empty) grid.appendChild(renderExtensionEmpty());
+  } else if (empty && empty.parentNode) {
+    empty.parentNode.removeChild(empty);
   }
   /* Selection is derived from the set, never read back from the DOM, and it is
      pruned against what is still listed: a template that disappeared while the
@@ -235,21 +438,57 @@ function paintExtensionStat() {
 function renderExtensionCard(ext) {
   var tile = document.createElement('div');
   var lamp = extLampClass(ext.status);
-  /* AN ON-DEMAND EXTENSION IS STARTED BY ASKING, AND THIS KEY IS THE ASK. It is
-     the same key for a down extension because it means the same thing to a human
-     either way — bring it up now — and only its tooltip differs: "retry" is a
-     repair, "start" is a first use. */
-  var retryable = ext.status === 'unavailable' || ext.status === 'probing' || ext.status === 'idle';
-  var retryTitle = ext.status === 'idle' ? t('ext.use.title') : t('ext.retry.title');
+  /* ONE KEY, TWO MEANINGS, NEVER BOTH. A card that is running offers Stop; a card
+     that is down offers the way up (Start / Retry). The slot is the same so the
+     button does not move under the pointer, and which glyph is there *is* the
+     action that applies — a single "toggle" glyph would make the reader guess
+     which way it goes.
+
+     STOP IS RUNTIME, NOT THE PACKAGE'S. It closes what is running and tells the
+     reconciler not to bring it back, which is the one thing Release could not say
+     for a resident extension: that walk brings it up again. Parking it (the enable
+     switch) is a bigger statement — it also keeps it down after a restart — so the
+     two are separate keys rather than one. */
   var selected = _extBatch.has(ext.name);
   tile.className = 'conn-tile entry-card ext-card' + (selected ? ' batch-selected' : '');
   tile.setAttribute('data-ext-name', ext.name || '');
   tile.setAttribute('data-ext-status', ext.status || '');
   var name = ext.name || '';
-  var retryBtn = retryable
-    ? '<button type="button" class="ext-retry-btn" title="' + escapeHtml(retryTitle) +
-      '" aria-label="' + escapeHtml(retryTitle) + '">' + SVG_EXT_RETRY + '</button>'
-    : '';
+  var running = ext.status === 'available' || (ext.instances > 0);
+  var stopped = !!ext.stopped;
+  var runBtn = '';
+  if (ext.enabled === false) {
+    /* A parked extension has no runtime to act on: the only way up is the switch,
+       and offering Stop here would be a key that cannot do anything. */
+    runBtn = '';
+  } else if (running && !stopped) {
+    var stopTitle = t('ext.stop.title');
+    runBtn = '<button type="button" class="ext-retry-btn ext-run-btn" data-ext-act="stop" title="' +
+      escapeHtml(stopTitle) + '" aria-label="' + escapeHtml(stopTitle) + '">' + SVG_EXT_STOP + '</button>';
+  } else {
+    /* THE WORD MAY BE "retry" — a down extension with a recorded failure is a repair,
+       not a first use — but the GLYPH does not change: the next thing this key does is
+       start it, and the tooltip is where the finer reading belongs. */
+    var upTitle = stopped ? t('ext.start.title') : (ext.status === 'idle' ? t('ext.use.title') : t('ext.retry.title'));
+    runBtn = '<button type="button" class="ext-retry-btn ext-run-btn" data-ext-act="start" title="' +
+      escapeHtml(upTitle) + '" aria-label="' + escapeHtml(upTitle) + '">' + SVG_EXT_RUN + '</button>';
+  }
+  /* THE SWITCH, ON THE CARD, because it is the one decision that is not about this
+     run: enabled=false is a file, it covers every host and every later process, and
+     it is the answer a person gives when they mean "not here". It used to live only
+     inside the status window, which meant two clicks to say one word about a card
+     the person was already looking at.
+
+     A CHECKBOX, NOT A GLYPH BUTTON: it has two states and both are visible, which is
+     what a switch is for — the run/stop key next to it cannot show "off" because off
+     is the absence of a run. */
+  var enabledBox = ext.enabled === false
+    ? '<input type="checkbox" class="ext-card-switch" tabindex="-1"' +
+      ' title="' + escapeHtml(t('ext.card.enableTitle', { name: name })) + '"' +
+      ' aria-label="' + escapeHtml(t('ext.card.enableTitle', { name: name })) + '">'
+    : '<input type="checkbox" class="ext-card-switch" tabindex="-1" checked' +
+      ' title="' + escapeHtml(t('ext.card.disableTitle', { name: name })) + '"' +
+      ' aria-label="' + escapeHtml(t('ext.card.disableTitle', { name: name })) + '">';
   /* The gear opens the configuration, the way the host cards' own gear does: the
      card is the readout, and the one thing a human reaches for by hand is filed
      behind the key that means "settings". */
@@ -303,10 +542,14 @@ function renderExtensionCard(ext) {
     '<span class="conn-nm-cluster">' +
     '<span class="conn-nm">' + escapeHtml(name) + '</span>' +
     '</span>' +
-    retryBtn +
+    runBtn +
     gearBtn +
     '</div>' +
-    '<div class="node-meta">' + meta + '</div>' +
+    /* THE SWITCH RIDES THE STATUS LINE, at its far right. It is a second reading of the
+       same question the word beside it answers (is this extension doing anything here),
+       so the two belong on one line: on a row of its own it floated under the gear and
+       read as a third key. */
+    '<div class="node-meta">' + meta + enabledBox + '</div>' +
     scope +
     fail +
     '</div>' +
@@ -323,7 +566,7 @@ function renderExtensionCard(ext) {
      * on the card. Two targets, two meanings, no mode to consult. */
     inner.title = t('ext.tip.status');
     inner.addEventListener('click', function (e) {
-      if (e.target.closest('.ext-retry-btn, .conn-edit-btn, .ext-card-tick')) return;
+      if (e.target.closest('.ext-retry-btn, .conn-edit-btn, .ext-card-tick, .ext-card-switch')) return;
       /* A status card is a readout, not a terminal the click is aiming at: it opens
          centred, in the cascade, wherever the pointer happened to be. */
       openExtensionWindow(name, null);
@@ -338,7 +581,25 @@ function renderExtensionCard(ext) {
   if (btn) {
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
-      retryExtension(name, btn);
+      if (btn.getAttribute('data-ext-act') === 'stop') stopExtension(name, btn);
+      else retryExtension(name, btn);
+    });
+  }
+  var sw = tile.querySelector('.ext-card-switch');
+  if (sw) {
+    sw.addEventListener('click', function (e) { e.stopPropagation(); });
+    sw.addEventListener('change', function (e) {
+      e.stopPropagation();
+      sw.disabled = true;
+      setExtensionEnabled(name, sw.checked, sw).then(function () {
+        /* On success the reconciler's next frame repaints the card with the new
+           state; the box is re-enabled by that repaint, not here — a box that
+           flipped back to its old tick before the frame arrived would look like a
+           refusal that had not happened. On failure the catch restores it. */
+      }, function () {
+        sw.disabled = false;
+        sw.checked = !sw.checked;
+      });
     });
   }
   var gear = tile.querySelector('.conn-edit-btn');
@@ -349,6 +610,24 @@ function renderExtensionCard(ext) {
     });
   }
   return tile;
+}
+
+/* Bring an extension down now, and keep it down until something asks for it again.
+   Runtime only: a restart forgets it, and it is not the enable switch — parking also
+   keeps it down tomorrow, which is a different statement. */
+function stopExtension(name, btn) {
+  if (!name) return;
+  if (btn) btn.disabled = true;
+  fetch(apiPath('/api/extensions/') + encodeURIComponent(name) + '/stop', { method: 'POST' })
+    .then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok || j.ok === false) throw new Error(j.error || r.status);
+      });
+    })
+    .catch(function (err) {
+      if (btn) btn.disabled = false;
+      showCopyToast(t('ext.toast.stopFailed', { msg: String((err && err.message) || err) }));
+    });
 }
 
 /* Ask the reconciler to try again now. The human's nudge is the same call the
@@ -405,6 +684,9 @@ var _extBatch = createBatchBar({
   menuId: null,
   exportId: 'ext-batch-export',
   deleteId: 'ext-batch-delete',
+  /* Only the two keys the shared component knows: the four verbs built by
+     ensureExtBatchVerbKeys answer to their own handler, which also owns their
+     disabled state while a batch is in flight. */
   actionIds: ['ext-batch-export', 'ext-batch-delete'],
   gridId: 'ext-grid',
   cardSelector: '.conn-tile[data-ext-name]',
@@ -423,10 +705,13 @@ var _extBatch = createBatchBar({
      wide when idle. Hidden, not disabled, for the same reason the hosts column's
      trash is: the ticked cards are already the signal that a batch exists. */
   onUpdate: function (n) {
-    ['ext-batch-export', 'ext-batch-delete'].forEach(function (id) {
+    ['ext-batch-export', 'ext-batch-delete', 'ext-batch-verbs-wrap'].forEach(function (id) {
       var b = document.getElementById(id);
       if (b) b.hidden = n === 0;
     });
+    /* A menu left open over a bar that just went idle is a menu over nothing: the
+       selection was the only thing its items act on. */
+    if (n === 0) closeExtBatchMenu();
     /* The card's checkbox is its visible state, and CSS cannot set `checked`, so it
        is written here from the component's set — the same source the card's
        .batch-selected class comes from. Painted on every update rather than at the
@@ -445,17 +730,77 @@ var _extBatch = createBatchBar({
   }
 });
 
-/* Open the ticked extensions: one card per extension, the way a host batch opens
-   one session per ticked host. No key calls this any more — the flat bar has no
-   "open the selection" verb — but it is kept because it is the correct meaning of
-   that verb if the key ever returns, and because openExtensionWindow is what the
-   per-card click path uses. */
 function openSelectedExtensions(names) {
   if (!names || !names.length) return;
   names.forEach(function (name) { openExtensionWindow(name, null); });
   // The ticks are spent: clear the selection, keep the mode on for the next batch.
   _extBatch.clear();
   _extBatch.repaint();
+}
+
+/* Open the ticked extensions: one card per extension, the way a host batch opens
+   one session per ticked host. No key calls this any more — the flat bar has no
+   "open the selection" verb — but it is kept because it is the correct meaning of
+   that verb if the key ever returns, and because openExtensionWindow is what the
+   per-card click path uses. */
+
+/* The four batch verbs act on the ticked names, one request each.
+ *
+ * THE LOOP IS THE POINT, not a shortcut. Each verb already exists as one name's
+ * route (`/stop`, `/retry`, `PUT {enabled}`), and a batch that grew its own
+ * endpoint would be a second implementation of "stop this extension" free to drift
+ * from the button's. The panel's batch keys are a convenience for the human —
+ * "do the same thing to these five" — not a different operation.
+ *
+ * FAILURES ARE COLLECTED PER NAME. A batch of five where two refused (already
+ * stopped, disabled, gone) must say which two; a single toast saying "failed" over
+ * a set that is mostly done is a report the reader cannot act on.
+ */
+/* The four batch verbs act on the ticked names in ONE request.
+ *
+ * THE PATH IS COMMA-SEPARATED, the shape delete and the session lifecycle routes
+ * already take: names cannot contain a comma, the server answers per-name outcomes,
+ * and one refusal does not stop the rest. It used to be a fetch per name from here,
+ * and that was the wrong side of the wire for three reasons: a batch of twenty was
+ * twenty chances to half-succeed with no single answer to read, it was twenty frames
+ * for one press, and "enable these" was never one operation the server could see.
+ *
+ * FAILURES ARE REPORTED PER NAME. A batch of five where two refused (already
+ * stopped, disabled, gone) must say which two; a single toast saying "failed" over
+ * a set that is mostly done is a report the reader cannot act on.
+ */
+function extBatchVerb(names, verb) {
+  if (!names || !names.length) return Promise.resolve();
+  var path = apiPath('/api/extensions/') + names.map(encodeURIComponent).join(',');
+  var req;
+  if (verb === 'enable' || verb === 'disable') {
+    req = fetch(path, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: verb === 'enable' })
+    });
+  } else {
+    req = fetch(path + '/' + verb, { method: 'POST' });
+  }
+  return req.then(function (r) {
+    return r.text().then(function (txt) {
+      if (!r.ok) throw new Error(txt || String(r.status));
+      var data = null;
+      try { data = JSON.parse(txt); } catch (e) { data = null; }
+      var bad = ((data && data.results) || []).filter(function (row) {
+        return row && row.ok === false;
+      });
+      if (bad.length) {
+        showCopyToast(t('ext.toast.batchFailed', {
+          msg: bad.map(function (row) {
+            return row.id + ': ' + (row.error || row.code || '');
+          }).join('; ')
+        }));
+      }
+    });
+  }).catch(function (err) {
+    showCopyToast(t('ext.toast.batchFailed', { msg: String((err && err.message) || err) }));
+  });
 }
 
 /* Delete the ticked templates. Deleting a template closes the connection kept
@@ -623,7 +968,10 @@ function openExtensionWindow(name, pos) {
       '<div class="ext-status-fails"></div>' +
       '<div class="modal-actions">' +
         '<button type="button" class="btn ext-win-toggle"></button>' +
-        '<button type="button" class="btn btn-primary ext-win-retry" title="Retry now" data-i18n-title="ext.retry.title"><span data-i18n="ext.retry.title">Retry now</span></button>' +
+        /* ONE SLOT, TWO WORDS, the same as the card's: Stop while it is up, Start or
+           Retry while it is down. The label is painted from the row (paint), not
+           baked here, because which word belongs depends on the frame. */
+        '<button type="button" class="btn btn-primary ext-win-retry"></button>' +
       '</div>' +
     '</div>' +
     SHELL_RESIZE_HANDLES_HTML +
@@ -675,7 +1023,10 @@ function openExtensionWindow(name, pos) {
     setExtensionEnabled(name, !(row && row.enabled), toggle);
   });
   var retry = win.querySelector('.ext-win-retry');
-  if (retry) retry.addEventListener('click', function () { retryExtension(name, retry); });
+  if (retry) retry.addEventListener('click', function () {
+    if (retry.getAttribute('data-ext-act') === 'stop') stopExtension(name, retry);
+    else retryExtension(name, retry);
+  });
 
   paintExtensionWindow(win, name);
   loadExtensionHistory(name);
@@ -784,8 +1135,27 @@ function paintExtensionWindow(win, name) {
     }
   }
 
+  /* THE ACTION WORD IS THE READOUT'S, NOT THE BUTTON'S. A window left open while the
+     extension comes up must change its own key from Start to Stop, or the reader
+     presses a word that no longer describes what will happen. */
   var retryBtn = win.querySelector('.ext-win-retry');
-  if (retryBtn) retryBtn.disabled = !(row.status === 'unavailable' || row.status === 'probing' || row.status === 'idle');
+  if (retryBtn) {
+    var winRunning = row.status === 'available' || row.instances > 0;
+    var winStopped = !!row.stopped;
+    if (row.enabled === false) {
+      retryBtn.hidden = true;
+    } else {
+      retryBtn.hidden = false;
+      var act = (winRunning && !winStopped) ? 'stop' : 'start';
+      var word = act === 'stop' ? t('ext.stop.title')
+        : (winStopped ? t('ext.start.title') : (row.status === 'idle' ? t('ext.use.title') : t('ext.retry.title')));
+      retryBtn.setAttribute('data-ext-act', act);
+      retryBtn.title = word;
+      retryBtn.setAttribute('aria-label', word);
+      retryBtn.textContent = word;
+      retryBtn.disabled = false;
+    }
+  }
   var toggleBtn = win.querySelector('.ext-win-toggle');
   if (toggleBtn) toggleBtn.textContent = row.enabled ? t('ext.status.disable') : t('ext.status.enable');
   /* A taller readout is still the card the click asked for, in the middle. */
@@ -1269,11 +1639,17 @@ function extSaveTemplate() {
 }
 
 /* Park or wake a template. The reconciler does the rest: a parked extension's
- * channel and tunnels are closed, an enabled one is brought up again. */
+ * channel and tunnels are closed, and enabling one lets it run again — but it is
+ * not a request to run: an extension a person stopped comes back enabled and still
+ * stopped, so the card offers the start key rather than bringing it up itself. */
 function setExtensionEnabled(name, enabled, btn) {
-  if (!name) return;
+  if (!name) return Promise.resolve();
   if (btn) btn.disabled = true;
-  fetch(apiPath('/api/extensions/') + encodeURIComponent(name), {
+  /* THE PROMISE IS THE CONTRACT with the two callers that are not this window's
+     button: a card's switch has to know whether to flip back, and a batch verb
+     has to collect per-name failures. Returning it costs nothing and a caller that
+     ignores it behaves exactly as before. */
+  return fetch(apiPath('/api/extensions/') + encodeURIComponent(name), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled: enabled })
@@ -1283,6 +1659,7 @@ function setExtensionEnabled(name, enabled, btn) {
   }).catch(function (err) {
     if (btn) btn.disabled = false;
     showCopyToast(t('ext.toast.saveFailed', { msg: String((err && err.message) || err) }));
+    throw err;
   });
 }
 

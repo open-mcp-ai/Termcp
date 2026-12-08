@@ -31,6 +31,11 @@ func TestAnEmbedderCanDeclareAVerbatimPayload(t *testing.T) {
 
 // TestTheDefaultPayloadSpanIsUnchanged is the compatibility half: an Op that says
 // nothing keeps the shell-line reading, so nothing written before #297 moves.
+//
+// IT KEEPS THE READING, NOT THE VALUE. `SpanUnset` is the zero value now, and it is
+// deliberately not the same constant as SpanCommandLine: the difference is what lets a
+// `PayloadVar` verb that never said a shell reads its value be read strictly instead of
+// silently permissively (#298's missing half). What must not move is the behaviour.
 func TestTheDefaultPayloadSpanIsUnchanged(t *testing.T) {
 	g := NewGrammar([]Op{{
 		Name: "say", Kind: KindPayload, Target: true,
@@ -40,8 +45,11 @@ func TestTheDefaultPayloadSpanIsUnchanged(t *testing.T) {
 	if !ok {
 		t.Fatal("say is not in the grammar")
 	}
-	if op.PayloadSpan != SpanCommandLine {
-		t.Errorf("an undeclared PayloadSpan = %v, want SpanCommandLine", op.PayloadSpan)
+	if op.PayloadSpan != SpanUnset {
+		t.Errorf("an undeclared PayloadSpan = %v, want SpanUnset", op.PayloadSpan)
+	}
+	if SpanUnset == SpanCommandLine {
+		t.Error("SpanUnset and SpanCommandLine are one value, so \"nobody said\" and \"a shell reads it\" cannot be told apart")
 	}
 	// The shape that tells a shell line apart: a reference that IS the payload is
 	// spliced, one beside other text is refused.

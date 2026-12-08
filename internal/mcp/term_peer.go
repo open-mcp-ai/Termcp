@@ -76,15 +76,22 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 		} else if idx, isIndex := directive.ChannelIndex(stmt.Key); isIndex {
 			connIndex = idx
 		} else if !peerSubcommand(stmt.Kind, stmt.Key) {
-			// THE WORD AFTER THE ADDRESS MAY BE A SUBCOMMAND (`protocol`, `tools`), and
-			// it is accepted only where one exists: `@targetId` belongs to a browser, so
-			// `cdp:1@x` is an address while `mcp:1@x` is a mistake (refused below).
-			slot := badRequest(stmt, "`"+stmt.Target+" "+stmt.Kind+" "+stmt.Key+"` names nothing. "+
-				"An address is `<session> "+stmt.Kind+":<n>` (a connection)"+pageSuffix(stmt.Kind)+
-				", and the words that may follow it are: "+strings.Join(peerSubcommands(stmt.Kind), ", ")+
-				".\n"+
-				"Write `"+stmt.Target+" "+stmt.Kind+":<n> "+stmt.Key+"` — the address comes first, and "+
-				"`"+stmt.Kind+":` with no number is the address too when there is exactly one connection.")
+			// THE WORD AFTER THE ADDRESS MAY BE A SUBCOMMAND (`protocol`, `tools`,
+			// `prompts`), and it is accepted only where one exists: `@targetId` belongs
+			// to a browser, so `cdp:1@x` is an address while `mcp:1@x` is a mistake
+			// (refused below).
+			//
+			// NOT badRequest: that helper appends the verb's generic example, and the
+			// generic `get` example reads a FILE — one more address to reconcile, two
+			// lines below a refusal that is about an MCP peer's words.
+			slot := envelope.Slot{Code: 400, Headers: map[string]string{
+				"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
+				Body: "`" + stmt.Target + " " + stmt.Kind + " " + stmt.Key + "` names nothing. " +
+					"An address is `<session> " + stmt.Kind + ":<n>` (a connection)" + pageSuffix(stmt.Kind) +
+					", and the words that may follow it are: " + strings.Join(peerSubcommands(stmt.Kind), ", ") +
+					".\n" +
+					"Write `" + stmt.Target + " " + stmt.Kind + ":<n> " + stmt.Key + "` — the address comes first, and " +
+					"`" + stmt.Kind + ":` with no number is the address too when there is exactly one connection."}
 			return nil, "", &slot
 		}
 	}
@@ -283,7 +290,15 @@ func (s *Server) peerChannel(ctx context.Context, stmt directive.Statement, win 
 			// the HTTP peer accepts, on the address `open ext` handed back. Any other
 			// channel keeps the raw-frame-only rule (#271): `call <channel> <tool> {…}`
 			// there would be this layer deciding what runs on someone's pipe.
-			if !strings.HasPrefix(unquoteWord(strings.TrimSpace(frame)), "{") &&
+			//
+			// THE SUB IS PART OF THE TEST, and `call`/`send` are the only two that name a
+			// tool. Without it every OTHER sub reached this branch with an empty payload
+			// — `read <handle> --frame` did, since it carries no frame — and was answered
+			// "needs a tool name: call <handle> <tool>" while it was asking to read. A
+			// parked frame was therefore unreachable on exactly the address whose whole
+			// point is being a real MCP server.
+			if (sub == "call" || sub == "send") && strings.TrimSpace(frame) != "" &&
+				!strings.HasPrefix(unquoteWord(strings.TrimSpace(frame)), "{") &&
 				s.stdioMCPChannel(stmt.Target) != "" {
 				return []envelope.Slot{s.extStdioToolCall(ctx, stmt, stmt.Target, frame, win, sub == "send" || boolFlag(stmt, "send"))}
 			}
@@ -342,9 +357,9 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 	// that nobody wrote (issue #354).
 	if flagPath, ok := stmt.Flag("file"); ok {
 		if frame != "" {
-			slot := badRequest(stmt, "`--file` and an inline frame are two different frames, and this call "+
+			slot := badRequest(stmt, "`--file` and a frame in the payload are two different frames, and this call "+
 				"carries both.\nDrop one: `call <peer> --file "+flagPath+"` sends the file's bytes, or "+
-				"`call <peer> '<frame>'` sends the line's.")
+				"`call <peer> $FRAME` sends the value args names.")
 			return "", &slot
 		}
 		if strings.TrimSpace(flagPath) == "-" {
@@ -352,7 +367,7 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 				"frame channel: under a stdio MCP transport fd 0 carries the protocol itself, and a frame read "+
 				"from it would eat the next request.\nWrite the frame to a file instead — "+
 				"`read <session> file <path> --raw | write internal file /tmp/frame.json` then "+
-				"`call <peer> --file /tmp/frame.json` — or pass it inline when it is short.")
+				"`call <peer> --file /tmp/frame.json` — or pass the frame as a named value when it is short.")
 			return "", &slot
 		}
 		body, err := readFrameFile(flagPath)
@@ -382,7 +397,8 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 	if err != nil {
 		slot := badRequest(stmt, "cannot read the frame from "+path+": "+err.Error()+"\n"+
 			"An @<path> frame is read on the host running termcp, so the path has to exist there. "+
-			"Pass the frame inline when it is short: "+`call <peer> '{"method":"…"}'`)
+			"Pass the frame as a named value when it is short: `call <peer> $FRAME` with "+
+			"args: {\"FRAME\": {…}}.")
 		return "", &slot
 	}
 	// THE FILE'S OWN BYTES ARE CHECKED HERE, so the refusal can name the PATH. The frame
@@ -469,8 +485,17 @@ func peerCallWindow(win termArgs) time.Duration {
 }
 
 // namePeerTimeout turns a deadline expiry into a 504 that names the peer.
+//
+// 204 IS A TIMEOUT TOO when the caller asked a request/response QUESTION: a `call` whose
+// window ended is not a `call` that succeeded with an empty body, and the difference
+// reached the caller as `TERM/1 200 OK` with nothing in it. `recv` never comes through
+// here with a 204 — it reads through mcpRecvFrame — so the only slots this rewrites are
+// calls that waited their whole budget.
 func namePeerTimeout(ctx context.Context, slot envelope.Slot) envelope.Slot {
-	if ctx.Err() == context.DeadlineExceeded && (slot.Code == 500 || slot.Code == 0) {
+	if ctx.Err() == context.DeadlineExceeded && (slot.Code == 500 || slot.Code == 0 || slot.Code == 204) {
+		if slot.Headers == nil {
+			slot.Headers = map[string]string{}
+		}
 		slot.Code = 504
 		slot.Headers["Error-Code"] = "peer_timeout"
 		slot.Body = "the peer did not answer within the window. `call` waited its full budget; " +
@@ -496,7 +521,11 @@ func namePeerTimeout(ctx context.Context, slot envelope.Slot) envelope.Slot {
 func peerSubcommands(kind string) []string {
 	switch kind {
 	case "mcp":
-		return []string{"tools"}
+		// `prompts` IS THE PEER'S OTHER PUBLISHED TABLE (the sibling of `tools`): both
+		// are named entries that belong to the server, both are read with `get`, and
+		// listing only one of them sends a caller that typed the other to an address
+		// refusal that blames the address.
+		return []string{"tools", "prompts"}
 	case "cdp":
 		return []string{"protocol"}
 	default:

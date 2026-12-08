@@ -72,7 +72,7 @@ func (s *Server) ensureUseContainer(ctx context.Context, host string) (*session.
 		}
 		cfg.Remote = remote
 	}
-	return s.sessMgr.FindUseHost(host, cfg)
+	return s.sessMgr.FindUseHost(ctx, host, cfg)
 }
 
 // runUse runs one command on a host's use container.

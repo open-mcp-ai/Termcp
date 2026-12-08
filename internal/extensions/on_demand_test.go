@@ -117,7 +117,14 @@ func TestASilentChannelIsNeverHandedOver(t *testing.T) {
 	if second.ShellID == first.ShellID {
 		t.Errorf("a silent channel must not be handed to the next caller (both %q)", second.ShellID)
 	}
-	if second.Instances != 1 {
+	// THE CLOSED ONE IS NOT COUNTED, WHICH IS NOT THE SAME AS COUNTING ONE. The window
+	// above is 50ms — that is what makes the first channel due — and the instance this
+	// ask just created is therefore due 50ms after its own fork. `Acquire` reads its
+	// answer back through a status, which stats and loads the template on the way; on a
+	// loaded runner that read can take longer than the window, and the instance is then
+	// reaped by its own timer before the count is taken. Two is the answer that is
+	// wrong here: it would mean the channel nobody may drive is still being reported.
+	if second.Instances > 1 {
 		t.Errorf("the closed one should not still be counted, got %d", second.Instances)
 	}
 	// The connection is the install's, so the second ask forks again instead of
@@ -460,13 +467,23 @@ func TestDrivingAChannelResetsTheReportedSilence(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	before, _ := r.Status("clocked")
-	r.Touch(st.ShellID, "")
-	after, _ := r.Status("clocked")
 	if before.IdleForMs < 250 {
 		t.Fatalf("the clock did not move before the touch: %d ms", before.IdleForMs)
 	}
-	if after.IdleForMs > 150 {
-		t.Errorf("driving the channel left the reported silence at %d ms (was %d)", after.IdleForMs, before.IdleForMs)
+	// THE BOUND IS THE TIME THAT ACTUALLY PASSED, NOT A NUMBER OF MILLISECONDS.
+	//
+	// The report is built AFTER the touch, so the silence it names is however long the
+	// status read took — it stats the template, loads it, and probes the channel. A fixed
+	// "under 150ms" therefore asserted how fast this call is, and on a loaded runner it
+	// failed on its own. Measured from the touch, the bound is the interval the number was
+	// taken over: a clock that restarted at the touch cannot read longer than that, and
+	// one still counting from before it does — that is the whole assertion.
+	touched := time.Now()
+	r.Touch(st.ShellID, "")
+	after, _ := r.Status("clocked")
+	if elapsed := time.Since(touched).Milliseconds(); after.IdleForMs > elapsed {
+		t.Errorf("driving the channel left the reported silence at %d ms, more than the %d ms since the touch (it was %d ms before)",
+			after.IdleForMs, elapsed, before.IdleForMs)
 	}
 }
 

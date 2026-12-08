@@ -25,15 +25,35 @@ import (
 // listing fresh.
 func (r *Reconciler) reapEnded(name string, st *extState) {
 	d := st.load()
-	empty, lazy := len(d.extra) == 0, d.lazy
-	if empty || !lazy {
-		return
-	}
 	sess := r.attachedSession(st)
 	if sess == nil {
 		return
 	}
 	changed := false
+	// THE EXTENSION'S OWN CHANNEL IS TESTED FOR EVERY TEMPLATE, and a read that finds it
+	// gone asks the walk to look. This function used to return immediately unless the
+	// template was lazy and held on-demand instances, so the channel the RECONCILER brought
+	// up — a resident template, or one that declares a forward — was never tested at all.
+	// After its process died the row kept saying `available` for as long as the daemon ran,
+	// while the very same reply carried `alive: false`: the word is remembered, the
+	// liveness is measured, and nothing made them meet.
+	//
+	// THE READ ASKS, IT DOES NOT RETIRE. Archiving the channel, keeping the labels straight
+	// and bringing up a replacement is the walk's job, and a reader doing it by hand left
+	// the state in a shape the recovery path could not use (a dead process still owning its
+	// label, or a snapshot erased by a hand-rolled close). Same shape as the unreconciled
+	// template above: the read that finds the gap is the read that closes it.
+	if shellID := d.shellID; shellID != "" && liveShell(sess, shellID) == nil {
+		r.syncNamed(name)
+	}
+	empty, lazy := len(d.extra) == 0, d.lazy
+	if empty || !lazy {
+		if changed {
+			r.settle(name, st)
+			r.notifyChange(name)
+		}
+		return
+	}
 	for _, shellID := range st.extraShells() {
 		if shellID == "" || liveShell(sess, shellID) != nil {
 			// A template with no shell (a read-only file window) is served by the
@@ -51,7 +71,7 @@ func (r *Reconciler) reapEnded(name string, st *extState) {
 	}
 	if changed {
 		r.settle(name, st)
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 }
 
@@ -103,18 +123,33 @@ func (r *Reconciler) AcquireTarget(name, target string, wait time.Duration) (Sta
 	}
 	targetHost := tDecl.Host
 	view := forTarget(ext, targetHost)
-	st, ok := r.Status(name)
-	if !ok {
+	// The status is still read first: "not found" and "disabled" are different news, and a
+	// template that does not validate is reported through its own status rather than as a
+	// missing extension.
+	if _, ok := r.Status(name); !ok {
 		return Status{}, fmt.Errorf("extension %q not found", name)
 	}
+	// A DISABLED EXTENSION IS REFUSED, NOT ANSWERED WITH A STATUS.
+	//
+	// It used to `return st, nil` — a SUCCESS carrying status=disabled and no handle — and
+	// that is the one reply shape a caller cannot act on: 200 says something happened, so
+	// the reader looks for the handle it did not get, guesses it is in the notes, and spends
+	// turns finding out that the extension is parked. Enabling an extension is a PERSON's
+	// action (it changes the file, so it survives a restart), and a model can only relay it
+	// if the reply says so in words. Same sentence as Retry's, because it is the same fact.
 	if !ext.IsEnabled() {
-		return st, nil
+		return Status{}, ErrDisabled
 	}
 	limit, err := ext.IdleTimeoutDuration()
 	if err != nil {
 		return Status{}, err
 	}
 	state := r.stateFor(name, targetHost)
+	// AN ASK UNDOES A STOP. Stop is a pause, not a second switch: a caller that
+	// wants this extension now outranks the person's "not right now", and leaving
+	// the flag set would make the next walk put it straight back down after this
+	// call had already handed out a handle.
+	state.clearStopped()
 	if !view.Lazy() {
 		state.want()
 		r.retryTargetNow(name, targetHost)
@@ -169,6 +204,39 @@ func (r *Reconciler) instanceEndReason(sess *session.Session, shellID string) st
 		}
 	}
 	return "the instance's process is no longer running"
+}
+
+// errStoppedWhileStarting is a bringUp answer, not a failure: a person pressed
+// Stop while the attempt was in flight, so there is nothing to hand out.
+var errStoppedWhileStarting = errors.New("the extension was stopped while it was starting")
+
+// errGroupAbandoned is the same answer one layer down: the connection came up, but a
+// sweep had already found that nothing names the group it belongs to, so it was closed
+// on the spot rather than handed out. Like errStoppedWhileStarting it is not a fault.
+var errGroupAbandoned = errors.New("the connection came up after nothing named it any more")
+
+// settlePause undoes an attempt that a Stop overtook.
+//
+// STOP AND A PROBE RACE, AND THE PROBE IS THE SLOWER ONE. Pressing Stop closes what
+// is running and marks the state idle; a dial that started a moment earlier finishes
+// afterwards and used to mark the same state available — leaving the card saying
+// "running" over a pause the person had just set, with a channel nobody asked for.
+// The status word is how the reader knows what the button will do, so the older
+// attempt must yield: it closes what it built and leaves the state where the person
+// put it.
+func (r *Reconciler) settlePause(st *extState) bool {
+	if !st.isStopped() {
+		return false
+	}
+	st.leaveGroup()
+	r.closeInstances(st, "", "stopped by a person")
+	r.detach(st)
+	st.mark(StatusIdle)
+	// The connection this attempt dialled belongs to nobody now: the state that
+	// registered it just left the group, so the group is unnamed and goes with it.
+	r.closeUnnamedGroups()
+	r.notifyChange(st.name())
+	return true
 }
 
 // bringUp is the only way an extension is brought to available: resolve the
@@ -240,9 +308,12 @@ func (r *Reconciler) bringUp(ctx context.Context, ext *Extension, st *extState, 
 			return sess.ID, shellID, "", "start", cerr
 		}
 		r.armIdle(name, st)
+		if r.settlePause(st) {
+			return "", "", "", "stopped", errStoppedWhileStarting
+		}
 		st.mark(StatusAvailable)
 		st.resetRetryBudget()
-		r.notifyChange()
+		r.notifyChange(name)
 		slog.Debug("extension instance up", "name", name, "session_id", sess.ID, "shell_id", shellID)
 		return sess.ID, shellID, label, "", nil
 	}
@@ -297,9 +368,12 @@ func (r *Reconciler) bringUp(ctx context.Context, ext *Extension, st *extState, 
 		// rather than resuming a count from before the extension was working.
 		st.resetRetryBudget()
 	}
+	if r.settlePause(st) {
+		return "", "", "", "stopped", errStoppedWhileStarting
+	}
 	st.mark(StatusAvailable)
 	slog.Debug("extension available", "name", name, "session_id", sess.ID, "shell_id", shellID)
-	r.notifyChange()
+	r.notifyChange(name)
 	return sess.ID, shellID, "", "", nil
 }
 
@@ -380,7 +454,7 @@ func (r *Reconciler) sweepInstances(name string, ext *Extension, st *extState, l
 	// special case the other lacks is how a listing starts lying.
 	r.reapEnded(name, st)
 	if r.reapDue(name, st, limit) > 0 {
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 	r.settle(name, st)
 }
@@ -487,7 +561,7 @@ func (r *Reconciler) idleFired(name, target string) {
 	st := r.stateFor(name, ext.Target)
 	if r.reapDue(name, st, limit) > 0 {
 		r.settle(name, st)
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 	r.armIdle(name, st)
 }
@@ -497,7 +571,7 @@ func (r *Reconciler) idleFired(name, target string) {
 // a recorded failure outranks both.
 func (r *Reconciler) settle(name string, st *extState) {
 	if st.settle() {
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 }
 
@@ -623,7 +697,7 @@ func (r *Reconciler) ReleaseTarget(name, target, shellID string) (int, error) {
 	if shellID != "" && !found {
 		return 0, fmt.Errorf("extension %q is not running an instance with shell id %q", name, shellID)
 	}
-	r.notifyChange()
+	r.notifyChange(name)
 	return total, nil
 }
 
@@ -651,6 +725,42 @@ func (st *extState) hasExtra(shellID string) bool {
 		}
 	}
 	return false
+}
+
+// StopNow brings an extension down and KEEPS IT DOWN: a person pressed Stop.
+//
+// IT IS NOT Release. Releasing is a caller giving its own instance back, and the walk
+// is free to bring the extension up again the moment anything asks — which for a
+// resident or forwarding template is the very next pass, so "stop" spelled as a
+// release looked like a switch that springs back. This one clears the state's ask
+// (`stopped`), so the walk leaves it alone until Acquire or Retry undoes it.
+//
+// IT IS NOT DISABLE EITHER. Disable is a file, and it covers every host and every
+// later process; this is the running installation saying "not now", and a restart
+// forgets it. Both refusals exist because the questions differ: "do I want this
+// installed here" versus "is this running right now".
+func (r *Reconciler) StopNow(name string) (int, error) {
+	if _, err := r.store.Load(name); err != nil {
+		return 0, err
+	}
+	states := r.statesOfName(name)
+	if len(states) == 0 {
+		return 0, fmt.Errorf("extension %q not found", name)
+	}
+	closed := 0
+	for _, st := range states {
+		closed += st.instanceCount()
+		st.setStopped(true)
+		st.stopIdle()
+		st.leaveGroup()
+		r.closeInstances(st, "", "stopped by a person")
+		r.detach(st)
+		st.mark(StatusIdle)
+		st.resetRetryBudget()
+	}
+	r.closeUnnamedGroups()
+	r.notifyChange(name)
+	return closed, nil
 }
 
 // ExplainClosed answers "what happened to the handle I was using" for a session

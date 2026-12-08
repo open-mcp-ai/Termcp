@@ -14,20 +14,22 @@ import (
 
 // The mcp peer's TOOL surface: the half of the protocol a caller actually uses.
 //
-// `call <session> mcp:1 '{"jsonrpc":"2.0","id":1,"method":"tools/call",…}'` is the
-// escape hatch and stays exactly as it was — a frame is a frame, and notifications,
-// progress and sampling have no high-level spelling. But the overwhelming majority
-// of what a caller sends a peer is "run this tool with these arguments", and making
-// that a hand-written envelope costs tokens on every call and gets the shape wrong
-// at least once (#159).
+// `call <session> mcp:1 $FRAME` with args: {"FRAME": {…}} is the escape hatch and stays
+// exactly as it was — a frame is a frame, and notifications, progress and sampling
+// have no high-level spelling. (The frame is DATA: the spelling that wrote one INTO
+// the line — `call <session> mcp:1 $1` quoted as JSON text — is refused by the parser,
+// because the line is split into words before anything reads it.) But the overwhelming
+// majority of what a caller sends a peer is "run this tool with these arguments", and
+// making that a hand-written envelope costs tokens on every call and gets the shape
+// wrong at least once (#159).
 //
 // So the door answers to a tool name too. The split is unambiguous by construction:
 // a frame is a JSON OBJECT and therefore starts with '{', and a tool name never
 // does. Nothing is guessed, and the escape hatch keeps working for every frame that
 // is not a tool call.
 
-// mcpToolCall builds the tools/call envelope for `call <session> mcp:1 <tool> <json>`
-// and renders the answer as the TEXT the tool returned.
+// mcpToolCall builds the tools/call envelope for `call <session> mcp:1 <tool>` — the
+// arguments being the object in args — and renders the answer as the TEXT the tool returned.
 func (s *Server) mcpToolCall(ctx context.Context, stmt directive.Statement, h *jrpcHandle, payload string, win termArgs) envelope.Slot {
 	name, args, bad := splitToolCall(stmt, payload)
 	if bad != nil {
@@ -70,7 +72,7 @@ func (s *Server) mcpToolCall(ctx context.Context, stmt directive.Statement, h *j
 // the parser intact, and it is the same "first word, then the rest" rule `create`
 // and `edit` already use for their trailing value.
 func splitToolCall(stmt directive.Statement, payload string) (string, map[string]any, *envelope.Slot) {
-	return splitToolCallAt(stmt, payload, "call <session> mcp:<n> <tool> [<json-args>]")
+	return splitToolCallAt(stmt, payload, "call <session> mcp:<n> <tool>")
 }
 
 // splitToolCallAt is splitToolCall with the address spelling named by the caller, so a
@@ -107,8 +109,9 @@ func splitToolCallAt(stmt directive.Statement, payload, shape string) (string, m
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {
 			return "", nil, ptrSlot(badRequest(stmt, "the arguments are not a JSON object: "+err.Error()+
-				"\nA tool's arguments are one object, bare or in single quotes:\n"+
-				"  "+shape))
+				"\nA tool's arguments are DATA, not text written into the line:\n"+
+				"  call <session> mcp:<n> <tool>            with args: [{\"query\":\"error\"}]   the object IS the arguments\n"+
+				"  call <session> mcp:<n> <tool> $ARGS      with args: {\"ARGS\": {…}}            one value, named"))
 		}
 	}
 	return name, args, nil
@@ -286,8 +289,14 @@ func (s *Server) mcpToolList(ctx context.Context, stmt directive.Statement, h *j
 	if !ok {
 		return s.frameReply(ctx, stmt, h, reply, win)
 	}
-	return renderToolTable(stmt, tools, peerAddress(h.sessionID, h.kind, h.index),
-		stmt.Target+" "+h.kind+":"+h.index, tool)
+	addr := peerAddress(h.sessionID, h.kind, h.index)
+	// THE FOURTH ARGUMENT IS THE SPELLING THE CALLER USED, not the resolved one.
+	//
+	// `stmt.Target` HAS ALREADY BEEN RESOLVED by the time this runs — `get ext:notes tools`
+	// arrives here as `5b073f1a4cdd mcp:1` — so reading the spelling off the statement echoed
+	// the volatile address back in every `->` line, from the very call that asked for the
+	// stable one. `stableRef` reads the PATH instead, which is still what the caller typed.
+	return renderToolTable(stmt, tools, addr, stableRef(stmt, addr), tool)
 }
 
 // toolEntry is one row of a peer's tools/list answer.
@@ -339,7 +348,7 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 				schema = "{}"
 			}
 			b.WriteString(indentJSON(schema))
-			b.WriteString("\n\ncall " + ref + " " + t.Name + " {…}")
+			b.WriteString("\n\ncall " + ref + " " + t.Name + "   with args:[{…}]")
 			return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: b.String()}
 		}
 		var names []string
@@ -381,10 +390,15 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 	// the body, so they are read first — and, the case that matters here, they survive a
 	// window that cuts the table off: a trailing legend disappears exactly when the list is
 	// long enough to need it.
+	//
+	// IT NAMES THE SECOND TABLE. A peer publishes tools AND prompts, and `ls ext` can only
+	// ever show the first — so a caller that stops at this page never types `prompts` and
+	// never learns the server also offers text to READ. The sentence costs one clause.
 	headers := map[string]string{
 		"Path": stmt.Path,
 		"Hint": "schema of one tool: get " + ref + " tools <name> (types, enums, required); " +
-			"call one: call " + ref + " <tool> {…}. Descriptions below are the first line only — " +
+			"call one: call " + ref + " <tool> with args:[{…}]. A server may also publish a second " +
+			"table to READ: get " + ref + " prompts. Descriptions below are the first line only — " +
 			"a trailing … means it is longer, and the schema has the rest",
 	}
 	return envelope.Slot{Code: 200, Headers: headers, Body: b.String()}

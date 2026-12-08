@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/BurntSushi/toml"
@@ -18,6 +19,20 @@ import (
 // ErrNotFound reports that no extension carries the name a caller asked for.
 // Callers branch on it with errors.Is rather than matching a message.
 var ErrNotFound = errors.New("extension not found")
+
+// ErrDisabled is what a caller gets when it asks to use an extension this installation has
+// turned off.
+//
+// IT IS AN ERROR AND NOT A STATUS because the caller's next move is not "poll", it is "ask a
+// person": the answer is a file that survives a restart, and no amount of waiting changes
+// it. The text therefore names the one door a human actually has (the WebUI panel) and where
+// the answer is kept, rather than the mechanism — a model that is told "disabled" without
+// being told what to say spends the turn guessing.
+var ErrDisabled = errors.New("this extension is DISABLED (this installation turned it off), so nothing is " +
+	"running and nothing will start on demand. ENABLING IT IS A PERSON'S ACTION, not something a call can do: " +
+	"the answer is kept outside the package, so it survives an upgrade. Ask the operator to enable it — the " +
+	"Extensions panel in the WebUI, which writes ext:<name>/state.toml — and `ls ext` will show it as " +
+	"available afterwards. Use a different extension meanwhile.")
 
 // ErrExists reports a name collision, so a batch caller can present it as a
 // per-name outcome without re-reading the store.
@@ -31,24 +46,84 @@ var ErrExists = errors.New("extension already exists")
 // only reason the split exists is that one of them is replaced when the extension is
 // upgraded and the other must survive that.
 type Store struct {
-	dataDir  string
-	onChange atomic.Value // func(name string), fired after Save/Delete/Rename
+	dataDir string
+
+	// onChange holds the subscribers, in the order they arrived, and it is a LIST
+	// because a write is now interesting to two readers for two reasons: the runtime
+	// has to reconcile the template, and anything that cached what it read has to stop
+	// serving it. One slot would have made the second subscriber silently replace the
+	// first, which is the kind of failure that shows up as "the panel is stale" months
+	// later. Calls happen OUTSIDE any lock — a subscriber does work.
+	//
+	// IT IS AN IMMUTABLE SNAPSHOT BEHIND AN ATOMIC POINTER: registration copies the
+	// slice and swaps it in, notification loads and calls. A reader never sees a
+	// half-built list, and no lock is needed to say so.
+	subs atomic.Pointer[[]func(name string)]
+
+	// written counts the writes that reached each name, and it is what a subscriber
+	// that caches what it read can tell "did this move" by.
+	//
+	// WHY A COUNT AND NOT THE NOTIFICATION. notifyChange is the reconciler's signal:
+	// it says "this template may need work", and a write that leaves the runtime
+	// exactly as it was is deliberately not news there (Sync only announces a status
+	// it actually changed). But the template's TEXT changed, and the panel renders
+	// that text — so a caller that cached the parsed file would keep showing the old
+	// description while the store held the new one, and nothing would ever say
+	// otherwise. Counting here is the cheap half: a map of uint64 under one short
+	// lock, read once per frame per name, and no syscall.
+	written sync.Map // name string -> *atomic.Uint64
 }
 
-// SetOnChange registers a callback fired after a template changes, naming it.
+// AddOnChange registers a callback fired after a template changes, naming it.
 //
 // THE NAME IS THE POINT. Without it the only thing a subscriber can do is list the
 // whole store and compare it against what it holds — a walk, in other words, with a
 // diff in place of a clock. With it, the write says which template moved, and the
 // runtime does exactly that template.
-func (s *Store) SetOnChange(fn func(name string)) {
-	s.onChange.Store(fn)
+func (s *Store) AddOnChange(fn func(name string)) {
+	if fn == nil {
+		return
+	}
+	// Copy-on-write: the swap is the only mutation, so a notification already
+	// iterating the previous slice keeps a complete one.
+	for {
+		old := s.subs.Load()
+		next := make([]func(string), 0, 1)
+		if old != nil {
+			next = append(next, (*old)...)
+		}
+		next = append(next, fn)
+		if s.subs.CompareAndSwap(old, &next) {
+			return
+		}
+	}
 }
 
 func (s *Store) notifyChange(name string) {
-	if fn, _ := s.onChange.Load().(func(string)); fn != nil {
+	if name != "" {
+		v, _ := s.written.LoadOrStore(name, new(atomic.Uint64))
+		v.(*atomic.Uint64).Add(1)
+	}
+	subs := s.subs.Load()
+	if subs == nil {
+		return
+	}
+	for _, fn := range *subs {
 		fn(name)
 	}
+}
+
+// WriteCount reports how many writes have reached this name since the process
+// started. It is the only way to ask "has this template changed" without reading it,
+// and it is what the WebUI's panel compares a cached row against.
+//
+// A NAME WITH NO COUNT HAS NO COUNT OF ZERO, which is the right answer for a
+// template nobody has written: the caller's cache is empty too.
+func (s *Store) WriteCount(name string) uint64 {
+	if v, ok := s.written.Load(name); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
 }
 
 // NewStore returns a Store rooted at dataDir, made absolute when that succeeds.
@@ -117,14 +192,60 @@ func (s *Store) Exists(name string) bool {
 // what lets the reconciler report "still needs a value for {{targets}}" instead of
 // starting something that cannot work.
 func (s *Store) Load(name string) (*Extension, error) {
-	template, err := s.Template(name)
+	template, values, err := s.read(name)
 	if err != nil {
 		return nil, err
+	}
+	return s.build(name, template, values)
+}
+
+// LoadWithHoles is Load plus the holes the template asks this installation for.
+//
+// IT EXISTS BECAUSE THE LISTING READ EVERY EXTENSION THREE TIMES. Status() loads the
+// extension, the panel's summary loads it again for the counts, and Holes() reads the
+// same two files a third time — so one frame over 150 templates opened 450 file
+// pairs and re-parsed 150 documents twice over, for one list. Measured at 76ms per
+// frame per open tab, on a box where the same list costs 8ms when each file is read
+// once.
+//
+// The two answers are the same read: Holes is computed from the template and the
+// values, which is exactly what Load starts from. So the pair is returned together and
+// the caller that wants both pays once.
+func (s *Store) LoadWithHoles(name string) (*Extension, []Hole, error) {
+	template, values, err := s.read(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	// THE HOLES ARE COMPUTED FIRST, and from the raw bytes: a template with an unfilled
+	// hole does not load at all (build says so and names them), so asking the built
+	// extension would answer "no holes" precisely when the answer matters most.
+	holes, hErr := HolesFor(template, values)
+	if hErr != nil {
+		holes = nil
+	}
+	e, err := s.build(name, template, values)
+	if err != nil {
+		return nil, holes, err
+	}
+	return e, holes, nil
+}
+
+// read fetches the two files that make one extension: the package's template and this
+// installation's values.
+func (s *Store) read(name string) ([]byte, map[string]any, error) {
+	template, err := s.Template(name)
+	if err != nil {
+		return nil, nil, err
 	}
 	values, err := s.Values(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return template, values, nil
+}
+
+// build turns a template and its values into the extension every caller reads.
+func (s *Store) build(name string, template []byte, values map[string]any) (*Extension, error) {
 	rendered, err := Render(template, values)
 	if err != nil {
 		return nil, fmt.Errorf("extension %q: %w", name, err)
@@ -135,6 +256,25 @@ func (s *Store) Load(name string) (*Extension, error) {
 	}
 	e.Name = name
 	e.Normalize()
+	// AN ABSENT allow GETS THE SET ITS SHAPE NEEDS, here as well as on the field path.
+	// This is the document path — the one every writer uses now — and leaving it out is
+	// what made a config.toml that says nothing about `allow` grant the extension
+	// everything its session could do, while the same absence through the tool's field
+	// path produced a narrow list. `allow = []` is untouched: an explicit empty list is
+	// somebody saying "none", and it is non-nil precisely so this line can tell.
+	if e.Allow == nil {
+		e.Allow = DerivedAllow(e)
+	}
+	// THIS INSTALLATION'S ANSWER WINS OVER THE PACKAGE'S DEFAULT, applied here so every
+	// reader of IsEnabled — the reconciler, the listing, the refusals — sees one value.
+	// The template may say `enabled = false` as its author's opinion about a fresh
+	// install; a person turning it on for this machine is a different statement, and it
+	// lives in state.toml so that a package upgrade cannot take it away.
+	if st, stErr := s.State(name); stErr == nil {
+		if st.Enabled != nil {
+			e.Enabled = st.Enabled
+		}
+	}
 	if err := e.Validate(); err != nil {
 		// A template that no longer validates is reported rather than silently
 		// downgraded: the reconciler would otherwise keep failing to bring it
@@ -461,31 +601,130 @@ func (s *Store) List() ([]string, error) {
 	return names, nil
 }
 
-// Save writes an extension as a struct — the path for a template that has no holes,
-// where the struct IS the document.
+// Save writes an extension as a struct — the path for a NEW extension, where the
+// struct IS the whole document because there was no document before it.
 //
-// A TEMPLATE WITH HOLES IS NOT SAVED THIS WAY. Marshalling a struct would write the
-// filled values into the template and delete the holes, so the next template update
-// could not change them and the installation's values would be baked in. That path is
-// SaveTemplate (the document) plus SetValues (the values); asking for this one is a
-// programming error, and saying so is cheaper than losing a template.
+// AN EXISTING DOCUMENT IS NOT WRITTEN THIS WAY: it can carry what a struct cannot
+// represent, and marshalling would delete it. Store.Patch is that path and carries the
+// reasoning; the hole half of it is refused by the helper below.
 func (s *Store) Save(e *Extension) error {
 	e.Normalize()
 	if err := e.Validate(); err != nil {
 		return err
 	}
 	if existing, err := s.Template(e.Name); err == nil {
-		if _, written, err := TemplateOf(existing); err == nil && len(written) > 0 {
-			return fmt.Errorf("extension %q is a template with values (%s): edit it as a document and set its values",
-				e.Name, strings.Join(braceAll(written), ", "))
+		if err := refuseHoledTemplate(e.Name, existing); err != nil {
+			return err
 		}
 	}
 	if err := s.save(e); err != nil {
 		return err
 	}
+	// THE SWITCH GOES TO ITS OWN FILE, and it goes from HERE rather than from the
+	// callers: Save is the one door every write passes through, so a path that
+	// forgot to call the state writer would silently drop a person's answer.
+	if err := s.saveNamedEnabled(e); err != nil {
+		return err
+	}
 	// ANNOUNCED WITHOUT ANY LOCK HELD: the subscriber reads the template back through
 	// this same store, and a callback under a lock is what this file must never do.
 	s.notifyChange(e.Name)
+	return nil
+}
+
+// saveNamedEnabled records the switch when THIS call chose it.
+//
+// IT IS SEPARATE FROM Save BECAUSE IT IS A DIFFERENT FILE. The template is the
+// package's; the answer is this installation's; a write that carried both would put
+// them back in one document, which is what state.toml exists to prevent.
+func (s *Store) saveNamedEnabled(e *Extension) error {
+	if !e.enabledNamed {
+		return nil
+	}
+	return s.SetEnabled(e.Name, e.IsEnabled())
+}
+
+// refuseHoledTemplate is the one rule both struct-shaped writes share: a hole is a
+// value THIS installation supplies, so a write that marshals a struct into the recipe
+// would bake it in — and the next template update could not change it.
+func refuseHoledTemplate(name string, document []byte) error {
+	_, written, err := TemplateOf(document)
+	if err != nil || len(written) == 0 {
+		return nil
+	}
+	return fmt.Errorf("extension %q is a template with values (%s): edit it as a document and set its values",
+		name, strings.Join(braceAll(written), ", "))
+}
+
+// Patch writes the keys a caller NAMED onto the document that is already there.
+//
+// THE DOCUMENT IS NOT THE STRUCT, and this is the third place that says so. Parse
+// leaves an unknown top-level key alone on purpose ("the file may be one a newer
+// termcp wrote, and 'this build is older than the file' must not be reported as 'the
+// file is broken'"), and Save refuses a template with holes because a struct cannot
+// represent one. A struct cannot represent an unknown key either — so a write that
+// re-marshals the struct deletes what it cannot see, which is the same file saying one
+// thing and the extension doing another.
+//
+// THE CHANGE IS A MAP, NOT A STRUCT, for the same reason: only the keys the caller's
+// edit produced are touched, so nothing this build does not model is rewritten and no
+// zero value it happens to hold is invented (rows = 0, a preset notes nobody asked
+// for). A nil value means the caller cleared that key, which is how the document
+// spells "remove this line".
+//
+// WHAT THIS COSTS: comments and key order, because the document is read into a map.
+// They already went on the path this replaces, and a TOML writer that keeps them is a
+// dependency decision rather than a line of code.
+func (s *Store) Patch(name string, changed map[string]any) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	p, err := s.configPath(name)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("extension %q %w", name, ErrNotFound)
+		}
+		return err
+	}
+	// THE SAME REFUSAL Save MAKES, for the same reason (refuseHoledTemplate).
+	if err := refuseHoledTemplate(name, data); err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("extension %q: %w", name, err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	for k, v := range changed {
+		if v == nil {
+			delete(doc, k)
+			continue
+		}
+		doc[k] = v
+	}
+	out, err := toml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("marshal extension: %w", err)
+	}
+	// THE FILE IS THE ONLY COPY, so the result is parsed before it replaces it: a
+	// value the encoder accepted and the decoder does not would leave an extension
+	// that cannot be read at all.
+	if _, err := Parse(out); err != nil {
+		return fmt.Errorf("extension %q: this edit would not read back: %w", name, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(p, out); err != nil {
+		return err
+	}
+	s.notifyChange(name)
 	return nil
 }
 
@@ -503,7 +742,14 @@ func (s *Store) save(e *Extension) error {
 	if err := e.Validate(); err != nil {
 		return err
 	}
+	// THE SWITCH IS NOT MARSHALLED. A struct write reaches here only for a new
+	// extension, and `enabled` in that file would be this installation's answer
+	// written into the package's recipe — the exact coupling state.toml removes.
+	// It is read back from config.toml for templates that already carry it.
+	held := e.Enabled
+	e.Enabled = nil
 	data, err := toml.Marshal(e)
+	e.Enabled = held
 	if err != nil {
 		return fmt.Errorf("marshal extension: %w", err)
 	}
@@ -537,6 +783,9 @@ func (s *Store) remove(p string) error {
 	// same name inherit a stranger's hosts — and a host list is the one thing here a
 	// user cannot re-derive from the template.
 	_ = fsutil.Retry(func() error { return os.Remove(filepath.Join(filepath.Dir(p), LocalFileName)) })
+	// SO DOES THE SWITCH, and for the same reason: an extension re-installed under a
+	// name that was parked before must come up, not inherit a stranger's "off".
+	_ = fsutil.Retry(func() error { return os.Remove(filepath.Join(filepath.Dir(p), StateName)) })
 	// Best effort: leftover empty dirs are harmless, but a directory holding an
 	// unrelated file must not be swept away by a delete.
 	_ = os.Remove(filepath.Dir(p))
@@ -549,4 +798,83 @@ func holeWord(written []string) string {
 		return "nothing (it has no holes)"
 	}
 	return strings.Join(braceAll(written), ", ")
+}
+
+// Unrecognised names the keys a template carries that this build does not decode.
+//
+// IT IS THE PARSER'S OWN ANSWER, not a second list. MetaData.Undecoded is what the
+// decoder left on the table, so the answer cannot drift from the struct the way a
+// hand-kept allowlist would — add a field and its key stops being reported without
+// anyone editing this function.
+//
+// WHY IT IS WORTH A CALL: config.toml is a document, and a document may hold a table
+// for another consumer (`[dsh]` and its plugin list, a field a newer termcp wrote). Those
+// keys survive an edit, but a caller reading the file back had no way to tell them from
+// fields that do something — so "my key is still there" and "my key is being used" looked
+// identical.
+//
+// A KEY INSIDE [[targets]] IS NOT LISTED, because it is not tolerated: Parse refuses it by
+// name (refuseUnknownTomlTargetKeys), so a template that loads has none.
+func (s *Store) Unrecognised(name string) []string {
+	data, err := s.Template(name)
+	if err != nil {
+		return nil
+	}
+	var e Extension
+	md, err := toml.Decode(string(data), &e)
+	if err != nil {
+		return nil
+	}
+	keys := md.Undecoded()
+	if len(keys) == 0 {
+		return nil
+	}
+	// ONLY THE TOP OF A BRANCH IS NAMED. Undecoded reports every path it could not place,
+	// so an unknown table arrives as itself AND as each key inside it — "my_own_notes,
+	// my_own_notes.owner, my_own_notes.why" names one thing three times and buries the
+	// next table in noise. A path whose parent is already listed adds nothing.
+	out := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if coveredByPrefix(k, seen) {
+			continue
+		}
+		seen[k.String()] = true
+		out = append(out, k.String())
+	}
+	return out
+}
+
+// coveredByPrefix reports whether a shorter prefix of key is already listed: the walk
+// climbs a path whose pieces are already joined, so it rebuilds them as it goes.
+func coveredByPrefix(key toml.Key, seen map[string]bool) bool {
+	prefix := ""
+	for i, part := range key {
+		if i > 0 {
+			prefix += "."
+		}
+		prefix += part
+		if i == len(key)-1 {
+			return false
+		}
+		if seen[prefix] {
+			return true
+		}
+	}
+	return false
+}
+
+// Dir is the directory that holds one extension: its config.toml, its values file, and
+// whatever the author keeps beside them.
+//
+// IT IS EXPORTED BECAUSE THE FILE VERBS NEED AN ADDRESS, not because a caller should build
+// paths by hand. `read/write <session> file ext:<name>/notes.md` resolves here, so the
+// directory a template lives in is reachable the same way every other file is — with the
+// verbs that already exist for reading, listing (a directory target walks it) and editing
+// one place in it.
+//
+// THE NAME IS VALIDATED, so a caller cannot use this to walk out of the extensions tree:
+// `..` and separators are refused by ValidateName before the join.
+func (s *Store) Dir(name string) (string, error) {
+	return s.dir(strings.TrimSpace(name))
 }

@@ -438,9 +438,35 @@ func (s *Server) handleGetSSHConfig(ctx context.Context, request mcp.CallToolReq
 		out["default_approval"] = true
 	}
 	if ent.Jump != nil {
-		out["jump"] = dial(ent.Jump.DialSpec)
+		out["jump"] = jumpDoc(ent.Jump)
 	}
 	return jsonResult(out), nil
+}
+
+// jumpDoc renders a bastion hop, and its own bastion inside it.
+//
+// A DEEPER CHAIN IS NOT EXPRESSIBLE AS FLAGS, only in the imported file shape — which is
+// exactly why it has to be printed: an entry that reaches its target through two hops
+// reported ONE and looked complete.
+func jumpDoc(j *sshconfig.JumpSpec) map[string]any {
+	m := map[string]any{
+		"host":           j.Host,
+		"port":           j.Port,
+		"user":           j.User,
+		"has_password":   j.Password != "",
+		"private_key":    j.PrivateKey,
+		"known_hosts":    j.KnownHosts,
+		"proxy":          j.Proxy,
+		"dial_timeout":   j.DialTimeoutSeconds,
+		"has_passphrase": j.KeyPassphrase != "",
+	}
+	if j.TrustUnknownHost != nil {
+		m["trust_unknown_host"] = *j.TrustUnknownHost
+	}
+	if j.Jump != nil {
+		m["jump"] = jumpDoc(j.Jump)
+	}
+	return m
 }
 
 func (s *Server) handleDetectShell(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

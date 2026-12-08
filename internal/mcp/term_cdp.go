@@ -220,9 +220,9 @@ func (s *Server) cdpAttach(ctx context.Context, stmt directive.Statement, h *jrp
 	var b strings.Builder
 	b.WriteString(child + " " + describeTarget(sess) + "\n")
 	b.WriteString("attached; every frame for this page carries sessionId " + sess.ID + ", which `call " + child + "` fills in for you.\n")
-	b.WriteString("\nNext: enable the domains you need, THEN navigate — a Page event never fires for a domain that was not enabled first:\n")
-	b.WriteString("  call " + child + " '{\"method\":\"Page.enable\"}'\n")
-	b.WriteString("  call " + child + " '{\"method\":\"Page.navigate\",\"params\":{\"url\":\"…\"}}'\n")
+	b.WriteString("\nNext: enable the domains you need, THEN navigate — a Page event never fires for a domain that was not enabled first. A frame is JSON, so it travels as the call's arguments, never written into the line:\n")
+	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.enable\"}\n")
+	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.navigate\",\"params\":{\"url\":\"…\"}}\n")
 	b.WriteString("  read " + handle + " --since <n>   (n from `get " + handle + "`)")
 	return envelope.Slot{
 		Code:    200,
@@ -269,7 +269,7 @@ func (s *Server) cdpList(ctx context.Context, stmt directive.Statement, h *jrpcH
 	b.WriteString(handle + "  " + h.ch.URL() + "  (" + h.ch.Transport().String() + ")\n\n")
 	if len(targets) == 0 {
 		b.WriteString("no targets. A headless browser with no page has none until something creates one:\n")
-		b.WriteString("  call " + handle + " '{\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}'")
+		b.WriteString("  cmd \"call " + handle + "\"   args: {\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}")
 		return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: b.String()}
 	}
 	b.WriteString(fmt.Sprintf("%d target(s):\n", len(targets)))
@@ -390,7 +390,8 @@ func (s *Server) cdpDescribe(stmt directive.Statement, h *jrpcHandle, target str
 	} else {
 		b.WriteString("enabled:   none\n")
 	}
-	b.WriteString("\ncalls go through `call " + pageAddress(h, sess.Target) + " '<frame>'` — the sessionId is filled in for you.")
+	b.WriteString("\ncalls go through `call " + pageAddress(h, sess.Target) + "` with the frame as the arguments — " +
+		"args: {\"method\":\"…\"} — and the sessionId is filled in for you.")
 	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path, "Session-Id": sess.ID}, Body: b.String()}
 }
 
@@ -1080,10 +1081,11 @@ func (s *Server) describeFramePeer(stmt directive.Statement, h *jrpcHandle) enve
 		b.WriteString("\nthis peer answers MCP: its tool table is one call away —\n" +
 			"  get  " + handle + " tools            names, one per line\n" +
 			"  get  " + handle + " tools <name>     that tool's full input schema\n" +
-			"  call " + handle + " <name> {json}   run it (the tool name, not the word tools)\n")
+			"  call " + handle + " <name>          run it, arguments in args:[{…}]\n" +
+			"                                    (the tool name, not the word tools)\n")
 	} else {
-		b.WriteString("\nthis is a raw frame channel: send one JSON-RPC frame and read the reply.\n" +
-			"  call " + handle + " '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}'\n" +
+		b.WriteString("\nthis is a raw frame channel: supply one JSON-RPC frame and read the reply.\n" +
+			"  call " + handle + " --file /tmp/frame.json      (or $F with vars:{\"F\":{…}})\n" +
 			"  read " + handle + " --frame          the frames that arrived since your last read\n")
 	}
 	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path, "Latest": fmt.Sprint(stats)}, Body: b.String()}

@@ -66,7 +66,7 @@ func TestCDPDoorSendsNoHandshake(t *testing.T) {
 	h := handleFrom(t, out)
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	body := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.getTargets"}`})
+	body := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.getTargets"}`}})
 	if !strings.Contains(body, `"ok":true`) {
 		t.Fatalf("the first cdp call did not reach the peer:\n%s", body)
 	}
@@ -85,7 +85,7 @@ func TestCDPEventSurvivesTheCallThatDisplacedIt(t *testing.T) {
 	h := handleFrom(t, termText(t, s, map[string]any{"cmd": "open internal cdp " + srv.URL}))
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Page.enable"}`})
+	termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Page.enable"}`}})
 	event := termText(t, s, map[string]any{"cmd": "read " + h})
 	if !strings.Contains(event, "Page.lifecycleEvent") {
 		t.Fatalf("the event pushed during the call was lost:\n%s", event)
@@ -115,7 +115,7 @@ func TestRecvWaitsForAnEventThatFiresAfterTheCall(t *testing.T) {
 
 	// The call answers at once and pushes nothing: the event is still 250ms
 	// away, which is exactly the gap that used to lose it.
-	termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Page.navigate"}`})
+	termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Page.navigate"}`}})
 	out := termText(t, s, map[string]any{"cmd": "read " + h, "timeout": float64(3)})
 	if !strings.Contains(out, "Page.loadEventFired") {
 		t.Fatalf("recv did not wait for the event that fired after the call:\n%s", out)
@@ -193,7 +193,7 @@ func TestCDPResolvesTheDevtoolsEndpoint(t *testing.T) {
 	}
 	h := handleFrom(t, out)
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
-	if body := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"Target.getTargets"}`}); !strings.Contains(body, `"ok":true`) {
+	if body := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"Target.getTargets"}`}}); !strings.Contains(body, `"ok":true`) {
 		t.Fatalf("the resolved socket did not work:\n%s", body)
 	}
 }
@@ -212,7 +212,7 @@ func TestJrpcDoorSpeaksAnyEnvelope(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	// No "jsonrpc" key, and no initialize before it.
-	body := termText(t, s, map[string]any{"cmd": `call ` + h + ` {"method":"textDocument/hover","params":{}}`})
+	body := termText(t, s, map[string]any{"cmd": `call ` + h + ` $1`, "args": []any{`{"method":"textDocument/hover","params":{}}`}})
 	if !strings.Contains(body, `"ok":true`) {
 		t.Fatalf("a bare envelope did not reach the peer:\n%s", body)
 	}
@@ -249,7 +249,7 @@ func TestToolsIsRefusedOnTheDoorsWithoutOne(t *testing.T) {
 
 	// `tools` is a subcommand of the mcp door, not of a DevTools socket: a cdp peer
 	// has no tool list to ask for, and saying so is the whole point.
-	res := termCall(t, s, map[string]any{"cmd": "call " + h + ` {"jsonrpc":"2.0","id":1,"method":"tools/list"}`})
+	res := termCall(t, s, map[string]any{"cmd": "call " + h + ` $1`, "args": []any{`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`}})
 	body := toolResultText(res)
 	if !res.IsError && !strings.Contains(body, "tools") {
 		t.Fatalf("a cdp peer answered a tools/list without explaining itself:\n%s", body)
@@ -262,7 +262,7 @@ func TestStdioFormIsUnchanged(t *testing.T) {
 	s := newTestServer(t)
 	h := openPipe(t, s, "cat")
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
-	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send " + frame}); !statusLineIs(out, "202") {
+	if out := termText(t, s, map[string]any{"cmd": "call " + h + " --send $1", "args": []any{frame}}); !statusLineIs(out, "202") {
 		t.Fatalf("the stdio form stopped accepting a frame:\n%s", out)
 	}
 }
@@ -275,7 +275,7 @@ func TestUnknownHandleOnASocketDoorIsNotAStdioFallback(t *testing.T) {
 	// types the frame at a channel by that name — so a typo in a peer handle silently
 	// became a command in a terminal. A shell has to be asked for with --frame, and a
 	// handle that resolves to nothing says so.
-	res := termCall(t, s, map[string]any{"cmd": `call nosuch {"method":"x"}`})
+	res := termCall(t, s, map[string]any{"cmd": `call nosuch $1`, "args": []any{`{"method":"x"}`}})
 	body := toolResultText(res)
 	if !res.IsError {
 		t.Fatalf("an unknown handle was accepted:\n%s", body)

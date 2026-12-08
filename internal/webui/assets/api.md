@@ -389,6 +389,7 @@ and re-importing the words is the way back.
 ```text
 GET    /api/keychain                        → {"keys":[…]}
 POST   /api/keychain                        {"label":"…"}                     add a key, phrase generated
+POST   /api/keychain/import                 {"keys":[{label,secret}…]}         add a whole backup
                                             {"secret":"word word …"}          adopt written-down words
                                             {"passphrase":"…"}                mark the key as one whose hosts need it
                                             `label` is REQUIRED; without one the
@@ -441,6 +442,27 @@ Guards the endpoints enforce:
 - Removing a key's last wrapper → `409 key_last_wrapper`.
 - A secret that is not valid BIP39 → `400 key_mnemonic_invalid`, before any KDF runs.
 - An id that is not in this keychain → `404 key_unknown`.
+
+Two routes take a **set** — both are one request for the whole thing, answering a
+per-id `results` array, because a key is independent and its guards are per key:
+
+- `POST /api/keychain/import` adopts a whole backup. Every entry is added on its
+  own, so a phrase that does not parse (or a label the store refuses) does not stop
+  the entries after it — a restore that stopped at the first bad line would leave
+  the caller unable to tell which half landed. Each result carries
+  `{"index":N,"ok":true,"label":…}` or `{"index":N,"ok":false,"code":…,"error":…}`,
+  and the response also carries the keychain list, so a client needs no read-back.
+  There is no `mnemonic` in it: an import restores words that already exist.
+- `DELETE /api/keychain/{id}` with a comma-separated batch (`a,b,c`) destroys each
+  independent of the others. Refusing one (still sealing hosts, words not confirmed,
+  it owns the index) leaves the rest done, and each row says which it was. The
+  response carries `results` beside the keychain list. A single id keeps the
+  original contract.
+
+`GET /api/keychain/{id}/mnemonic` also takes the comma-separated batch, for the
+backup: one request writes down the words of every inserted key as one response
+with one `Cache-Control: no-store`, instead of N responses each carrying one phrase.
+It answers `{"results":[{"id":…,"ok":true,"mnemonic":"…"}]}`.
 
 Deleting the last key **turns encryption off** when nothing is sealed by it: the
 keychain file is removed, the store keeps its plaintext profiles, and later saves
@@ -967,6 +989,24 @@ for a closed channel never points at a different shell. An
 `exited` (DEAD) session's snapshot carries the same numbers, and a session restored
 from a manifest written before the field existed has them backfilled from creation
 order — the numbering does not change across a restart.
+
+**Batch**: `{id}` may be a comma-separated list (`a,b,c`), answered as a per-id
+`results` array — the same shape the delete routes take. A workspace with several
+panels open reads every shell list it needs in one request, and it reads them on
+every sessions frame; a session that is gone answers `session_not_found`
+(`ok: false`) rather than `404`, because a batch cannot have one status code for
+several answers, and its `shells` is an empty list so a reader never has to ask
+whether the answer was "none" or "nothing said".
+
+```
+Response 200:
+{ "results": [
+  { "id": "a", "ok": true, "shells": [ { "id": "abc123", ... } ] },
+  { "id": "gone", "ok": false, "code": "session_not_found", "shells": [] }
+] }
+```
+
+A single id keeps the original contract above.
 
 ### `POST /api/sessions/{id}/shells`
 
@@ -2204,6 +2244,14 @@ routes are its REST twin.
 - `config.local.toml` is **this installation's values**: one entry per hole, keyed
   by the hole's name. Termcp writes it; nothing else does. It survives a template
   replacement, which is what makes an upgrade safe.
+- `state.toml` is **what a person decided about this installation**: today, whether
+  to run it. It is a third file rather than a key in either of the others because
+  the first one is the package's and the second one is its values — and because an
+  extension distributed as a git repository has its `config.toml` under version
+  control, where a local answer would show up as a modification, be lost by the next
+  pull, and be pushed back to the package as a change. An installation that has
+  never touched the switch has no `state.toml`; deleting it is how you return to the
+  package's default.
 
 The interface is the hole's name. `extension(action=set)` takes a `values` object,
 the panel shows one box per hole, and neither has to know which file the answer
@@ -2258,6 +2306,13 @@ a half-typed port is never discarded; the answer says what is still missing.
 Setting a name the template does not ask for is refused, and so is a value of the
 wrong declared type.
 
+**The switch is not in the package's file.** `enabled` in `config.toml` is the
+author's default for a fresh install; a person's answer — the WebUI's switch, or
+`extension(action=update)` with `enabled` — is written to `state.toml` and wins in
+both directions, so a local "on" beats a package that ships off and a local "off"
+beats one that ships on. The package's document is never rewritten by a toggle: an
+extension pulled from a repository stays byte-identical to its upstream.
+
 **Export never carries values.** They are this installation's: its hosts, its
 ports, and whatever a header or a path holds. A package that shipped them would
 hand the next person somebody else's machines, and that is exactly where a
@@ -2276,8 +2331,8 @@ template still requires an internal target.)
 Three consequences of declaring `forwards` are not visible in the field:
 
 - **It changes when the extension runs.** With none it is lazy — dialled only on a
-  caller's ask and reclaimed after `idle_timeout`. With one it is resident from
-  startup, because a listener has no "use" moment to start it.
+  caller's ask, and reclaimed only if the template names an `idle_timeout`. With one
+  it is resident from startup, because a listener has no "use" moment to start it.
 - **Order is identity.** A forward is tracked by its position across reconciler
   walks, so reordering the list is not cosmetic.
 - **A partial failure is kept.** A failure at entry 3 does not undo entries 1-2:
@@ -2293,9 +2348,9 @@ row/card; its panel shows only host and forward counts, while its detail view sh
 the per-host status and forward addresses. `open ext <name> --target <host>` selects
 one host; an omitted target is refused if the extension declares more than one.
 
-**A template that declares no `forwards` is started on demand.** Nothing is
-dialled until a caller asks, and the ask is the MCP tool's `action=use` (or
-`open ext <name>` on the terminal surface); it answers with the
+**A template that declares no `forwards` and no `resident = true` is started on
+demand.** Nothing is dialled until a caller asks, and the ask is the MCP tool's
+`action=use` (or `open ext <name>` on the terminal surface); it answers with the
 `session_id`/`shell_id` to drive the extension through. Until then the row reads
 `idle`, which is the design rather than a fault: nothing is running because
 nothing asked.
@@ -2304,8 +2359,35 @@ Each ask is answered with its OWN channel — never one somebody else may still 
 driving, because two callers on one channel share a cursor. Channels are labelled
 with the extension name (`<name>` for the first, `<name>#2`, `<name>#3` for subsequent
 instances on the shared connection). A channel nothing touches for the whole `idle_timeout`
-(default `10m`, overridable per template; `0` disables idle collection) is closed, and
-`action=release` (or `close ext <name> [<channel>]`) hands one back at once.
+is closed, and `action=release` (or `close ext <name> [<channel>]`) hands one back at
+once.
+
+**`idle_timeout` has no default: a template that names no window is never
+collected.** It used to default to `10m`, and that was the wrong answer for this
+product — an extension is reached through a numbered address, the number dies with
+the connection, and a caller that wrote the number down keeps using it. A reap
+nobody asked for therefore costs more than a process nobody killed: the process is
+still there to be found, while the handle is simply gone. A template that wants
+collection says so (`idle_timeout = "10m"`), and `0` says the same thing out loud.
+The window is reported as `idle_timeout_ms` on the row, `0` meaning "not
+collected".
+
+**`resident = true` and `idle_timeout` are mutually exclusive**, and the refusal is
+by key rather than by value: `idle_timeout = "0"` is still refused, because the two
+keys answer the same question in opposite directions and a template that says both
+has not said which one it means. `resident` starts the extension at daemon boot,
+keeps it up and restarts it if it exits, so there is nothing for an idle window to
+apply to.
+
+**A declared `forwards` entry also suspends collection**, for the same reason: a
+listener has no "use" moment, so it is up from startup and stays up. An
+`idle_timeout` written on such a template is accepted and inert — it cannot be
+refused, because laziness is decided **per host** while the window is one value
+for the extension: a multi-host template may declare a forward for one host and a
+plain session for another, and the window is exactly what the plain one needs. A
+host that declares a forward never arms a timer; the row reports no
+`idle_timeout_ms` for such an extension, because no window is in force there, and
+`lazy` is absent for the same reason.
 
 **The connection is the install's, not the caller's.** Closing a channel leaves
 the connection up, so the next ask forks again on the same SSH session instead of
@@ -2343,9 +2425,12 @@ A row carries `session_id`/`shell_id` when the extension is available (the chann
 to drive it through), `forwards` with the address each declared tunnel bound, and
 `failure` + `next_retry_ms` when it is not. `status` is one of `available`,
 `idle`, `probing`, `unavailable`, `disabled`. An on-demand row also carries
-`lazy`, `idle_timeout_ms` (the window in force) and `idle_for_ms` (how long ago
-anything last asked for or drove it), so "how long have I got" is a fact rather
-than a guess. When an instance is taken away — idled out, released, or its
+`lazy` and, while a window is in force, `idle_timeout_ms` plus `idle_for_ms`
+(how long ago anything last asked for or drove it), so "how long have I got" is a
+fact rather than a guess. A template with no declared window omits
+`idle_timeout_ms` rather than reporting `0`: the field is absent because nothing
+is counting down. A resident or forwarding row carries none of the three. When an
+instance is taken away — idled out, released, or its
 process exited — the row carries `closed_session_id`, `closed_shell_id`,
 `closed_at` and `closed_reason`, and the id that named it answers with the same
 explanation instead of reading as a typo.
@@ -2412,6 +2497,20 @@ Field arguments (`{"command": …}`, `{"enabled": false}`, …) still patch a st
 extension that has no holes: an **omitted** field keeps its value, an **empty
 array** clears it.
 
+`{"enabled": …}` alone is answered **without loading the template**, because it is a
+fact about this installation and lives in `state.toml` rather than in the package's
+file — which may not even be readable by this build. A package that declares no
+capability this version knows, or no target, still has a switch, and it is exactly
+the card a person most wants to park; routing the write through the template made
+it the one card whose switch answered `404`.
+
+`{name}` may be a comma-separated batch (`a,b,c`) like the delete routes, and a
+batch is **the switch only**: every other field describes one template, so
+`{"enabled": true, "notes": …}` on a batch is a `400`. The answer is `200` with a
+per-name `results` array, one bad entry does not stop the rest, and a name with no
+stored template comes back as `extension_not_found` — a switch is not a way to
+create an extension.
+
 ### `DELETE /api/extensions/{name}`
 
 Removes the template (`204`). The connection it was served by is closed once no
@@ -2429,6 +2528,41 @@ Brings the extension up now instead of waiting. For an unavailable one that mean
 reconnecting rather than waiting out its backoff; for an `idle` on-demand template
 it **is** the ask, so the panel's one key serves both and only its tooltip
 differs. Answers 200 with `{ "ok": true }` or `{ "ok": false, "error": ... }`.
+
+`{name}` may be a comma-separated batch, answered as a per-name `results` array —
+the same shape as the delete and update routes, so a panel's selection is one
+request rather than one per name.
+
+### `POST /api/extensions/{name}/stop`
+
+Brings the extension down **and keeps it down until something asks for it again**.
+Answers `{ "closed": <channels closed>, "ok": true }`; a comma-separated batch
+answers a per-name `results` array, each row carrying its own `closed`.
+
+It is the runtime half of "turn this off", and it is not the switch. `enabled =
+false` is a file: it covers every host and every later process. A stop closes what
+is running, a restart forgets it, and the next `open ext <name>` (or this route's
+sibling `…/retry`, which is the same ask) undoes it. The two exist because the
+questions differ — "do I want this installed here" versus "is this running right
+now" — and a panel with one control would have to throw one of them away.
+
+**They are orthogonal: the switch does not undo a stop.** Turning `enabled` back on
+makes the package installed and available again, and it stays *stopped* until
+something asks for it. A stop is a statement about this run, not a promise to stay
+down until an unrelated switch moves; the two keys would otherwise argue, and the
+walk would have to guess "the switch just came back on" from state it writes
+itself. The row says so: enabled and stopped reads as idle (`stopped: true`), not
+as disabled.
+
+**Why it is a route and not `DELETE` or a release.** Releasing is a caller giving
+back its own instance, and the reconciler is free to bring the extension up again
+on the next pass — for a resident or forwarding template that is the very next
+pass, so "stop" spelled as a release was a switch that sprang back. A stop records
+the pause, so the walk leaves the extension alone; only an ask clears it.
+
+A stop that lands while an attempt is still dialling wins: the attempt closes what
+it built and reports idle, because the newer statement about this run is the
+person's. `stopped` on the row is how a client knows which key to offer.
 
 ### `GET /api/extensions/batch`
 
@@ -2544,7 +2678,7 @@ A FRAME IS EXEMPT FROM THE WINDOW, because half a frame is not a smaller answer:
 | `dry_run` | Parse and validate `cmd` without executing. Substitutes `$1`/`$NAME` and expands aliases, then stops before dispatch: connects to nothing, creates no sessions, produces no audit spans, and bounds no wait. Each statement reports `Verdict: valid-syntax` or `invalid`. Secrets are never echoed in `Expanded:`. **Off by default** |
 | `structured_content` | Also send the JSON projection as `structuredContent`. **Off by default**: the two projections carry the same bytes, so the JSON copy is a duplicate a human sees on every call. Pass `true` for a client that reads structured content |
 | `content` | Send the rendered text projection. **On by default**. `content:false` with `structured_content:true` answers with `structuredContent` only; `content:false` alone is refused, because a reply with neither projection carries nothing |
-| `args` | The values for references in `cmd`, in either of the two shapes the substitution engine has: an **array** is positional (`$1`, `$2`, …; 1-based, `$0` refused, `${10}` for ten or more) and an **object** is named (`$NAME`), which is what carries a JSON frame without writing it as a quoted string — `call s1:0 $FRAME` with `args: {"FRAME": {"jsonrpc":"2.0","method":"ping"}}`. A digit-only key is refused: `$1` is positional, so `args: {"1": …}` would name something no reference can reach. **A string is sent verbatim; every other JSON value is sent as its compact JSON text** (`{"a": 1}` → `{"a":1}`, `3` → `3`, `true` → `true`). Nothing quotes or escapes a string — if you want one word, write the quotes inside the value. The reference must BE the payload: the value is the shell line and cmd is DSL, so a reference beside other shell text is refused rather than guessed at. EVERY value must be referenced by cmd, and a name may appear in `args`, `vars` or `secrets` but never twice: a value nothing names is refused before anything runs, because a dropped argument is invisible in the reply. **These values ARE recorded in the server log** — as is anything typed literally into `cmd`. A password or a token belongs in `secrets` |
+| `args` | The values for references in `cmd`, in either of the two shapes the substitution engine has: an **array** is positional (`$1`, `$2`, …; 1-based, `$0` refused, `${10}` for ten or more) and an **object** is named (`$NAME`), which is what carries a JSON frame without writing it as a quoted string — `call s1:0 $FRAME` with `args: {"FRAME": {"jsonrpc":"2.0","method":"ping"}}`. A digit-only key is refused: `$1` is positional, so `args: {"1": …}` would name something no reference can reach. **A string is sent verbatim; every other JSON value is sent as its compact JSON text** (`{"a": 1}` → `{"a":1}`, `3` → `3`, `true` → `true`). Nothing quotes or escapes a string — if you want one word, write the quotes inside the value. The reference must BE the payload: the value is the shell line and cmd is DSL, so a reference beside other shell text is refused rather than guessed at. EVERY value must be referenced by cmd — WITH ONE EXCEPTION THAT IS THE COMMON CASE: a `call` that writes no `$` at all takes the whole table AS the frame, key for key, because there the table is not an argument list waiting to be named, it is the request. Anywhere else a value nothing names is refused before anything runs, because a dropped argument is invisible in the reply. A name may appear in `args`, `vars` or `secrets` but never twice. **These values ARE recorded in the server log** — as is anything typed literally into `cmd`. A password or a token belongs in `secrets` |
 | `vars` | Named values for `$NAME` in `cmd`. The same mechanism as `args` under another spelling — the position decides the insertion, never which table named the value — so a `$NAME` that is the whole payload and a `$1` that is the whole payload behave identically, INCLUDING the value rule: **a string is sent verbatim, every other JSON value as its compact JSON text**, so a frame can be `vars: {"F": {"jsonrpc":"2.0"}}` as well as `args: {"F": {…}}`. Prefer `args` for a frame when the call is a peer call: that is the spelling the pages and the practice list use, and one shape for one job is easier to get right than two. Every name must be referenced by cmd: an unused entry is refused before anything runs, and so is a `$NAME` this table does not define. **These values ARE recorded in the server log**, which is what makes the log a faithful record of the call: a value that must not be written down belongs in `secrets` instead |
 | `secrets` | Named values for `$NAME` in `cmd`, expanded exactly like `vars` and refused on the same rules (unused names, undefined names, one name in both tables). The ONE difference is the record: the server log names which secrets were passed and never writes their values, and a reply echoes the reference `$NAME` rather than the value — while `vars` is logged and echoed verbatim. That is the whole mechanism — there is no pattern matching and no guessing, because a redactor that recognises `-p` and misses `--password` is worse than none: it reports safety it does not have. So a caller that does not want a value on disk says so by where it puts it. Note that a secret expanded into a command line is still echoed back by the remote shell, and that echo is the channel's own transcript — the terminal cannot be asked to hide what it printed |
 <!-- END termdoc: args -->

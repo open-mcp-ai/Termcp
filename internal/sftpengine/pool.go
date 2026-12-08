@@ -110,6 +110,7 @@ func (p *Pool) Get(sessionID string, sshCli *ssh.Client) (*sftp.Client, error) {
 		return e.view, e.err
 	}
 }
+
 // Forget drops a session's engine. The SSH transport is closed by the same shutdown and
 // the subsystem dies with it; closing the engine here would race a call still using it.
 func (p *Pool) Forget(sessionID string) {

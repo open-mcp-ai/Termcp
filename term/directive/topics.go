@@ -151,10 +151,9 @@ THIS PAGE IS ONE SUBJECT IN THREE PARTS — a caller arrives with one of these q
                                         they are kept behind the flag because they cost
                                         bytes and the default reply has to stay short.
 
-Measured over 4625 calls on one installation (654 failed), the shapes below are the
-ones worth knowing in advance. Each pair is: what a caller meant, and the spelling
-that does it. The failures themselves are not on this page — they are behind ` + "`--errors`" + `,
-so this half stays what to do.
+The shapes below are measured over 4625 calls (654 failed): each pair is what a caller
+meant, and the spelling that does it. The failures themselves are behind ` + "`--errors`" + `, so
+this half stays what to do.
 
 ONE SHELL LINE, NO DSL — the shortest path, and the one that never needs quoting:
   {"run": "df -h", "session": "<session>"}                 one-shot pipe: exit_code + stdout
@@ -177,6 +176,7 @@ CALL A PEER — the frame is ONE value, never spliced into cmd:
 FIND A NAME BEFORE USING IT — guessing is the most expensive habit:
   get a1f3:1 mcp:1 tools              every tool the server declares
   get a1f3:1 mcp:1 tools <name>       one input schema
+  get a1f3:1 mcp:1 prompts <name>     its prompts, or one expanded into messages
   help <verb> | help <noun> | help args          the local grammar
   ls | ls host | ls ext | ls <session> file <dir>   live state
 
@@ -185,9 +185,8 @@ READ, DO NOT RE-RUN — an unfinished reply is not a failure:
   its output comes back. Re-running does the work twice. A pooled ` + "`run use:<host>`" + `
   answers with a Channel header for exactly this.
 
-ASK A PERSON WHEN THE ANSWER IS A PERSON'S — notify, and wait:
+ASK A PERSON WHEN THE ANSWER IS A PERSON'S — notify (no ack), then wait in your reply:
   notify --level warn --title "key locked" "host 1111 needs activation in the keychain panel"
-
 THREE JOBS, START TO FINISH — the shapes above composed. Each is the same 2–4 calls
 every time; nothing here is a special mode.
 
@@ -205,7 +204,7 @@ every time; nothing here is a special mode.
     get task <id>                        -> bytes done / total, then status
     read a1f3:31 file /var/log/app.log --tail 20   to look inside without downloading
 
-  the page the person has open
+  a browser EXPOSED for you (help cdp)
     open mybox cdp http://127.0.0.1:9222 -> 200, and ls <s> cdp:1 lists the targets
     open mybox cdp:1 --target <id>       -> attached; the handle becomes cdp:1@<id>
     call mybox cdp:1@<id>  vars:{"method":"Runtime.evaluate","params":{"expression":"document.title","returnByValue":true}}
@@ -270,8 +269,19 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 	// driving a browser. Both pages are written as a choice ("use this one when …").
 	case "file", "files", "sftp", "transfer", "download", "upload", "copy":
 		return filePage, true
+	// THE NUMBERS A CALLER HITS ARE A PAGE TOO: they were scattered across a dozen help
+	// entries, and the caller that needs one is the one that just ran into it.
+	case "limits", "limit", "ceiling", "ceilings", "quota", "quotas", "budget", "budgets":
+		return limitsPage, true
 	case "cdp", "browser", "chrome", "devtools":
 		return cdpPage, true
+	// `prompts` IS A WORD THE INTERFACE USES AND A CALLER ASKS ABOUT BY NAME, and it has no
+	// page of its own because it is not a surface: it is the third thing an MCP address
+	// answers, next to `tools`, and the page that explains an MCP address explains it.
+	// `help prompt` used to be a 400, so the caller holding "this extension offers two
+	// prompts" had to guess that the answer lived under a different word.
+	case "prompt", "prompts":
+		return mcpDetail, true
 	// `examples` IS THE WORD PEOPLE AND MODELS REACH FOR, and "practice" in English reads
 	// as rehearsal before it reads as "practices" — so the page answers to both, plus the
 	// names a caller would try on the way (usage, cookbook, patterns). An alias costs one
@@ -331,6 +341,7 @@ var topicLines = []struct{ name, what string }{
 	{"review", "the gate that can hold your call until a person decides"},
 	{"events", "extension events — what a term-only surface cannot subscribe to"},
 	{"reply", "what a status code or a header means for your next move"},
+	{"limits", "the numbers this server enforces — which are walls, which are defaults"},
 	{"best-practices", "the shapes that work, measured, + three whole jobs (aka practice, examples)"},
 	{"capability", "the names an extension's gate is written in — the --allow vocabulary"},
 }

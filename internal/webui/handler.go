@@ -118,6 +118,10 @@ type Handler struct {
 	sessHub   *sessionListHub
 	notifyHub *uiNotifyHub
 
+	// extRows is the panel's last-built rows, so a frame re-reads only the
+	// extensions the reconciler said had moved (see extensionRowCache).
+	extRows extensionRowCache
+
 	// viewers tracks the Web UI tabs currently attached (see viewers.go), so the
 	// page can show who is watching. Created on first use.
 	viewers    *viewerRegistry
@@ -160,9 +164,30 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		h.SSH.SetOnChange(h.sessionHub().broadcast)
 	}
 	if h.Extensions != nil {
-		// An extension's status transition is what the right panel renders, so it
-		// rides the same signal as a connection change: every tab refetches.
-		h.Extensions.SetOnChange(h.sessionHub().broadcast)
+		// THE NAME IS THE INVALIDATION, and it arrives from two places because the
+		// panel renders two things that move independently.
+		//
+		// The STORE's signal is the files: a write changed a template, and the row
+		// that was built from the old bytes is now a lie. This is the one that
+		// catches an edit whose reconcile folded to the same status and therefore
+		// announced nothing — without it the panel would show the previous
+		// description until something unrelated moved.
+		//
+		// The RECONCILER's signal is the status: a probe finished, a channel was
+		// reaped. The files did not move, so there is nothing to drop, but a frame
+		// has to be woken for the new word to be sent.
+		//
+		// Both go no further than this: the frame is still the same whole-list
+		// payload, because a tab that has just opened has no previous frame to patch
+		// and the client already repaints per card by comparing what it has. What the
+		// name buys is on this side — the rows that did not move are not read again,
+		// and 150 of those reads was 143ms of every frame.
+		moved := func(name string) {
+			h.extRows.invalidate(name)
+			h.sessionHub().broadcast()
+		}
+		h.Extensions.Store().AddOnChange(moved)
+		h.Extensions.SetOnChange(moved)
 	}
 	// Build metadata
 	mux.HandleFunc("GET /api/version", h.handleVersion)
@@ -201,6 +226,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/config-storage/mask", h.handleMaskConfigs)
 	mux.HandleFunc("GET /api/keychain", h.handleKeychainList)
 	mux.HandleFunc("POST /api/keychain", h.handleKeychainAdd)
+	// A whole backup in one request: an import used to be one POST per key, which
+	// made a restore of twenty keys twenty chances to half-succeed.
+	mux.HandleFunc("POST /api/keychain/import", h.handleKeychainImport)
 	mux.HandleFunc("DELETE /api/keychain/{id}", h.handleKeychainRemove)
 	mux.HandleFunc("POST /api/keychain/{id}/plug", h.handleKeychainPlug)
 	mux.HandleFunc("POST /api/keychain/{id}/unplug", h.handleKeychainUnplug)
@@ -229,6 +257,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/extensions/{name}", h.handleUpdateExtension)
 	mux.HandleFunc("DELETE /api/extensions/{name}", h.handleDeleteExtension)
 	mux.HandleFunc("POST /api/extensions/{name}/retry", h.handleRetryExtension)
+	mux.HandleFunc("POST /api/extensions/{name}/stop", h.handleStopExtension)
 
 	// Sessions
 	mux.HandleFunc("GET /api/sessions", h.handleListSessions)
@@ -327,6 +356,22 @@ func atoiDefault(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+// splitBatch reads a comma-separated batch (a,b,c) into the ids it names.
+//
+// The shape is the delete routes' and the session lifecycle routes'. A comma is never
+// part of an id — the stores that mint them validate that — so the split is unambiguous,
+// and a blank member is dropped rather than looked up: a trailing comma is a caller's
+// typo, not a member that should answer not-found.
+func splitBatch(raw string) []string {
+	var ids []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			ids = append(ids, part)
+		}
+	}
+	return ids
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

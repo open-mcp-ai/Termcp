@@ -1,12 +1,14 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/term/directive"
 )
 
 // TestTheExtensionListCapsItselfAndCountsTheRest is issue #185's last piece.
@@ -33,7 +35,7 @@ func TestTheExtensionListCapsItselfAndCountsTheRest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.extensionListing(mcp.NewToolResultText(string(body)), all)
+		return s.extensionListing(context.Background(), directive.Statement{}, termArgs{}, mcp.NewToolResultText(string(body)), all, false)
 	}
 
 	folded := listing(14, false)

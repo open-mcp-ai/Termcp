@@ -232,7 +232,7 @@ func testGrammar() *Grammar {
 		{Name: "get", Kind: KindFlags, Target: true,
 			Usage: "get <thing>"},
 		{Name: "run", Kind: KindPayload, Target: true, MinArgs: 1, TargetKind: TargetChain,
-			PayloadType: PayloadVar, Flags: []string{"tail:number", "grep"},
+			PayloadType: PayloadVar, PayloadSpan: SpanCommandLine, Flags: []string{"tail:number", "grep"},
 			Usage: "run <channel> [--tail N] $1"},
 	})
 }
@@ -241,4 +241,35 @@ func testGrammar() *Grammar {
 // looks like from the outside: one configured Term, two methods.
 func parseTestLine(src string) (*File, error) {
 	return New(testGrammar()).Parse(src, Subst{})
+}
+
+// TestTheHandlerReceivesThePayloadAsBytes pins the contract the Statement exists for.
+//
+// A capability layer used to have no choice but to render the parsed statement back
+// into a command line and split it again, because that is what its verbs consumed. The
+// round trip is where a payload stops being bytes: the body has to be escaped into a
+// token the second parser will not read as syntax, and every reader of that token has to
+// agree on the escaping. `--` inside the body, a quote, a newline — each one is a way for
+// the caller's text to become grammar on the far side.
+//
+// The parsed Statement already holds what that round trip was trying to reconstruct, so
+// this pins that it is exact: a body with separators, quotes and the transport's own
+// marker text arrives byte for byte, and the flags arrive beside it rather than inside it.
+func TestTheHandlerReceivesThePayloadAsBytes(t *testing.T) {
+	const body = "line one -- not a separator\nline \"two\" 'three' ~ZMEMARG~x~END~ 100%"
+
+	f, err := New(testGrammar()).Parse("run h:1 --tail 5 $BODY", Subst{Named: map[string]string{"BODY": body}})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	st := f.Statements[0]
+	if st.Payload != body {
+		t.Errorf("payload was not handed over as bytes:\n got %q\nwant %q", st.Payload, body)
+	}
+	if v, ok := st.Flags["tail"]; !ok || v == nil || *v != "5" {
+		t.Errorf("the flag did not arrive beside the payload: %v", st.Flags)
+	}
+	if strings.Contains(st.Payload, "--tail") {
+		t.Errorf("the flag leaked into the payload: %q", st.Payload)
+	}
 }

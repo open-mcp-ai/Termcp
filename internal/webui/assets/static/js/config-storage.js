@@ -1534,24 +1534,24 @@ function keyImportSubmit() {
   var go = document.getElementById('key-import-go');
   if (go) go.disabled = true;
   keyImportError('');
-  var chain = Promise.resolve();
-  var failed = 0;
-  entries.forEach(function (entry) {
-    chain = chain.then(function () {
-      return configStorageRequest('/api/keychain', {
-        method: 'POST', headers: {'Content-Type': 'application/json; charset=utf-8'},
-        body: JSON.stringify({label: entry.label || '', secret: entry.secret})
-      }).then(function (payload) {
-        configStorageApplyPayload(payload);
-      }).catch(function () { failed++; });
-    });
-  });
-  chain.then(function () {
+  /* ONE request for the whole file, not one per key: a backup of twenty keys was
+     twenty POSTs, each answering with the whole keychain, so the restore also
+     moved twenty copies of a list that was growing by one each time. The server
+     adds them in order and answers per key, so a phrase that does not parse still
+     leaves the ones after it that did. */
+  configStorageRequest('/api/keychain/import', {
+    method: 'POST', headers: {'Content-Type': 'application/json; charset=utf-8'},
+    body: JSON.stringify({keys: entries.map(function (entry) {
+      return {label: entry.label || '', secret: entry.secret};
+    })})
+  }).then(function (payload) {
+    var failed = ((payload && payload.results) || []).filter(function (r) { return !r.ok; }).length;
     hideModal('modal-key-import');
-    return loadConfigStorageKeys().then(function () {
-      if (failed) showCopyToast(t('storage.keyImportPartial', {count: String(failed)}));
-      else showCopyToast(t('storage.keyImportedKeys', {count: String(entries.length)}));
-    });
+    /* The payload already carries the list the response would have been read back
+       for, so the repaint needs no second request. */
+    configStorageApplyPayload(payload);
+    if (failed) showCopyToast(t('storage.keyImportPartial', {count: String(failed)}));
+    else showCopyToast(t('storage.keyImportedKeys', {count: String(entries.length)}));
   }).catch(function (err) { keyImportError(configStorageFailure(err)); })
     .finally(function () { if (go) go.disabled = false; });
 }
@@ -1606,28 +1606,26 @@ document.getElementById('config-storage-key-sel-delete').onclick = function () {
   }).then(function (ok) {
     if (!ok) return;
     setConfigStorageBusy(true);
-    var failed = 0;
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        return configStorageRequest('/api/keychain/' + encodeURIComponent(id), {
-          method: 'DELETE',
-          headers: {'Content-Type': 'application/json; charset=utf-8'},
-          body: JSON.stringify({backup_confirmed: true})
-        }).then(function (payload) {
-          configStorageApplyPayload(payload);
-          delete _keySelected[id];
-        }).catch(function () { failed++; });
-      });
-    });
-    chain.then(function () { return loadConfigStorageKeys(); })
-      .then(function () {
-        renderMainKeys();
-        syncConfigStorageSelection();
-        if (failed) showCopyToast(t('storage.keyRemovePartial', {count: String(failed)}));
-        else showCopyToast(tCount('storage.keyRemoved.one', 'storage.keyRemoved.other', {count: String(ids.length - failed)}));
-      })
-      .finally(function () { setConfigStorageBusy(false); });
+    /* ONE request for the whole ticked set. Each key still passes its own guards
+       server-side and comes back with its own verdict, so refusing one does not
+       refuse the rest — the loop that used to carry that per-key answer is gone,
+       and so are the N-1 repaints of a list that was shrinking under it. */
+    configStorageRequest('/api/keychain/' + ids.map(encodeURIComponent).join(','), {
+      method: 'DELETE',
+      headers: {'Content-Type': 'application/json; charset=utf-8'},
+      body: JSON.stringify({backup_confirmed: true})
+    }).then(function (payload) {
+      var results = (payload && payload.results) || [];
+      var failed = results.filter(function (r) { return !r.ok; }).length;
+      results.forEach(function (r) { if (r.ok) delete _keySelected[r.id]; });
+      configStorageApplyPayload(payload);
+      renderMainKeys();
+      syncConfigStorageSelection();
+      if (failed) showCopyToast(t('storage.keyRemovePartial', {count: String(failed)}));
+      else showCopyToast(tCount('storage.keyRemoved.one', 'storage.keyRemoved.other', {count: String(results.length - failed)}));
+    }).catch(function (err) {
+      showCopyToast(t('storage.keyRemovePartial', {count: String(ids.length)}) + ' ' + configStorageFailure(err));
+    }).finally(function () { setConfigStorageBusy(false); });
   });
 };
 
@@ -1665,17 +1663,26 @@ document.getElementById('config-storage-key-backup').onclick = function () {
   var missing = pool.length - plugged.length;
   if (!plugged.length) { showCopyToast(t('storage.keyBackupNone')); return; }
   setConfigStorageBusy(true);
-  Promise.all(plugged.map(function (key) {
-    return configStorageRequest('/api/keychain/' + encodeURIComponent(key.id) + '/mnemonic')
-      .then(function (body) { return {name: configStorageKeyLabel(key), words: (body && body.mnemonic) || ''}; })
-      .catch(function () { return {name: configStorageKeyLabel(key), words: ''}; });
-  })).then(function (entries) {
-    var lines = entries.map(function (entry) {
-      return entry.name + String.fromCharCode(10) + (entry.words || t('storage.keyBackupUnreadable')) + String.fromCharCode(10);
-    });
-    downloadTextFile(lines.join(String.fromCharCode(10)), 'termcp-keys.txt');
-    if (missing) showCopyToast(t('storage.keyBackupPartial', {count: String(missing)}));
-  }).finally(function () { setConfigStorageBusy(false); });
+  /* ONE request for every set of words. Asking per key meant N round trips for the
+     single file this writes, and every answer carried key material under its own
+     no-store header; one response carries the same phrases with one header. */
+  configStorageRequest('/api/keychain/' + plugged.map(function (key) { return encodeURIComponent(key.id); }).join(',') + '/mnemonic')
+    .then(function (body) {
+      var byId = {};
+      ((body && body.results) || []).forEach(function (r) { if (r && r.ok) byId[r.id] = r.mnemonic || ''; });
+      var entries = plugged.map(function (key) {
+        return {name: configStorageKeyLabel(key), words: byId[key.id] || ''};
+      });
+      var lines = entries.map(function (entry) {
+        return entry.name + String.fromCharCode(10) + (entry.words || t('storage.keyBackupUnreadable')) + String.fromCharCode(10);
+      });
+      downloadTextFile(lines.join(String.fromCharCode(10)), 'termcp-keys.txt');
+      if (missing) showCopyToast(t('storage.keyBackupPartial', {count: String(missing)}));
+    })
+    .catch(function (err) {
+      showCopyToast(t('storage.keyBackupPartial', {count: String(plugged.length)}) + ' ' + configStorageFailure(err));
+    })
+    .finally(function () { setConfigStorageBusy(false); });
 };
 
 /* One place that turns text into a saved file, because there are now two callers

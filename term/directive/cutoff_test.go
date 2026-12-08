@@ -63,3 +63,23 @@ func TestTheEqualsSpellingIsNotACutOff(t *testing.T) {
 		t.Error("`--data=a b` was accepted and `b` dropped")
 	}
 }
+
+// TestAValuelessFlagSwallowsNothing pins the false positive the cutoff rule had.
+//
+// `--errors` and `--all` take no value at all, so the word after one is never a value
+// that was cut off — it is the next thing the caller meant. The rule still ran on them,
+// and `help --errors best-practices` was refused with a message describing a value flag
+// the usage line does not have ("--errors took \"\" as its value"). A refusal that names
+// a shape the caller did not write sends them looking for a mistake they did not make.
+func TestAValuelessFlagSwallowsNothing(t *testing.T) {
+	for _, src := range []string{
+		`help --errors best-practices`,
+		`help --all read`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			if _, err := Parse(src); err != nil {
+				t.Fatalf("%s was refused, but its flag takes no value:\n%v", src, err)
+			}
+		})
+	}
+}

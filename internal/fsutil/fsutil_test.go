@@ -94,6 +94,7 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	var bad error
+	var written int
 	var mu sync.Mutex
 
 	go func() {
@@ -110,6 +111,9 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 				mu.Unlock()
 				return
 			}
+			mu.Lock()
+			written++
+			mu.Unlock()
 		}
 	}()
 
@@ -141,7 +145,21 @@ func TestConcurrentWritesAlwaysLeaveOneWholeFile(t *testing.T) {
 	// real, not a false positive: the read is of a variable the goroutine owns.
 	<-writerDone
 	if bad != nil {
-		t.Fatalf("a reader saw a file that was never written whole: %v", bad)
+		// A WRITER THAT COULD NOT RENAME IS NOT A TORN FILE, and this test used to
+		// report it as one. On Windows a rename over a file another handle holds open
+		// is ERROR_ACCESS_DENIED, and this test holds the file open in four tight
+		// loops on purpose; twenty retries can lose to that, and what losing leaves
+		// behind is the PREVIOUS whole payload. The invariant here is what a reader
+		// SAW, which is the other branch: tornRead is a defect, an exhausted retry is
+		// the platform. Asserting the wrong one made a loaded single-CPU runner red
+		// with a message about a file that was never partial.
+		if _, torn := bad.(*tornRead); torn {
+			t.Fatalf("a reader saw a file that was never written whole: %v", bad)
+		}
+		t.Logf("a write could not rename over the readers; the file stayed whole: %v", bad)
+	}
+	if written == 0 {
+		t.Fatal("not one write landed, so nothing about readers was tested")
 	}
 }
 

@@ -2,7 +2,6 @@ package webui
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
 	"github.com/open-mcp-ai/termcp/internal/session"
@@ -64,11 +63,7 @@ func restRefuseToolOn(w http.ResponseWriter, sess *session.Session, capID, extNa
 // walk around the refusal by spelling the id differently. Ids that resolve to
 // nothing are left to the handler's own not-found handling.
 func (h *Handler) restRefuseSessionIDs(w http.ResponseWriter, raw, capID string) bool {
-	for _, id := range strings.Split(raw, ",") {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
+	for _, id := range splitBatch(raw) {
 		sess := h.Sessions.Get(id)
 		if sess == nil {
 			if p, err := locator.Parse(id); err == nil && p.Kind != locator.KindEntry {

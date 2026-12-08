@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
 )
@@ -48,6 +49,17 @@ type extensionSummary struct {
 	Holes []extensions.Hole `json:"holes,omitempty"`
 	// Needs is the names of the unfilled holes, for a compact badge.
 	Needs []string `json:"needs,omitempty"`
+	// Instances is how many channels a caller is driving right now. The card uses it
+	// to choose between the Stop key and the Start key: `available` alone is not
+	// enough, because an on-demand extension that is up holds channels someone is
+	// reading and one with none has nobody left to stop.
+	Instances int `json:"instances,omitempty"`
+	// Stopped is the runtime pause: a person pressed Stop and nothing has asked for
+	// it since. It is separate from Enabled because the two answer different
+	// questions and the card draws them as different controls — the switch is a
+	// file, this is a run. A panel that showed only one of them would have to pick
+	// which of a person's two intentions to forget.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // summarizeExtension folds a template and its reconciler status into one panel
@@ -66,6 +78,8 @@ func summarizeExtension(ext *extensions.Extension, st extensions.Status) extensi
 		Forwards:    st.Forwards,
 		NextRetryMs: st.NextRetry,
 		Targets:     st.Targets,
+		Stopped:     st.Stopped,
+		Instances:   st.Instances,
 	}
 	for _, target := range ext.EffectiveTargets() {
 		out.HostCount++
@@ -90,9 +104,9 @@ func summarizeExtension(ext *extensions.Extension, st extensions.Status) extensi
 // file no longer parses is listed anyway, with whatever failure the reconciler
 // recorded on it rather than as a gap in the panel.
 //
-// It is the single builder for both surfaces that show the list: the REST read
-// and the WebSocket frame. The socket marshals once for every open tab while the
-// REST call answers one request, which is the only thing the two do differently.
+// IT READS EVERYTHING, so it is the pull side: the REST listing, whose caller asked
+// a question and is waiting for the answer. The socket's frames go through
+// Handler.extensionRows instead, which reuses what has not moved.
 func summarizeExtensions(r *extensions.Reconciler) []extensionSummary {
 	names, err := r.Store().List()
 	if err != nil {
@@ -100,48 +114,178 @@ func summarizeExtensions(r *extensions.Reconciler) []extensionSummary {
 	}
 	rows := make([]extensionSummary, 0, len(names))
 	for _, name := range names {
-		st, _ := r.Status(name)
-		ext, err := r.Store().Load(name)
-		if err != nil {
-			// A template that no longer parses has no extension to read, so only the
-			// name and the reconciler's verdict are known. Enabled is reported as false
-			// rather than true: the panel's toggle reads it, and a card that claims a
-			// broken template is enabled invites a click that cannot do anything.
-			row := extensionSummary{
-				Name:    name,
-				Enabled: false,
-				Status:  firstNonEmpty(st.Status, extensions.StatusUnavailable),
-			}
-			// AN INSTALLED TEMPLATE WAITING FOR VALUES IS NOT A BROKEN ONE. The
-			// difference is the whole installation story: one card needs a value typed
-			// in, the other needs a file repaired, and a panel that shows them the same
-			// way teaches neither.
-			if holes, hErr := r.Store().Holes(name); hErr == nil && len(holes) > 0 {
-				row.Holes = holes
-				for _, h := range holes {
-					if !h.Set {
-						row.Needs = append(row.Needs, h.Name)
-					}
-				}
-				if len(row.Needs) > 0 {
-					row.Status = extensions.StatusIdle
-				}
-			}
-			rows = append(rows, row)
-			continue
-		}
-		row := summarizeExtension(ext, st)
-		if holes, hErr := r.Store().Holes(name); hErr == nil && len(holes) > 0 {
-			row.Holes = holes
-			for _, h := range holes {
-				if !h.Set {
-					row.Needs = append(row.Needs, h.Name)
-				}
-			}
-		}
-		rows = append(rows, row)
+		ext, holes, err := r.Store().LoadWithHoles(name)
+		rows = append(rows, rowFor(r, name, cachedTemplate{ext: ext, holes: holes, err: err}))
 	}
 	return rows
+}
+
+// extensionRowCache is the panel's memory: the template last read for each
+// extension, so a frame caused by one transition re-reads one template instead of
+// every one.
+//
+// IT CACHES THE FILES AND NOT THE ROW, and that is the whole design. Reading one
+// status is a memory snapshot, but it is also where a stale channel is noticed
+// (StatusFor → reapEnded) and where a template that arrived without an event is
+// picked up (→ askOnce). A cached ROW would skip both: the panel would show a dead
+// shell as available until something else happened to that extension, and the very
+// read that closes those gaps would have been the one removed to save time. So the
+// expensive half — two file reads, a TOML parse, a render, a second parse, 0.5ms a
+// template — is what is remembered, and every frame still asks the reconciler for
+// the current status of all 150 (150 memory snapshots, no syscalls).
+//
+// A TEMPLATE IS DROPPED BY NAME, which is why the reconciler's signal carries one.
+// Re-reading all 150 files per frame measured at 143ms against 0.5ms for the one that
+// actually changed; and a frame fires for every session list change, every tab
+// opening, every forward, so that re-read was paid mostly on frames no extension had
+// touched.
+//
+// AN EMPTY NAME MEANS EVERY TEMPLATE GOES, per the contract on Reconciler.SetOnChange.
+type extensionRowCache struct {
+	// THE ROWS ARE AN IMMUTABLE SNAPSHOT behind an atomic pointer. Building a frame
+	// produces a whole new map; a concurrent reader keeps whichever complete map it
+	// loaded. There is no field to half-update, so there is no lock to get wrong.
+	//
+	// A build is never concurrent with another build: extensionRows is called from the
+	// frame path, and a second builder would only mean the later map wins.
+	tpls atomic.Pointer[map[string]cachedTemplate]
+}
+
+// cachedTemplate is one extension's files as they were last read, or the error
+// reading them produced. A template that no longer parses is cached as the fact
+// that it does not, so a broken extension is not re-parsed on every frame either —
+// and it stays broken in the same way until its file moves, which is exactly what
+// invalidates this entry.
+type cachedTemplate struct {
+	ext   *extensions.Extension
+	holes []extensions.Hole
+	err   error
+	// wrote is the store's write count when these files were read. Comparing it is
+	// what catches a write whose reconcile folded to the same status and therefore
+	// announced nothing (see Store.WriteCount).
+	wrote uint64
+}
+
+// invalidate drops what a move named. An empty name drops everything, per the
+// contract on Reconciler.SetOnChange.
+//
+// IT IS NOT THE ONLY WAY AN ENTRY GOES STALE, and the other one is cheaper to trust:
+// each entry remembers the store's write count at the moment it was read, so a frame
+// that raced a write stores a count that no longer matches and is re-read next time.
+// That is what makes a middle-of-the-frame edit impossible to serve forever instead
+// of merely unlikely.
+func (c *extensionRowCache) invalidate(name string) {
+	cur := c.tpls.Load()
+	if cur == nil {
+		return
+	}
+	if name == "" {
+		c.tpls.Store(nil)
+		return
+	}
+	if _, ok := (*cur)[name]; !ok {
+		return
+	}
+	// Copy-on-write: the frame that is reading the old map keeps a complete one.
+	next := make(map[string]cachedTemplate, len(*cur))
+	for k, v := range *cur {
+		if k != name {
+			next[k] = v
+		}
+	}
+	c.tpls.Store(&next)
+}
+
+// extensionRows builds the panel's rows for one frame, re-reading only what the
+// reconciler said had moved.
+//
+// List STILL RUNS EVERY FRAME, and it is not waste: it is the only thing that
+// notices a template that arrived on disk without an event — an editor, a git pull,
+// an scp, `write <session> file ext:<name>/config.toml`. Those 150 directory stats
+// are the half of the frame that keeps the panel honest; the 150 template reads this
+// cache removes are the other half.
+func (h *Handler) extensionRows() []extensionSummary {
+	r := h.Extensions
+	names, err := r.Store().List()
+	if err != nil {
+		return nil
+	}
+	c := &h.extRows
+	var cached map[string]cachedTemplate
+	if p := c.tpls.Load(); p != nil {
+		cached = *p
+	}
+
+	rows := make([]extensionSummary, 0, len(names))
+	built := make(map[string]cachedTemplate, len(names))
+	for _, name := range names {
+		wrote := r.Store().WriteCount(name)
+		ct, ok := cached[name]
+		if !ok || ct.wrote != wrote {
+			/* ONE READ OF THE TWO FILES, and every fact below comes out of it. It
+			   used to be three: Status loaded the extension, the summary loaded it
+			   again for the counts, and Holes read the same template and values a
+			   third time. A frame over 150 templates opened 450 file pairs to answer
+			   one list. */
+			ext, holes, err := r.Store().LoadWithHoles(name)
+			ct = cachedTemplate{ext: ext, holes: holes, err: err, wrote: wrote}
+		}
+		built[name] = ct
+		rows = append(rows, rowFor(r, name, ct))
+	}
+
+	// Rebuilding the map from this frame's names also drops the entries for
+	// templates that are gone.
+	c.tpls.Store(&built)
+	return rows
+}
+
+// rowFor turns one extension's files and its CURRENT status into a panel row.
+//
+// THE STATUS IS ALWAYS READ FRESH, even when the files were not, because that read is
+// where a dead shell is retired and a never-reconciled template is picked up.
+func rowFor(r *extensions.Reconciler, name string, ct cachedTemplate) extensionSummary {
+	st := r.StatusFor(name, ct.ext)
+	if ct.err != nil {
+		// A template that no longer parses has no extension to read, so only the
+		// name and the reconciler's verdict are known — but the SWITCH is still a fact
+		// about this machine, and it is kept in state.toml rather than in the file that
+		// would not parse. Reporting it as false unconditionally made the one card a
+		// person most wants to park the one whose switch could not be pressed: the
+		// write 404'd on the same load that produced this row.
+		row := extensionSummary{
+			Name:    name,
+			Enabled: r.Store().EnabledState(name),
+			Status:  firstNonEmpty(st.Status, extensions.StatusUnavailable),
+		}
+		// AN INSTALLED TEMPLATE WAITING FOR VALUES IS NOT A BROKEN ONE. The
+		// difference is the whole installation story: one card needs a value typed
+		// in, the other needs a file repaired, and a panel that shows them the same
+		// way teaches neither.
+		row.Holes, row.Needs = needsOf(ct.holes)
+		if len(row.Needs) > 0 {
+			row.Status = extensions.StatusIdle
+		}
+		return row
+	}
+	row := summarizeExtension(ct.ext, st)
+	row.Holes, row.Needs = needsOf(ct.holes)
+	return row
+}
+
+// needsOf splits holes into the list the panel shows and the names it badges, and
+// answers both as nothing when the template asks for nothing.
+func needsOf(holes []extensions.Hole) ([]extensions.Hole, []string) {
+	if len(holes) == 0 {
+		return nil, nil
+	}
+	var needs []string
+	for _, h := range holes {
+		if !h.Set {
+			needs = append(needs, h.Name)
+		}
+	}
+	return holes, needs
 }
 
 func (h *Handler) handleListExtensions(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +466,39 @@ func extensionName(r *http.Request) string {
 	return strings.TrimSpace(r.PathValue("name"))
 }
 
+// enabledOnly reports the switch when the body carries it and nothing else, which is
+// the one update that can be answered without the template. A non-bool falls through
+// to ApplyArgs, which has the error message for it.
+func enabledOnly(args map[string]any) (bool, bool) {
+	if len(args) != 1 {
+		return false, false
+	}
+	on, isBool := args["enabled"].(bool)
+	return on, isBool
+}
+
+// batchSetEnabled applies one switch to every name in a batch path, in one request.
+func (h *Handler) batchSetEnabled(w http.ResponseWriter, path string, args map[string]any) {
+	on, ok := enabledOnly(args)
+	if !ok {
+		http.Error(w, "a batch update carries only `enabled`, true or false", http.StatusBadRequest)
+		return
+	}
+	results := make([]map[string]any, 0)
+	for _, name := range splitBatch(path) {
+		if !h.Extensions.Store().Exists(name) {
+			results = append(results, map[string]any{"id": name, "ok": false, "code": "extension_not_found", "error": "no template is stored under " + name})
+			continue
+		}
+		if err := h.Extensions.Store().SetEnabled(name, on); err != nil {
+			results = append(results, map[string]any{"id": name, "ok": false, "code": "operation_failed", "error": err.Error()})
+			continue
+		}
+		results = append(results, map[string]any{"id": name, "ok": true})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
 // bodyName is the create route's name: the file's directory is not in the path
 // on a POST, so the author names it in the body. A non-string is refused rather
 // than stringified — a name an author sent as a number is not a name.
@@ -373,7 +550,7 @@ func (h *Handler) handleCreateExtension(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
-		h.writeExtensionAfterEdit(w, name, http.StatusCreated)
+		h.writeExtensionAfterEdit(w, name, http.StatusCreated, true)
 		return
 	}
 	ext := extensions.Extension{}
@@ -386,7 +563,7 @@ func (h *Handler) handleCreateExtension(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	h.writeExtensionAfterEdit(w, name, http.StatusCreated)
+	h.writeExtensionAfterEdit(w, name, http.StatusCreated, true)
 }
 
 // applyValues stores a value set and answers the two failures differently.
@@ -412,7 +589,14 @@ func (h *Handler) applyValues(w http.ResponseWriter, name string, values map[str
 // writeExtensionAfterEdit answers with either the running extension or the holes
 // it still needs. Installing a template before filling its holes is a successful
 // install, not a failed write.
-func (h *Handler) writeExtensionAfterEdit(w http.ResponseWriter, name string, status int) {
+//
+// ASK IS WHETHER THIS WRITE IS ALSO A REQUEST TO USE IT. Creating an extension is:
+// the person typed a command and pressed Create, and a template that never comes up
+// would read as a failed create. Editing one is not: a value, a document, or the
+// enable switch is a statement about the template, and the one thing an edit must
+// never do is clear a person's Stop (that is Acquire's other effect, and it made
+// 停止 → 禁用 → 启用 come back running).
+func (h *Handler) writeExtensionAfterEdit(w http.ResponseWriter, name string, status int, ask bool) {
 	holes, _ := h.Extensions.Store().Holes(name)
 	missing, _ := h.Extensions.Store().Missing(name)
 	ext, err := h.Extensions.Store().Load(name)
@@ -420,7 +604,13 @@ func (h *Handler) writeExtensionAfterEdit(w http.ResponseWriter, name string, st
 		writeJSON(w, status, map[string]any{"name": name, "holes": holes, "needs": missing, "stored": true})
 		return
 	}
-	_, _ = h.Extensions.Acquire(name, 0)
+	// A RESIDENT OR FORWARDING TEMPLATE NEEDS NO ASK — the reconciler reacts to the
+	// store's write and brings it up on that pass. The ask here is for the on-demand
+	// kind, which otherwise stays down until `open ext`; it also carries the status
+	// forward in one round trip, which is what the panel paints.
+	if ask {
+		_, _ = h.Extensions.Acquire(name, 0)
+	}
 	st, _ := h.Extensions.Status(name)
 	// THE HOLES TRAVEL WITH THE ROW either way. A caller that just typed a value needs
 	// to see whether it filled the hole it was aimed at, and a row that says
@@ -457,14 +647,46 @@ func (h *Handler) handleUpdateExtension(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
-		h.writeExtensionAfterEdit(w, name, http.StatusOK)
+		h.writeExtensionAfterEdit(w, name, http.StatusOK, false)
 		return
 	}
 	if values, ok := args["values"].(map[string]any); ok && len(values) > 0 {
 		if !h.applyValues(w, name, values) {
 			return
 		}
-		h.writeExtensionAfterEdit(w, name, http.StatusOK)
+		h.writeExtensionAfterEdit(w, name, http.StatusOK, false)
+		return
+	}
+	// A BATCH IS THE SWITCH ONLY, and it is one request rather than a loop of them.
+	// `enabled` is a fact about each installation; every other field in this body
+	// describes a template, and there is no such thing as setting one template's
+	// command on five names. The shape is the one the delete routes already take —
+	// comma-separated names, per-name results, one bad entry does not stop the rest —
+	// because a panel that fans a batch out into N requests is a batch the server never
+	// sees, N chances to half-succeed, and N frames for one press.
+	if strings.Contains(name, ",") {
+		h.batchSetEnabled(w, name, args)
+		return
+	}
+	// THE ENABLE SWITCH DOES NOT NEED THE TEMPLATE TO LOAD. `enabled` is this
+	// installation's answer and lives in state.toml; the template is the package's file
+	// and may not even be readable by this build. Routing the switch through Load made
+	// the one card that most needs parking — a package this build cannot read — the one
+	// card whose switch answered 404.
+	if on, only := enabledOnly(args); only {
+		// A SWITCH IS NOT A WAY TO CREATE AN EXTENSION. `SetEnabled` writes
+		// state.toml and makes the directory it needs, so without this an enable
+		// aimed at a name that is not there left an extension directory holding
+		// nothing but a state file — a package the panel would then list forever.
+		if !h.Extensions.Store().Exists(name) {
+			http.NotFound(w, r)
+			return
+		}
+		if err := h.Extensions.Store().SetEnabled(name, on); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		h.writeExtensionAfterEdit(w, name, http.StatusOK, false)
 		return
 	}
 	ext, err := h.Extensions.Store().Load(name)
@@ -476,15 +698,18 @@ func (h *Handler) handleUpdateExtension(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
+	before := extensions.DocMap(ext)
 	if err := extensions.ApplyArgs(ext, args, true); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := extensions.SaveStruct(h.Extensions.Store(), ext); err != nil {
+	// A DIFFERENCE, NOT THE WHOLE STRUCT: an update must not delete the keys this build
+	// does not model (extensions.SaveUpdate).
+	if err := extensions.SaveUpdate(h.Extensions.Store(), ext, before); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	h.writeExtensionAfterEdit(w, name, http.StatusOK)
+	h.writeExtensionAfterEdit(w, name, http.StatusOK, false)
 }
 
 func (h *Handler) handleDeleteExtension(w http.ResponseWriter, r *http.Request) {
@@ -504,11 +729,7 @@ func (h *Handler) handleDeleteExtension(w http.ResponseWriter, r *http.Request) 
 	// what makes the split safe.
 	if strings.Contains(name, ",") {
 		results := make([]map[string]any, 0)
-		for _, part := range strings.Split(name, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
+		for _, part := range splitBatch(name) {
 			code, err := deleteOneExtension(h.Extensions.Store(), part)
 			if err != nil {
 				results = append(results, map[string]any{"id": part, "ok": false, "code": code, "error": err.Error()})
@@ -553,11 +774,7 @@ func (h *Handler) handleExportExtensions(w http.ResponseWriter, r *http.Request)
 	}
 	var only []string
 	if raw := r.URL.Query().Get("names"); raw != "" {
-		for _, n := range strings.Split(raw, ",") {
-			if n = strings.TrimSpace(n); n != "" {
-				only = append(only, n)
-			}
-		}
+		only = splitBatch(raw)
 	}
 	data, err := h.Extensions.Store().ExportDocument(only)
 	if err != nil {
@@ -604,9 +821,65 @@ func (h *Handler) handleRetryExtension(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	// Comma-separated batch, the same shape the delete and update routes take: one
+	// request for the whole selection, per-name outcomes, and one refusal does not stop
+	// the rest. A single name keeps its own answer below.
+	if strings.Contains(name, ",") {
+		results := make([]map[string]any, 0)
+		for _, part := range splitBatch(name) {
+			if err := h.Extensions.Retry(part); err != nil {
+				results = append(results, map[string]any{"id": part, "ok": false, "error": err.Error()})
+				continue
+			}
+			results = append(results, map[string]any{"id": part, "ok": true})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+		return
+	}
 	if err := h.Extensions.Retry(name); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleStopExtension brings one extension down and keeps it down: a person
+// pressed Stop.
+//
+// IT IS THE RUNTIME PAIR OF THE ENABLE SWITCH, and the two answer different
+// questions. The switch is a file — "do I want this installed here" — and it covers
+// every host and every later process. This is "not now": it closes what is running
+// and tells the reconciler not to bring it back, and a restart forgets it. Without
+// it, the only way to stop a resident extension was to park it in a file, which is
+// a much bigger statement than "stop this process".
+func (h *Handler) handleStopExtension(w http.ResponseWriter, r *http.Request) {
+	if h.Extensions == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "extensions are not configured"})
+		return
+	}
+	name := extensionName(r)
+	if name == "" {
+		http.Error(w, "name is required", http.StatusBadRequest)
+		return
+	}
+	// Comma-separated batch, as on the retry and update routes.
+	if strings.Contains(name, ",") {
+		results := make([]map[string]any, 0)
+		for _, part := range splitBatch(name) {
+			closed, err := h.Extensions.StopNow(part)
+			if err != nil {
+				results = append(results, map[string]any{"id": part, "ok": false, "error": err.Error()})
+				continue
+			}
+			results = append(results, map[string]any{"id": part, "ok": true, "closed": closed})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+		return
+	}
+	closed, err := h.Extensions.StopNow(name)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "closed": closed})
 }

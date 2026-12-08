@@ -62,18 +62,20 @@ type Options struct {
 	//
 	// When only a Term is given, the argument object is handed to Term.Serve, and
 	// with it the protocol's own entry rules: an empty `cmd` answers the guide, a
-	// syntax error answers an envelope. Those are not this package's opinions;
-	// docs/protocol.md states them, and going through Serve is what makes a
-	// custom server answer the same way it does.
+	// syntax error answers an envelope, and `vars`/`secrets`/`args` are read as the
+	// substitution table the line's references expand from. Those are not this
+	// package's opinions; docs/protocol.md states them, and going through Serve is
+	// what makes a custom server answer the same way it does.
 	Term *term.Term
 
 	// Params answers the call with the WHOLE argument object, bypassing Term.Serve.
 	//
 	// Use it when the implementation reads more of the tool's arguments than the
 	// line does — this project's server is that case, since the window parameters
-	// are its own. It is not a hook for anything else: an embedder that sets it
-	// takes back the guide rule, the `cmd` type rule and the syntax-error envelope,
-	// because nothing in this package gets to apply them.
+	// and structured content are its own. It is not a hook for anything else: an
+	// embedder that sets it takes back the guide rule, the `cmd` type rule, the
+	// syntax-error envelope and the argument table, because nothing in this package
+	// gets to apply them.
 	Params Handler
 
 	// RequestContext decorates the context a request's call runs under. It is
@@ -128,9 +130,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// TWO ROUTES, and the difference is which one owns the argument object.
 	//
-	// An implementation that has window parameters, structured content or its own
-	// `args` vocabulary reads the whole map: that is capability-layer work, so
-	// Options.Params is the only way in and this package stays out of it.
+	// An implementation that has window parameters or structured content reads the
+	// whole map: that is capability-layer work, so Options.Params is the only way in
+	// and this package stays out of it. The substitution table is NOT one of those:
+	// `vars`/`secrets`/`args` say what a line means, so Term.Serve reads them and the
+	// Params route is only for what is left.
 	//
 	// One that has neither gives only the line, and then the empty-calls-guide rule
 	// is the PROTOCOL'S rather than a convention this server picked — so it goes

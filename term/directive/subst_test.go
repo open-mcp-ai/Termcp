@@ -424,13 +424,15 @@ func TestRestValueFlagTakesPerWordRaw(t *testing.T) {
 		t.Errorf("argv = %q, want %q", v, want)
 	}
 
-	// create ext's --args is the same kind of value.
-	f, err = ParseWithSubst(`create ext s --args $1 $2`, Subst{Pos: []string{"mcp", "serve"}})
+	// --argv on a channel is the same kind of value, and it is the one left: create ext
+	// had its own --args until the extension's field flags were removed, and the rule
+	// about taking per-word raw text lives here rather than in that flag.
+	f, err = ParseWithSubst(`connect h:1 --argv $1 $2`, Subst{Pos: []string{"mcp", "serve"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := f.Statements[0].Flag("args"); v != "mcp serve" {
-		t.Errorf("create ext --args = %q, want %q", v, "mcp serve")
+	if v, _ := f.Statements[0].Flag("argv"); v != "mcp serve" {
+		t.Errorf("connect --argv = %q, want %q", v, "mcp serve")
 	}
 }
 

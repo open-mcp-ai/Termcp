@@ -38,7 +38,17 @@ func TestPanelLayoutPersistsAcrossReload(t *testing.T) {
 
 	dir := t.TempDir()
 	extracted := between(t, shellWindows, "/* --- the workspace this tab had on screen", "\n/** The channels a panel shows")
-	if err := os.WriteFile(filepath.Join(dir, "layout.js"), []byte(extracted+"\n"), 0o600); err != nil {
+	/* The restored layout reads every panel's shell list in one request now, so the
+	   helper that builds that request is part of what runs here. Spliced from the
+	   page, not stubbed: a stub would agree with whatever shape this test assumed. */
+	shellLists := between(t, sessionsJS, "function fetchShellLists(", "\n}\n")
+	if shellLists == "" {
+		t.Fatal("sessions.js must define fetchShellLists")
+	}
+	/* between() stops BEFORE the terminator, and the terminator here is the function's
+	   own closing brace. */
+	shellLists += "\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "layout.js"), []byte(shellLists+"\n"+extracted+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,6 +76,7 @@ const ctx = {
   isMobileViewport: () => false,
   clampShellWindowIntoContainer: () => {},
   sessionAPI: (sid, path) => '/api/sessions/' + sid + path,
+  apiPath: (path) => path,
   fetch: (url) => {
     // Return two shells for s1
     if (url.includes('/shells')) {

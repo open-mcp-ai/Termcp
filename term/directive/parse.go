@@ -118,6 +118,14 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 	parser := syntax.NewParser()
 	file, err := parser.Parse(strings.NewReader(src), "")
 	if err != nil {
+		// A LINE THAT FAILS TO PARSE IS THE ONE PLACE A SOURCE SCAN IS SAFE: nothing
+		// legitimate reaches here, so finding `<name>` in the text cannot mistake a
+		// caller's data for a page's metasyntax. This is where `connect <host>` and
+		// `open <session> mcp <url>` die — the shell parser sees `<` as an input
+		// redirect and then has no word for the `>` that follows.
+		if ph, ok := firstPlaceholder(src); ok {
+			return nil, placeholderError(Op{Name: "cmd"}, ph)
+		}
 		return nil, &Error{Msg: "cannot parse cmd: " + err.Error() + quoteLayerHint(src, g)}
 	}
 	// THE FIRST PASS'S OFFSETS ARE NOT REUSED: a raw value is a sentinel of a
@@ -537,15 +545,21 @@ func statementRawSpans(src string, stmt *syntax.Stmt, g *Grammar) []span {
 		// the whole line, pipes and redirects included. Only the REGION — the answer
 		// to "is this reference the payload" — stops at the last payload word.
 		mode: op.payloadSpanMode(),
-		// A VERB THAT SAYS ITS PAYLOAD IS A VARIABLE **AND THAT NO SHELL READS IT**
-		// MEANS IT (#298). The declaration is the pair: `PayloadType: PayloadVar` says
-		// the payload is one reference, and the span mode says what reads the text it
-		// resolves to. `run` keeps the default mode because the value IS a shell line
-		// for the terminal, so an undefined `$NAME` there is still the shell's own — that
-		// is pinned behaviour, and the probe table in this package writes `run … $cmd`
-		// on purpose. A verb whose payload is DATA declares `SpanVerbatim`, and there
-		// nobody expands anything, so an undefined name is a misspelling to report.
-		value: op.PayloadType == PayloadVar && op.payloadSpanMode() != SpanCommandLine,
+		// A VERB THAT SAYS ITS PAYLOAD IS A VARIABLE MEANS IT (#298). The declaration
+		// is `PayloadType: PayloadVar` alone: it says the payload is ONE REFERENCE and
+		// that the text arrives in that value, so nothing downstream expands a `$` in
+		// it. `run` is the exception and it says so — it declares SpanCommandLine
+		// because its value IS a shell line for the terminal, so an undefined `$NAME`
+		// there is still the shell's own. That is pinned behaviour, and the probe table
+		// in this package writes `run … $cmd` on purpose.
+		//
+		// THE DEFAULT IS THE STRICT ONE ON PURPOSE. Before SpanUnset existed, a verb
+		// that declared only `PayloadVar` inherited the shell's permissive reading from
+		// a zero value nobody wrote, so an undefined `$MISSING` passed through and the
+		// literal eight characters were stored as the payload — silently, with ok.
+		// Forgetting half a declaration has to fail toward "refuse and name it", not
+		// toward "write the reference into the database".
+		value: op.PayloadType == PayloadVar && op.PayloadSpan != SpanCommandLine,
 	})
 }
 
@@ -738,6 +752,14 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 	if op.hasPayload() {
 		return nil
 	}
+	// A VALUELESS FLAG TOOK NO VALUE, so nothing can have been cut off. Without this
+	// guard `help --errors best-practices` was refused with "--errors took \"\" as its
+	// value, and \"best-practices\" is a separate word after it" — describing a value
+	// flag the usage line does not have, on a flag that has no value at all. The word
+	// after it is the topic, which is exactly what the caller meant.
+	if valuelessFlag(op, flag) {
+		return nil
+	}
 	if at+1 < len(rest) && !strings.HasPrefix(rest[at+1].text, "--") {
 		return &Error{
 			Op: op.Name,
@@ -757,8 +779,28 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 // directives are exempt because their payload IS the rest of the line — `call` sends a
 // frame verbatim and `run`/`input` take a reference, where a redirect is not reachable
 // through a spelling this table documents.
-func checkNoRedirect(stmt *syntax.Stmt, op Op) error {
-	if len(stmt.Redirs) == 0 || op.hasPayload() {
+func checkNoRedirect(src string, stmt *syntax.Stmt, op Op) error {
+	if len(stmt.Redirs) == 0 {
+		return nil
+	}
+	// A PLACEHOLDER IS NOT A REDIRECT, and the pages are made of them. Every usage line
+	// and half the examples spell the variable part as `<host>`, `<session>`, `<a>` — and
+	// `<` is the shell's input redirect, so a reader who types the page's own template
+	// verbatim is told that their command "does not take a redirect", or (on a verb that
+	// takes a payload, where the redirect is skipped) that it "needs a target" — a true
+	// sentence about a line nobody meant to write, sending them after a quoting problem
+	// instead of a name to fill in.
+	//
+	// THIS IS ASKED BEFORE THE PAYLOAD EXEMPTION. `run <channel> $1` is exactly the line
+	// the exemption hides: the redirect swallows the target, the payload survives, and the
+	// caller is told the target is missing when they can see it in the line.
+	// THE WORD IS GONE BY NOW: `run <channel> $1` parses as an input redirect on the word
+	// `channel` followed by an output redirect on `$1`, so the token the caller wrote does
+	// not survive in the AST. The source offset does, and `<` is where it starts.
+	if ph, ok := placeholderAt(src, int(stmt.Redirs[0].OpPos.Offset())); ok {
+		return placeholderError(op, ph)
+	}
+	if op.hasPayload() {
 		return nil
 	}
 	r := stmt.Redirs[0]
@@ -767,6 +809,80 @@ func checkNoRedirect(stmt *syntax.Stmt, op Op) error {
 		Msg: op.Name + " does not take a redirect, and " + strconv.Quote(r.Op.String()) + " was read as one by the " +
 			"shell grammar — so everything after it was cut off the value you wrote.\n" +
 			"Shell operators belong inside a VALUE: quote it (--data \"a>b\"). A command line belongs in args.",
+		Usage: op.Usage,
+	}
+}
+
+// placeholderAt reads a `<name>` starting at a byte offset, if one is there.
+//
+// THE SOURCE IS THE ONLY PLACE THE TOKEN STILL EXISTS: the shell parser turns `<x>` into
+// two redirects and keeps neither the brackets nor the whole word, so reconstructing it
+// from the AST means guessing which pair of redirects belonged together. Reading the bytes
+// the caller sent cannot guess wrong.
+func placeholderAt(src string, off int) (string, bool) {
+	if off < 0 || off >= len(src) || src[off] != '<' {
+		return "", false
+	}
+	end := strings.IndexByte(src[off:], '>')
+	if end < 0 {
+		return "", false
+	}
+	word := src[off : off+end+1]
+	if !isPlaceholder(word) {
+		return "", false
+	}
+	return word, true
+}
+
+// firstPlaceholder finds the first `<name>` in a line, for the failure path where the
+// whole line could not be parsed and every token in it is suspect.
+func firstPlaceholder(src string) (string, bool) {
+	for i := 0; i < len(src); i++ {
+		if src[i] != '<' {
+			continue
+		}
+		if word, ok := placeholderAt(src, i); ok {
+			return word, true
+		}
+	}
+	return "", false
+}
+
+// isPlaceholder reports whether a word is an angle-bracketed metasyntax token.
+//
+// IT IS DELIBERATELY NARROW: `<` followed by a name-shaped body and `>`. A real redirect
+// to a file (`a>out.txt`, `2>/dev/null`) never has that shape — its body holds a dot or a
+// slash, and it usually has text in front of the `<` — so the narrow reading cannot
+// mistake a caller's redirect for a page's placeholder.
+func isPlaceholder(word string) bool {
+	if len(word) < 3 || word[0] != '<' || word[len(word)-1] != '>' {
+		return false
+	}
+	body := word[1 : len(word)-1]
+	for i, c := range body {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+		case i > 0 && c >= '0' && c <= '9':
+		case i > 0 && (c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return body != ""
+}
+
+// placeholderError says the one thing the caller needs: this word is a hole, not syntax.
+//
+// The usage line is included because it is where the caller copied it from, and a filled-in
+// example is not offered here — the shape is one substitution away, and a wrong guess about
+// which name to use is worse than being sent back to `ls`.
+func placeholderError(op Op, word string) error {
+	return &Error{
+		Op: op.Name,
+		Msg: word + " is a PLACEHOLDER, not something to send: the usage lines spell the variable part " +
+			"in angle brackets, and \"<\" is the shell's input redirect, so the parser read it as one. " +
+			"Replace it with a real name — `ls` lists the sessions and channels you have, `ls host` the saved " +
+			"hosts — and send the line again.",
 		Usage: op.Usage,
 	}
 }
@@ -881,7 +997,16 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 		if !spliced && holes != nil && holes.prefix != "" && strings.Contains(raw, holes.prefix) {
 			spliced = true
 		}
-		if spliced && !isSingleRef(raw) && (holes == nil || !holes.isOneHole(raw)) {
+		// A TOOL CALL IS A NAME *AND* ITS ARGUMENTS, and the arguments are a value.
+		// `call <peer> <tool> $1` — and the same thing after the bag has appended its
+		// `$1` for `args:[{…}]` — used to be refused here, because the rule above asks
+		// "does this payload hold a reference that is not the whole payload" and the
+		// answer is yes. But the payload is not a frame in that shape: it is a tool name
+		// followed by the object the tool takes, which is the ONE route that needs no
+		// quoting at all. Refusing it left a caller with no working door except typing
+		// the JSON into the line, which is the mistake the rule was written to prevent.
+		toolAndArgs := toolArgsShape(holes.spell(raw))
+		if spliced && !toolAndArgs && !isSingleRef(raw) && (holes == nil || !holes.isOneHole(raw)) {
 			return &Error{
 				Op: op.Name,
 				Msg: "a frame is ONE value, and this one has a reference spliced into it: " +
@@ -894,6 +1019,115 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 					"or cmd \"call <peer> $F\" with vars:{\"F\":{…}}.",
 				Usage: op.Usage,
 			}
+		}
+		// AND A FRAME TYPED INTO THE LINE IS REFUSED TOO — the payload must BE a value.
+		//
+		// THE COMMAND LINE IS SPLIT INTO WORDS BEFORE ANYTHING READS IT, so a JSON object
+		// written into it is not one thing: `{\"query\": \"error\"}` is two words the
+		// moment anyone puts a space after the colon, and the quoting that fixes that is
+		// the caller's problem to solve twice (the line's layer and the JSON's). The
+		// measured cost is retries: the same frame is rewritten until the quotes survive,
+		// and every attempt is a turn.
+		//
+		// THE DATA HAS THREE DOORS THAT DO NOT QUOTE ANYTHING: the object itself in `args`
+		// (which becomes the arguments), one named value (`$F`), or a file (`--file`).
+		// Refusing the literal is what makes a caller find them: it is refused by name,
+		// with the three spellings, instead of failing later at a quote.
+		//
+		// THE TEST IS ON THE CALLER'S OWN TEXT, not on the parsed result: a hole is still a
+		// hole here, so `$1`/`$F` are allowed by construction and only what the caller
+		// typed is judged. A payload that is not a frame at all (a bare tool name) has no
+		// brace and is untouched.
+		if strings.ContainsAny(holes.spell(raw), "{[") {
+			return &Error{
+				Op: op.Name,
+				Msg: "a frame written into the command line is refused: this line is split into words first, " +
+					"so JSON with a space or a quote in it arrives at the peer as something else — and the " +
+					"quoting that fixes that has to be got right twice, in the line and in the JSON. " +
+					"Pass the frame as DATA. The shortest is the first one: a call that names no reference " +
+					"takes its whole argument table AS the frame, key for key.\n" +
+					"  cmd \"call <peer>\"         args: {\"method\":\"Ping\"}              no $ in cmd: the table IS the frame\n" +
+					"  cmd \"call <peer> <tool>\"  args: [{\"query\":\"error\"}]          an MCP tool; the object IS the arguments\n" +
+					"  cmd \"call <peer> $F\"      args: {\"F\": {\"method\":\"Ping\"}}     one value, named — when it is reused\n" +
+					"  cmd \"call <peer> --file /tmp/frame.json\"                    a frame too big to type (peers only)\n" +
+					"  cmd \"call <peer> @/tmp/frame.json\"                          the same, written into the line",
+				Usage: op.Usage,
+			}
+		}
+	}
+	// THE SAME RULE ONE VERB OVER: a prompt's arguments are a value.
+	//
+	// `get <addr> prompts <name> {…}` splits its words exactly as `call` does, so the
+	// object loses its quotes on the way in and the caller is left rewriting it. The
+	// position is found by the word `prompts` rather than by kind, because a prompt can
+	// hang off a peer (`get s:1 mcp:1 prompts …`) as well as off a channel.
+	if op.Name == "get" {
+		words := st.Args
+		seen := false
+		for _, w := range words {
+			if !seen {
+				seen = w == "prompts"
+				continue
+			}
+			if strings.HasPrefix(holes.spell(w), "{") {
+				return &Error{
+					Op: op.Name,
+					Msg: "a prompt's arguments written into the line are refused: this line is split into words " +
+						"first, so the quotes that make the object JSON are eaten before anything reads it. " +
+						"Pass them as DATA: cmd \"get <addr> prompts <name> $1\" with args: [{\"who\":\"world\"}].",
+					// NO Usage AND NO EXAMPLE. `get`'s usage line ends in a file read and
+					// its example IS one, so printing either under a prompt refusal hands
+					// the caller a second address to reconcile; the shape this refusal is
+					// about is already spelled out in the sentence above.
+					NoUsage:   true,
+					NoExample: true,
+				}
+			}
+		}
+	}
+	// AND THE SAME RULE FOR EVERY FLAG THAT CARRIES A STRUCTURE.
+	//
+	// A flag whose value is JSON has the identical problem: the line is split into words
+	// before anything reads it, so `--headers {"A":"b"}` loses its quotes to the splitter
+	// and arrives as `{A:b}`. Single quotes repair it, and the repair is the trap — a
+	// caller that learned `--headers '{"A":"b"}'` has learned a spelling it must get
+	// right TWICE, and the next object with an apostrophe in a value is where it fails.
+	//
+	// WHICH FLAGS: the declaration says so (`headers:json=object`, `forwards:json=array`),
+	// read from the same list the parser already walks, so there is no second table of
+	// JSON-valued flags to keep true. A flag that declares no domain is untouched.
+	//
+	// THE THREE DOORS ARE REAL, WHICH IS THE ONLY REASON TO REFUSE: `$F`/`$1` through the
+	// substitution tables, and `@<path>` through jsonFlagValue. A refusal is worth its
+	// turn only when every spelling it names actually works.
+	for _, f := range op.Flags {
+		base, rest, ok := strings.Cut(f, ":")
+		if !ok {
+			continue
+		}
+		kind, shape, _ := strings.Cut(rest, "=")
+		if kind != "json" {
+			continue
+		}
+		v, ok := st.Flags[base]
+		if !ok || v == nil {
+			continue
+		}
+		spelled := strings.TrimSpace(holes.spell(*v))
+		if !strings.ContainsAny(spelled, "{[") {
+			continue
+		}
+		return &Error{
+			Op: op.Name,
+			Msg: "a JSON " + shape + " written into the command line is refused: this line is split into words " +
+				"first, so the quotes that make it JSON are eaten on the way in — " + refusalFirstLine(spelled) +
+				" is not JSON by the time a reader sees it. Pass it as DATA, three ways that quote nothing:\n" +
+				"  cmd \"" + op.Name + " … --" + base + " $F\"     vars:  {\"F\": " + jsonShapeValue(shape) + "}\n" +
+				"  cmd \"" + op.Name + " … --" + base + " $1\"     args:  [" + jsonShapeValue(shape) + "]\n" +
+				"  cmd \"" + op.Name + " … --" + base + " @/tmp/f.json\"   a file — for one too long to write down",
+			// NO EXAMPLE: the verb's own example is a host or a file, and printing it
+			// beside a flag refusal hands the caller an unrelated line to reconcile.
+			NoExample: true,
 		}
 	}
 	if op.PayloadType != PayloadVar {
@@ -1107,7 +1341,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	}
 
 	// A REDIRECT ON A VERB THAT RUNS NOTHING IS A CUT-OFF VALUE, not a shell command.
-	if err := checkNoRedirect(stmt, op); err != nil {
+	if err := checkNoRedirect(src, stmt, op); err != nil {
 		return Statement{}, false, err
 	}
 
@@ -1690,12 +1924,12 @@ func pipeRuleMsg(g *Grammar, word string) string {
 // is a JSON document, JSON does not escape an apostrophe, and yet typing one inside a
 // single-quoted frame produces "reached EOF without closing quote" — a complaint about
 // the SHELL's quoting, from a verb whose payload the shell is not supposed to read. The
-// caller then tries `\'`, which POSIX reads as "close, escaped quote, reopen": the
-// apostrophe becomes a splice and the JSON that reaches the peer is invalid.
+// caller then tries `\'`, which POSIX reads as "close, escaped quote, reopen".
 //
-// WHAT THE HINT DOES NOT DO IS GUESS WHAT THE CALLER MEANT. It names the three
-// spellings that work — the POSIX splice that this parser already reassembles, a
-// double-quoted frame, and a frame read from a file — and leaves the choice alone.
+// THAT SPELLING IS REFUSED NOW, so the hint must not send the caller back to it: a frame
+// is DATA (a named value, a tool's argument object, a file), and those routes have no
+// shell-quoting layer to get wrong. Naming the dead spellings here would be a second
+// refusal dressed as help.
 func quoteLayerHint(src string, g *Grammar) string {
 	if !strings.ContainsAny(src, "'\"") {
 		return ""
@@ -1710,14 +1944,13 @@ func quoteLayerHint(src string, g *Grammar) string {
 	if !known || op.PayloadSpan != SpanVerbatim {
 		return ""
 	}
-	return "\n" + op.Name + " takes a VERBATIM payload — the frame is read as bytes, not as shell text, so " +
-		"its own JSON rules are the only ones that apply and `'` inside it needs no escaping. Three " +
-		"spellings work, in order of how little they ask of the quoting layer:\n" +
-		"  read it from a file      " + op.Name + " <peer> --file /tmp/frame.json\n" +
-		"  single quotes, spliced   " + op.Name + " <peer> '{\"text\":\"it'\\''s\"}'\n" +
-		"  double quotes, escaped   " + op.Name + " <peer> \"{\\\"text\\\":\\\"it's\\\"}\"\n" +
-		"Writing \\' inside single quotes is what fails: POSIX ends the quoted run there, and the bytes that " +
-		"reach the peer are not JSON."
+	return "\n" + op.Name + " takes a VERBATIM payload — the frame is read as bytes, not as shell text, " +
+		"so JSON written into the line is refused by name: the line is split into words first, and its " +
+		"quotes would arrive at the peer as something else. Three routes parse, in order of how little " +
+		"they ask of the quoting layer:\n" +
+		"  a named value            " + op.Name + " <peer> $FRAME      with args: {\"FRAME\": {…}} — the object IS JSON\n" +
+		"  read it from a file      " + op.Name + " <peer> @/tmp/frame.json\n" +
+		"  a tool call's arguments  " + op.Name + " <peer> <tool>     with args: [{…}] — for an MCP tool"
 }
 
 // blankLine is the gap between the refusal and the extra paragraph that explains it.
@@ -1751,4 +1984,37 @@ func spliceShapeIn(text string) string {
 
 func identByte(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// toolArgsShape reports whether a payload is `<tool> <one reference>`: the shape that
+// names a tool and hands it the object it takes.
+//
+// EXACTLY TWO WORDS, the second one a whole reference, the first one not. Anything else
+// is a frame with something spliced into it, which is what the caller must not send: a
+// tool name is a bare word by construction (`echo`, `read_image`, `mcp__x__y`), so a
+// payload that starts with `$` is a frame, and a payload of three words has text after
+// the value, which is the splice again.
+func toolArgsShape(spelled string) bool {
+	fields := strings.Fields(spelled)
+	if len(fields) != 2 {
+		return false
+	}
+	if strings.HasPrefix(fields[0], "$") {
+		return false
+	}
+	return isSingleRef(fields[1])
+}
+
+// jsonShapeValue is the smallest WHOLE value of the shape a JSON flag declares, for the
+// refusal that has to show one.
+//
+// IT IS THE VALUE, BRACKETS AND ALL, because the two shapes are not interchangeable and
+// the refusal is where a caller learns which one they hold: a headers map is {"a":"b"},
+// while a targets list is [{"host":"pi"}]. A message that showed the object for both would
+// teach `vars: {"F": {"host":"pi"}}` to a caller who then gets "must be a JSON array".
+func jsonShapeValue(shape string) string {
+	if shape == "array" {
+		return `[{"host":"pi"}]`
+	}
+	return `{"X-Api-Key":"..."}`
 }

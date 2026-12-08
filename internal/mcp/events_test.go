@@ -11,6 +11,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,7 +102,7 @@ func TestASubscriberReceivesTheExtensionsNotification(t *testing.T) {
 		t.Errorf("the subscribe reply does not say that nothing is replayed: %v", reply)
 	}
 
-	s.publishExtEvent(context.Background(), "peer", "notifications/acme/job", json.RawMessage(`{"seq":7}`))
+	s.publishExtEvent(context.Background(), "peer", "notifications/acme/job", json.RawMessage(`{"seq":7}`), nil)
 
 	notes := sess.got()
 	if len(notes) != 1 {
@@ -128,8 +129,8 @@ func TestWildcardSubscriptionFollowsEveryExtension(t *testing.T) {
 	sess := &recordingSession{id: "s-2"}
 	subscribeAs(t, s, sess, "*")
 
-	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil)
-	s.publishExtEvent(context.Background(), "created-later", "notifications/b", nil)
+	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
+	s.publishExtEvent(context.Background(), "created-later", "notifications/b", nil, nil)
 
 	if got := len(sess.got()); got != 2 {
 		t.Fatalf("the wildcard delivered %d of 2 notifications", got)
@@ -145,7 +146,7 @@ func TestDeliveryFollowsTheSubscriptionAndTheSession(t *testing.T) {
 	s.mcpServer.RegisterSession(context.Background(), watch)
 	subscribeAs(t, s, watch, "peer")
 
-	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil)
+	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
 	if n := len(quiet.got()); n != 0 {
 		t.Fatalf("a session that subscribed to nothing received %d notifications", n)
 	}
@@ -156,7 +157,7 @@ func TestDeliveryFollowsTheSubscriptionAndTheSession(t *testing.T) {
 	// AN ENDED SESSION LEAVES NOTHING BEHIND: the table holds the session object, and
 	// writing to one that is gone is a delivery nobody can receive.
 	s.mcpServer.UnregisterSession(context.Background(), watch)
-	s.publishExtEvent(context.Background(), "peer", "notifications/b", nil)
+	s.publishExtEvent(context.Background(), "peer", "notifications/b", nil, nil)
 	if n := len(watch.got()); n != 1 {
 		t.Fatalf("an unregistered session was still delivered to (%d notifications)", n)
 	}
@@ -182,7 +183,7 @@ func TestUnsubscribeStopsDelivery(t *testing.T) {
 	if !strings.Contains(string(body), `"subscribed":[]`) {
 		t.Fatalf("unsubscribe answered %s, want an empty set", body)
 	}
-	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil)
+	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
 	if n := len(sess.got()); n != 0 {
 		t.Fatalf("an unsubscribed session received %d notifications", n)
 	}
@@ -219,7 +220,7 @@ func TestAFailedDeliveryIsCounted(t *testing.T) {
 	subscribeAs(t, s, sess, "peer")
 
 	before := s.extEvents.dropped.Load()
-	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil)
+	s.publishExtEvent(context.Background(), "peer", "notifications/a", nil, nil)
 	if got := s.extEvents.dropped.Load(); got != before+1 {
 		t.Fatalf("a failed delivery was not counted: dropped went %d → %d", before, got)
 	}
@@ -288,13 +289,15 @@ func TestThePumpDeliversToASubscriberOfTheMainEndpoint(t *testing.T) {
 	// on the first observation, so a slow machine costs iterations rather than a delay.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		notes := sess.got()
-		if len(notes) > 0 {
-			if notes[0].method != extEventMethod {
-				t.Fatalf("method = %q, want %q", notes[0].method, extEventMethod)
+		// THE STATE FRAME MAY ARRIVE FIRST, and that is not what this test is about: a
+		// subscriber is also told what its extension's status is, so the peer's own event is
+		// found rather than assumed to be the first thing delivered.
+		for _, n := range sess.got() {
+			if n.method != extEventMethod {
+				continue
 			}
-			if notes[0].params["extension"] != "chatty" || notes[0].params["method"] != "notifications/acme/job" {
-				t.Fatalf("the wrap lost the provenance: %v", notes[0].params)
+			if n.params["extension"] != "chatty" || n.params["method"] != "notifications/acme/job" {
+				t.Fatalf("the wrap lost the provenance: %v", n.params)
 			}
 			return
 		}
@@ -407,5 +410,414 @@ func TestSubscribersAreToldWhenTheExtensionsChannelEnds(t *testing.T) {
 	// frame as something the peer said.
 	if _, looksLikeEvent := notes[0].params["method"]; looksLikeEvent {
 		t.Fatalf("a state frame carries a peer method: %v", notes[0].params)
+	}
+}
+
+// TestASubscriberHearsTheStateWithoutEverTouchingTheExtensionEndpoint pins the door that
+// was missing.
+//
+// THE ONLY SOURCE OF A `state` FRAME USED TO BE THE PUMP, and a pump exists only while a
+// client is attached to /ext/<name>/stream. So a subscriber that speaks to the MAIN
+// endpoint — which is the case for every downstream peer, dsh-termcp included — could
+// subscribe, have its extension deleted, and hear nothing at all. The frame whose entire
+// purpose is to make "the peer is gone" distinguishable from "the peer said nothing" was
+// delivered only to the clients that never needed it.
+//
+// WHAT IS PINNED HERE IS THE DOOR, NOT A DURATION: the reconciler's change signal reaches
+// the subscribers of the main endpoint, carrying the status word as the transition rather
+// than only `ended`, so a subscriber that learns `available` no longer has to poll
+// `ls ext` to find out whether what it is talking to came up.
+func TestASubscriberHearsTheStateWithoutEverTouchingTheExtensionEndpoint(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-11"}
+	subscribeAs(t, s, sess, "peer")
+
+	// THE REAL TRIGGER, not the publisher called by hand: deleting through the store is
+	// what an `rm ext` does, the store queues the name for the run loop, the loop forgets
+	// it and fires the change signal, and that signal reaches this subscriber. No pump was
+	// ever created for this extension, so nothing else could have delivered the frame.
+	// WHAT WAS SAID BEFORE THE DELETE IS NOT THE SUBJECT. Subscribing publishes the current
+	// word (`disabled` for this fixture's parked template), and under a full test binary
+	// that frame can still be in flight when the delete lands — so the assertion is about
+	// the LAST word, not about the only one. Asserting on the first frame here made the
+	// test pass alone and fail under load, which is a test that measures its own timing.
+	if err := s.extensions.Store().Delete("peer"); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		notes := sess.got()
+		for _, n := range notes {
+			if n.method != extStateMethod {
+				continue
+			}
+			if n.params["extension"] != "peer" {
+				t.Fatalf("the state frame names the wrong extension: %v", n.params)
+			}
+		}
+		if n := len(notes); n > 0 {
+			if last := notes[n-1]; last.method == extStateMethod {
+				if word, _ := last.params["state"].(string); word == "ended" {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the subscriber was never told the template was deleted, so a peer that "+
+				"only speaks to the main endpoint is back to silence: %v", notes)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestTheSameStateIsNotAnnouncedTwice pins the other half: a transition is news once.
+//
+// The reconciler says "something moved" for every reason it has, and most of them do not
+// change the word a subscriber reads. Publishing on each would turn a busy instance into a
+// stream of frames that say the same thing, which is how a subscriber learns to ignore
+// them.
+func TestTheSameStateIsNotAnnouncedTwice(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-12"}
+	subscribeAs(t, s, sess, "peer")
+
+	s.PublishExtensionStatus()
+	waitForStateFrame(t, sess)
+	first := len(stateFrames(sess))
+
+	s.PublishExtensionStatus()
+	time.Sleep(200 * time.Millisecond)
+	if got := len(stateFrames(sess)); got != first {
+		t.Fatalf("the same state was announced %d times; only a change is news", got)
+	}
+}
+
+func stateFrames(sess *recordingSession) []recordedNote {
+	var out []recordedNote
+	for _, n := range sess.got() {
+		if n.method == extStateMethod {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func waitForStateFrame(t *testing.T, sess *recordingSession) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(stateFrames(sess)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no state frame arrived")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestABurstOfChangesStillEndsOnTheTruth pins the window the busy flag could open.
+//
+// One sweep at a time is right, but "drop the extra request" is not: a pass that read the
+// statuses just before a change would publish the old word and stop, and the subscriber
+// would sit on a state that is no longer true. So the flag must not lose the LAST request —
+// the one whose answer is the current truth.
+func TestABurstOfChangesStillEndsOnTheTruth(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-13"}
+	subscribeAs(t, s, sess, "peer")
+
+	// The first frame is the starting state, whatever it is.
+	s.PublishExtensionStatus()
+	waitForStateFrame(t, sess)
+	before := stateFrames(sess)[len(stateFrames(sess))-1].params["state"]
+
+	// A BURST, then a change that lands inside it. Every request here is one the reconciler
+	// would fire; the point is that the last one must not be discarded.
+	for i := 0; i < 20; i++ {
+		s.PublishExtensionStatus()
+	}
+	if err := s.extensions.Store().Delete("peer"); err != nil {
+		t.Fatal(err)
+	}
+	s.PublishExtensionStatus()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		frames := stateFrames(sess)
+		if len(frames) > 0 && frames[len(frames)-1].params["state"] == "ended" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the burst swallowed the last change: last state is %v (was %v), so a "+
+				"subscriber is left believing a deleted extension is still there", frames, before)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A peer that ANSWERS and then SPEAKS, in that order, so "the call succeeded" and "the
+// event arrived" are two facts a test can observe separately. The notification comes
+// first in the stream so a `call` waiting for its id is the reader that consumes it —
+// which is exactly the case the pump cannot cover.
+const speakingPeerStub = `
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case "$line" in
+    *tools/call*)
+      printf '{"jsonrpc":"2.0","method":"notifications/acme/job","params":{"why":"channel came up"}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id" ;;
+    *initialize*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"speaking","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+
+// TestACallInFlightDoesNotSwallowThePeersNotification pins the second reader's door.
+//
+// THE PUMP IS NOT THE ONLY READER OF AN EXTENSION'S CHANNEL. A `call` waiting for its id
+// reads the same bytes through its own cursor, and a frame it passes is behind the cursor
+// afterwards: whichever reader consumed a notification is the only party that will ever
+// see it. `publishExtEvent` had exactly one caller — the pump — so a peer that spoke
+// while a call was in flight was heard by that one caller and by no subscriber. Making the
+// pump exist earlier would not have closed it, because this path never touches the pump.
+//
+// NOTHING IS ATTACHED TO /ext/{name}/stream HERE, on purpose: that is the shape of a
+// downstream peer that only speaks to the main endpoint, and it must not need the
+// extension endpoint to exist in order to hear its extension.
+func TestACallInFlightDoesNotSwallowThePeersNotification(t *testing.T) {
+	s := newExtensionTestServer(t)
+	script := writeScript(t, speakingPeerStub)
+	callExtension(t, s, map[string]any{
+		"action": "create", "name": "speaking", "target": "internal",
+		"command": "sh", "args": []any{script}, "enabled": true,
+	})
+	info := useExtension(t, s, "speaking")
+
+	sess := &recordingSession{id: "s-14"}
+	subscribeAs(t, s, sess, "speaking")
+
+	handle, _ := info["session_id"].(string)
+	shell, _ := info["shell_id"].(string)
+	addr := handle + ":1"
+	if h, ok := info["index"].(float64); ok {
+		addr = fmt.Sprintf("%s:%d", handle, int(h))
+	}
+	if shell != "" {
+		// `call` takes the channel address; the shell id is what the reconciler filed.
+		if a := s.addressOf(handle, shell); a != "" {
+			addr = a
+		}
+	}
+
+	// THE CALL IS THE ONLY READER. It answers 200 with the reply, and the notification it
+	// passed on the way must still reach the subscriber.
+	got := termText(t, s, map[string]any{
+		"cmd":     "call " + addr + ` $1`,
+		"args":    []any{`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"job"}}`},
+		"timeout": 25,
+	})
+	if !strings.HasPrefix(got, "TERM/1 200") {
+		t.Skipf("this host cannot drive a stdio peer here: %s", got)
+	}
+	if !strings.Contains(got, `"ok":true`) {
+		t.Fatalf("the call did not answer its own id:\n%s", got)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, n := range sess.got() {
+			if n.method != extEventMethod {
+				continue
+			}
+			if n.params["extension"] != "speaking" || n.params["method"] != "notifications/acme/job" {
+				t.Fatalf("the wrap lost the provenance: %v", n.params)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the call read the peer's notification and dropped it: the subscriber "+
+				"heard nothing, and the frame is past the cursor now. delivered=%v", sess.got())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A peer that SPEAKS FIRST, before anybody has asked it anything: the line is written while
+// the process boots, which is before any reader can be waiting for a reply.
+const earlySpeakerStub = `
+printf '{"jsonrpc":"2.0","method":"notifications/acme/hello","params":{"n":1}}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case "$line" in
+    *initialize*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"early","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+
+// TestAnExtensionThatSpeaksBeforeAnybodyCallsIsStillHeard pins the reader that did not exist.
+//
+// THE ONLY THING THAT EVER CREATED AN extPump WAS A CLIENT ATTACHING TO
+// /ext/{name}/stream. A subscription did not, so an extension that spoke with nobody
+// attached said it into a buffer nobody read: the bytes were not lost, they were delivered
+// late — whenever some unrelated `call` happened to walk the channel — and a subscriber
+// heard nothing in between, which is indistinguishable from a peer with nothing to say.
+//
+// THE FRAME THAT MATTERS MOST IS THE FIRST ONE. A peer announces itself as it comes up,
+// which is the one moment when no `call` exists yet and, in the reported case, nobody has
+// attached either. The assertion is therefore "the subscriber heard it without a call".
+//
+// AND THE PUMP MUST READ FROM THE START, not from the moment it is created: the boot line
+// is already in the buffer by the time the subscription has a reader, which is why
+// RegisterReader() — cursor at the current end — was part of the same bug.
+func TestAnExtensionThatSpeaksBeforeAnybodyCallsIsStillHeard(t *testing.T) {
+	s := newExtensionTestServer(t)
+	script := writeScript(t, earlySpeakerStub)
+	callExtension(t, s, map[string]any{
+		"action": "create", "name": "early", "target": "internal",
+		"command": "sh", "args": []any{script}, "enabled": true,
+	})
+
+	sess := &recordingSession{id: "s-early"}
+	subscribeAs(t, s, sess, "early")
+
+	// NOTHING ELSE HAPPENS HERE: no `call`, no attach to the extension endpoint. The only
+	// thing that can deliver the peer's line is a reader the subscription itself created.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		for _, n := range sess.got() {
+			if n.method != extEventMethod {
+				continue
+			}
+			if n.params["extension"] != "early" || n.params["method"] != "notifications/acme/hello" {
+				t.Fatalf("the wrap lost the provenance: %v", n.params)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the extension announced itself and the subscriber heard nothing: "+
+				"a subscription is a reader of the channel, or the peer is mute to it. "+
+				"pumps=%v delivered=%d", s.extPumpNames(), s.extEvents.delivered.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// extPumpNames lists the channels that have a reader, for a failure message that says
+// whether the pump was the missing piece or the delivery was.
+func (s *Server) extPumpNames() []string {
+	var out []string
+	s.extPumps.Range(func(k, _ any) bool {
+		out = append(out, k.(string))
+		return true
+	})
+	return out
+}
+
+// TestTheEndOfAnExtensionIsAnnouncedOnce pins the second publisher.
+//
+// TWO PATHS OBSERVE THE SAME END: closeExtSessions fires when the channel is stopped (an
+// `rm ext`, a reap, a process that exited), and publishExtensionStatuses fires when the
+// reconciler sees the name go away. Each published its own `ended`, so a subscriber
+// occasionally got the same frame twice — "it ended, and then something else ended".
+//
+// THEY SHARE ONE CLAIM NOW, which is what makes the word a transition rather than an
+// event: the second publisher of the same word is saying nothing new.
+func TestTheEndOfAnExtensionIsAnnouncedOnce(t *testing.T) {
+	s := extPeerFixture(t, "peer")
+	sess := &recordingSession{id: "s-11"}
+	subscribeAs(t, s, sess, "peer")
+
+	// THE TEMPLATE IS GONE, which is the case both publishers see: closeExtSessions is
+	// called by the reconciler stopping the channel, and the status reader finds no name
+	// at all and calls that "ended" too.
+	callExtension(t, s, map[string]any{"action": "delete", "name": "peer"})
+	s.closeExtSessions("peer")
+	s.publishExtensionStatuses()
+
+	count := 0
+	for _, n := range sess.got() {
+		if n.method == extStateMethod && n.params["state"] == "ended" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the same `ended` was announced %d times, want 1: %v", count, sess.got())
+	}
+}
+
+// A peer that says two things as it comes up, so a reader that stalls on the first frame
+// is visible: the second one cannot arrive unless the first delivery finished.
+const doubleSpeakerStub = `
+printf '{"jsonrpc":"2.0","method":"notifications/acme/one","params":{"n":1}}\n'
+printf '{"jsonrpc":"2.0","method":"notifications/acme/two","params":{"n":2}}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case "$line" in
+    *initialize*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"double","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+
+// stalledSession is a subscriber that stopped reading: its Notify waits for the context,
+// which is what a real client's write does once its stream buffer is full and nobody is
+// draining it. IT MUST HONOUR THE CONTEXT — a stub that ignored it would model a client
+// that can never be given up on, and the bound being tested would have nothing to act on.
+type stalledSession struct {
+	*recordingSession
+}
+
+func (b *stalledSession) Notify(ctx context.Context, _ string, _ any) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestASubscriberThatStoppedReadingDoesNotStopTheChannel pins the unbounded wait.
+//
+// EVERYTHING THE PUMP DID THAT LEFT THE PROCESS RAN ON A CONTEXT THAT COULD ONLY BE
+// CANCELLED. A subscriber that stopped reading blocks its Notify, so the pump waited for
+// ever — and a pump that is present but not reading is worse than no pump at all: the
+// entry stays in extPumps, so the `call` path keeps yielding to it
+// (publishReadNotification) and the whole channel goes silent with no timeout, no log and
+// no count. The status publisher one door over was already bounded by extPublishTimeout.
+//
+// THE SECOND FRAME IS THE TEST. The stalled subscriber may or may not be visited first for
+// the first frame, but the pump cannot reach the second frame until the first delivery
+// returns — so a reader that arrives for both, while one subscriber never reads, is the
+// only way that second frame exists.
+func TestASubscriberThatStoppedReadingDoesNotStopTheChannel(t *testing.T) {
+	s := newExtensionTestServer(t)
+	script := writeScript(t, doubleSpeakerStub)
+	callExtension(t, s, map[string]any{
+		"action": "create", "name": "double", "target": "internal",
+		"command": "sh", "args": []any{script}, "enabled": true,
+	})
+
+	stalled := &stalledSession{&recordingSession{id: "s-stalled"}}
+	s.mcpServer.RegisterSession(context.Background(), stalled)
+	raw, _ := json.Marshal(map[string]any{"ext": "double"})
+	if _, rpcErr := s.handleExtSubscribe(mcp.WithSessionContext(context.Background(), stalled), raw); rpcErr != nil {
+		t.Fatalf("subscribe(stalled): %s", rpcErr.Message)
+	}
+
+	reading := &recordingSession{id: "s-reading"}
+	subscribeAs(t, s, reading, "double")
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		seen := map[string]bool{}
+		for _, n := range reading.got() {
+			if n.method == extEventMethod {
+				seen[n.params["method"].(string)] = true
+			}
+		}
+		if seen["notifications/acme/one"] && seen["notifications/acme/two"] {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a subscriber that stopped reading stopped the channel: the second frame "+
+				"never arrived, and neither did anything else. delivered=%v", reading.got())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

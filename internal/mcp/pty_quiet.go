@@ -2,8 +2,8 @@ package mcp
 
 import (
 	"strings"
-	"sync/atomic"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/session"

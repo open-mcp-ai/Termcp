@@ -236,6 +236,16 @@ type Session struct {
 	// deliberately not in doneWG: markDead (called *by* the watcher on a pipe exit)
 	// waits on doneWG, so adding the watcher there would self-deadlock.
 	watchWG sync.WaitGroup
+	// readerGate is a ONE-SLOT CHANNEL TOKEN, not a mutex: holding the token means
+	// "I am inside the registration-or-DEAD decision". It orders "a shell starts its
+	// readers" against "the DEAD transition begins waiting for them", which a
+	// WaitGroup cannot do by itself — Add must happen before Wait, and
+	// createChildShell's re-check and the Add that follows are two steps, so
+	// markDead could store closing and sample the counter in between. That leaves
+	// an Add on the far side of a Wait that already saw zero: undefined, and what
+	// the race detector reports. Both sides hold the token across their store/Add;
+	// the sections are memory only and the Wait itself stays outside.
+	readerGate chan struct{}
 }
 
 // newResourceID mints one resource id. Session and shell ids are the same kind
@@ -294,6 +304,7 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 	}
 
 	s := &Session{
+		readerGate: make(chan struct{}, 1),
 		Session: api.Session{
 			ID:            sessionID,
 			Name:          name,
@@ -784,9 +795,37 @@ func (s *Session) markDeadWithMessage(systemMessage string) {
 	s.markDeadLocked(systemMessage)
 }
 
+// enterReaders takes the reader-gate token; leaveReaders gives it back. They are
+// the two halves of ONE decision — "may a shell still register its readers?" — and
+// they exist as a pair so no caller has to remember which direction the channel
+// runs in.
+//
+// A NIL GATE IS A NO-OP, not a hang: a Session built by a struct literal (a test, a
+// restored placeholder) has no live transport and therefore no readers to order
+// against, so there is nothing to serialise. New() installs a real one before the
+// session is visible to any other goroutine.
+func (s *Session) enterReaders() {
+	if s.readerGate == nil {
+		return
+	}
+	s.readerGate <- struct{}{}
+}
+
+func (s *Session) leaveReaders() {
+	if s.readerGate == nil {
+		return
+	}
+	<-s.readerGate
+}
+
 // markDeadLocked is the once-only DEAD transition; deadOnce is what makes it once.
 func (s *Session) markDeadLocked(systemMessage string) {
+	// The token: storing closing under it is what makes every later registration
+	// refuse, so no reader can be added once the release happens — which is what
+	// makes the Wait below safe outside it.
+	s.enterReaders()
 	s.closing.Store(true)
+	s.leaveReaders()
 	s.deadOnce.Do(func() {
 		// Flush output pipe goroutines so the last bytes are appended to the
 		// byte log before DEAD becomes observable.
@@ -910,7 +949,10 @@ func (s *Session) Disconnect() {
 }
 
 func (s *Session) beginClosing() {
-	if !s.closing.CompareAndSwap(false, true) {
+	s.enterReaders()
+	first := s.closing.CompareAndSwap(false, true)
+	s.leaveReaders()
+	if !first {
 		return
 	}
 	s.shells.Range(func(_, v any) bool {

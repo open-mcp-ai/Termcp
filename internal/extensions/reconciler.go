@@ -60,7 +60,15 @@ type Reconciler struct {
 	groups sync.Map // key string -> *extGroup
 
 	// onChange is atomic so the callback fires without any lock held.
-	onChange atomic.Pointer[func()]
+	onChange atomic.Pointer[func(string)]
+
+	// onState is a second, independent subscriber to the same "something moved" signal.
+	//
+	// IT IS A SEPARATE SLOT BECAUSE onChange HOLDS ONE CALLBACK, and it is already taken:
+	// the Web UI's panel stores itself there. A layer that overwrote it would silently
+	// stop the panel from updating, which is the kind of second-writer bug that shows up
+	// as "the UI is stale sometimes".
+	onState atomic.Pointer[func()]
 
 	// watched answers "is somebody listening to this extension's events" (see
 	// SetWatched). Nil means nobody set one, and then the idle window is the whole rule.
@@ -128,6 +136,39 @@ type Status struct {
 	// up" and "how long have I got" are facts rather than guesses.
 	IdleTimeoutMs int64 `json:"idle_timeout_ms,omitempty"`
 	IdleForMs     int64 `json:"idle_for_ms,omitempty"`
+	// Stopped is true when a person pressed Stop on this installation and nothing has
+	// asked for it since.
+	//
+	// IT IS NOT ENABLED'S OPPOSITE, and a panel that treats the two as one switch
+	// cannot express what a human meant. Enabled is a file — "do I want this installed
+	// here" — and it covers every host and every future process. Stopped is the running
+	// installation saying "not now": it closes what was running, it survives nothing
+	// (a restart forgets it), and the next ask undoes it. A resident extension is the
+	// case that makes the difference impossible to ignore: parking it was the only way
+	// to stop it, and parking also stops it coming back tomorrow.
+	Stopped bool `json:"stopped,omitempty"`
+	// PendingChange is true when config.toml says something the running extension is not
+	// doing yet.
+	//
+	// THE FILE IS WRITABLE FROM MORE THAN ONE PLACE. `edit ext` goes through the store and
+	// the reconciler is told, so nothing is ever pending through that door. But the
+	// extension's directory is a directory: `write <session> file ext:<name>/config.toml`
+	// puts bytes there, and so does an editor, a git pull or a script. None of those can
+	// notify this process, and a caller that changed a document and saw 200 has no way to
+	// know whether what it is talking to is the old one.
+	//
+	// IT COMPARES, RATHER THAN REMEMBERING WHO WROTE. The reconciler already records the
+	// fingerprint of the template each extension was brought up from, so "is something
+	// waiting" is that value against the file as it is now — which covers every way the
+	// file could have changed, including ones nobody has thought of. A warning attached to
+	// the write path would only cover writes that went through that path.
+	//
+	// ONLY WHILE IT IS UP. An extension that is not running has nothing holding the old
+	// template: the next ask reads the file and gets the new one, so nothing is out of date
+	// and saying otherwise would train a caller to ignore the field. The fact reported here
+	// is narrow and worth trusting — a live thing is running yesterday's configuration.
+	PendingChange bool `json:"pending_change,omitempty"`
+
 	// Instances is how many callers this extension is currently serving: one
 	// channel each, all on the group's connection (issue #183).
 	Instances int `json:"instances,omitempty"`
@@ -237,7 +278,7 @@ func NewReconciler(store *Store, sessMgr *session.Manager, msgMgr *message.Manag
 		// The write names the template, so the runtime does that one and nothing
 		// else. This is the whole of "the store changed" — there is no listing to
 		// diff and no tick to wait for.
-		store.SetOnChange(r.syncNamed)
+		store.AddOnChange(r.syncNamed)
 	}
 	if sshConfigs != nil {
 		// A profile rewritten by hand is the fix a failing extension was waiting for.
@@ -290,12 +331,32 @@ func (r *Reconciler) SetWatched(fn func(name string) bool) {
 	r.watched.Store(&fn)
 }
 
-func (r *Reconciler) SetOnChange(fn func()) {
+// SetOnChange subscribes to "something moved", naming the extension it was.
+//
+// THE NAME IS THE POINT, and it is the same argument the store makes one layer down:
+// without it the only thing a subscriber can do with a signal is rebuild everything it
+// might have described. With it, the page can repaint the one card that changed. An
+// empty name means the caller could not attribute the move to one extension, and the
+// subscriber MUST read as if every one of them moved.
+func (r *Reconciler) SetOnChange(fn func(name string)) {
 	r.onChange.Store(&fn)
 }
 
-func (r *Reconciler) notifyChange() {
+// SetOnState subscribes to the same signal as SetOnChange, in its own slot.
+//
+// It carries no payload on purpose: a transition has many shapes (a probe that failed, an
+// instance that was reaped, a template that was deleted) and threading one through every
+// path that can move a status is how a new path gets added without its notification. A
+// subscriber that is told "something moved" and reads the status itself cannot miss one.
+func (r *Reconciler) SetOnState(fn func()) {
+	r.onState.Store(&fn)
+}
+
+func (r *Reconciler) notifyChange(name string) {
 	if p := r.onChange.Load(); p != nil && *p != nil {
+		(*p)(name)
+	}
+	if p := r.onState.Load(); p != nil && *p != nil {
 		(*p)()
 	}
 }
@@ -363,6 +424,14 @@ func (r *Reconciler) probe(ctx context.Context, name, target string) {
 		return
 	}
 	st := r.stateFor(name, target)
+	// A STOPPED STATE IS NOT PROBED. A stop that lands mid-attempt closes the channel
+	// the attempt was about to use, so the attempt finishes as a failure and arms a
+	// retry — which fires, is stopped again, fails again, and climbs the ladder for as
+	// long as the pause lasts. The pause is a person's decision about this run; it is
+	// not a fault to retry through.
+	if st.isStopped() {
+		return
+	}
 	if r.groupFor(st) == nil {
 		return
 	}
@@ -376,6 +445,15 @@ func (r *Reconciler) probe(ctx context.Context, name, target string) {
 // clear — a dial that timed out, a process that exited, a port that was taken —
 // so the four things that must happen together happen in one place.
 func (r *Reconciler) fail(st *extState, stage, reason string) {
+	// AN ATTEMPT A STOP OVERTAKES IS NOT A FAILURE. Its channel was closed by the stop,
+	// so "process exited during startup" describes the person's decision, not a fault —
+	// and recording it would put a red line under a card whose owner did exactly what
+	// they meant, then arm a retry that undoes the pause.
+	if st.isStopped() {
+		st.mark(StatusIdle)
+		r.notifyChange(st.name())
+		return
+	}
 	st.recordFailure(stage, reason)
 	st.mark(StatusUnavailable)
 	// ON DEMAND, AN ATTEMPT IS A CALLER'S ASK (issue #183). Arming a retry here
@@ -384,7 +462,7 @@ func (r *Reconciler) fail(st *extState, stage, reason string) {
 	// extension. A field that promises a retry nobody scheduled is worse than no
 	// field: the caller waits for something that is not coming.
 	if st.isLazy() {
-		r.notifyChange()
+		r.notifyChange(st.name())
 		return
 	}
 	if wait, ok := st.scheduleBackoff(); ok {
@@ -395,7 +473,7 @@ func (r *Reconciler) fail(st *extState, stage, reason string) {
 		// deadline it printed.
 		r.armRetry(st, wait)
 	}
-	r.notifyChange()
+	r.notifyChange(st.name())
 }
 
 // failForGood is fail for a failure no retry can fix: the ladder is spent rather
@@ -405,7 +483,7 @@ func (r *Reconciler) failForGood(st *extState, stage, reason string) {
 	st.recordFailure(stage, reason)
 	st.mark(StatusUnavailable)
 	st.exhaustRetryBudget()
-	r.notifyChange()
+	r.notifyChange(st.name())
 }
 
 // rebuildable reports whether the template resolves to a connection at all. It is
@@ -608,6 +686,7 @@ type TargetStatus struct {
 	IdleTimeoutMs   int64  `json:"idle_timeout_ms,omitempty"`
 	IdleForMs       int64  `json:"idle_for_ms,omitempty"`
 	Instances       int    `json:"instances,omitempty"`
+	Stopped         bool   `json:"stopped,omitempty"`
 	ClosedAt        int64  `json:"closed_at,omitempty"`
 	ClosedSessionID string `json:"closed_session_id,omitempty"`
 	ClosedShellID   string `json:"closed_shell_id,omitempty"`
@@ -652,10 +731,34 @@ func (r *Reconciler) Status(name string) (Status, bool) {
 	if err != nil {
 		// A template that no longer parses has no targets to walk; the state the
 		// reconciler recorded on it is the whole answer.
-		st := r.state(name)
-		return st.snapshot(), true
+		ext = nil
 	}
-	return r.statusOf(name, ext), true
+	return r.StatusFor(name, ext), true
+}
+
+// StatusFor reports a name's runtime state, reusing a template the caller has already
+// read. A nil extension means the template did not load, and the answer is whatever the
+// reconciler recorded for it.
+//
+// IT IS STATUS MINUS THE FILE READS, and that is the whole reason it is exported: the
+// panel's listing needs the template and the status together, for every extension, on
+// every frame. Asking Status and then Load read the same two files twice, and the
+// listing read them a third time again for the holes: 150 templates was 450 file pairs
+// per frame, 76ms of a box's whole frame budget spent re-reading what one pass answers.
+//
+// AND IF NOTHING WAS RECORDED, IT WAS NEVER TOLD. A file that arrived by editor,
+// git pull or scp raised no event, so its row would read `unavailable` with no reason
+// for as long as the daemon ran — the same gap statusOf closes for a file that does
+// parse, closed the same way.
+func (r *Reconciler) StatusFor(name string, ext *Extension) Status {
+	if ext == nil {
+		st := r.state(name)
+		if st.askOnce() {
+			r.syncNamed(name)
+		}
+		return st.snapshot()
+	}
+	return r.statusOf(name, ext)
 }
 
 // statusOf folds the per-host states of one extension into the single row its
@@ -672,17 +775,42 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 	parts := make([]Status, 0, len(targets))
 	for _, t := range targets {
 		st := r.stateFor(name, t.Host)
+		// A TEMPLATE NOBODY HAS RECONCILED IS PICKED UP BY THE FIRST CALLER THAT ASKS
+		// ABOUT IT. The walk is event-driven on purpose (see run), and every event is a
+		// write that went through the store — but an extension's directory is a directory:
+		// config.toml can arrive by editor, by git pull, by scp, by `write <session> file
+		// ext:<name>/config.toml`. None of those raise an event.
+		//
+		// UNTIL THIS, the row for such a template said `probing`, which is a promise that
+		// an attempt is in flight. Nothing was in flight and nothing was coming, so the
+		// word was false for as long as the daemon ran. Asking here is the same shape as
+		// reapEnded above and startWatchedExtension elsewhere: the read that finds the
+		// gap is the read that closes it, and no timer had to be added to do it.
+		//
+		// IT REUSES THE STORE'S QUEUE, so the work still happens serialized in the run
+		// loop: a read never reconciles inline, and two readers cannot race into two
+		// passes.
+		if st.askOnce() {
+			r.syncNamed(name)
+		}
 		r.reapEnded(name, st)
 		parts = append(parts, st.snapshot())
 	}
 	if len(parts) == 1 {
 		out := parts[0]
+		out.PendingChange = parts[0].Status == StatusAvailable && r.stateFor(name, targets[0].Host).pending(ext)
 		out.Lazy = ext.Lazy()
 		out.Channels = r.channelStatuses(ext, r.stateFor(name, targets[0].Host))
 		out.Liveness = r.livenessOf(r.stateFor(name, targets[0].Host))
 		return out
 	}
 	out := foldStatus(parts)
+	for i, t := range targets {
+		if parts[i].Status == StatusAvailable && r.stateFor(name, t.Host).pending(ext) {
+			out.PendingChange = true
+			break
+		}
+	}
 	out.Lazy = ext.Lazy()
 	out.Channels = r.channelStatuses(ext, r.stateFor(name, targets[0].Host))
 	for i, t := range targets {
@@ -697,6 +825,7 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 			IdleTimeoutMs:   parts[i].IdleTimeoutMs,
 			IdleForMs:       parts[i].IdleForMs,
 			Instances:       parts[i].Instances,
+			Stopped:         parts[i].Stopped,
 			ClosedAt:        parts[i].ClosedAt,
 			ClosedSessionID: parts[i].ClosedSessionID,
 			ClosedShellID:   parts[i].ClosedShellID,
@@ -747,6 +876,17 @@ func foldStatus(parts []Status) Status {
 		}
 		if out.NextRetry == 0 || p.NextRetry < out.NextRetry {
 			out.NextRetry = p.NextRetry
+		}
+	}
+	// STOPPED IS TRUE ONLY WHEN EVERY HOST IS, which is the same rule the status word
+	// above uses: the folded row answers "is this paused", and one machine still
+	// running is not a pause. Idle alone cannot say it — idle is also "nothing has
+	// asked yet" — which is why the flag is carried rather than inferred.
+	out.Stopped = true
+	for _, p := range parts {
+		if !p.Stopped {
+			out.Stopped = false
+			break
 		}
 	}
 	return out
@@ -813,6 +953,9 @@ func (r *Reconciler) RetryTarget(name, target string) error {
 		return errors.New("extension is disabled; enable it before retrying")
 	}
 	st := r.stateFor(name, ext.Target)
+	// RETRY UNDOES A STOP, for the same reason Acquire does: the person asking for it
+	// again is the newest statement about whether it should be running.
+	st.clearStopped()
 	if ext.Lazy() {
 		_, err := r.AcquireTarget(name, ext.Target, 0)
 		return err
@@ -855,12 +998,25 @@ func (r *Reconciler) retryTargetNow(name, target string) {
 			return
 		}
 		st.resetRetryBudget()
-		r.notifyChange()
+		r.notifyChange(name)
 	}
 	if wait, ok := st.backoffPending(); ok && wait > 0 {
 		r.armRetry(st, wait)
 		return
 	}
+	// A STATE THAT LOST ITS GROUP GETS IT BACK HERE. probe refuses a state with no
+	// group, and everything that takes a resident extension down — a stop, an edit, a
+	// delete — calls leaveGroup. So a caller that asked straight after a stop used to
+	// hand the ask to a probe that returned without a word, leaving the extension
+	// `probing` forever.
+	//
+	// ONLY WHEN IT HAS NONE. A state that still names a group may be naming the WRONG
+	// one, and noticing that is the walk's job — it is what tears the old channel down
+	// and rebuilds. Filling the hole here is not the same as overwriting an answer.
+	if st.groupOf() == "" {
+		st.setGroup(groupKey(&view))
+	}
+	r.group(groupKey(&view), &view)
 	ctx := st.runContext()
 	if ctx == nil {
 		return
