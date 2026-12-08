@@ -139,7 +139,7 @@ func TestManyNumericFlagsRefuseTheFirstBadOne(t *testing.T) {
 	got := termText(t, s, map[string]any{
 		"cmd": "read " + h + " file /tmp/x --offset abc --length 5",
 	})
-	if !strings.Contains(got, "400") || !strings.Contains(got, "--offset") {
+	if !statusLineIs(got, "400") || !strings.Contains(got, "--offset") {
 		t.Fatalf("the first unparseable numeric flag must be refused by name:\n%s", got)
 	}
 	_ = context.Background()

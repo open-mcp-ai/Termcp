@@ -45,7 +45,7 @@ func TestWindowArgumentTypesAreRefused(t *testing.T) {
 				args[k] = v
 			}
 			got := s.Term(context.Background(), "ls", args).Text()
-			if !strings.Contains(got, "400") {
+			if !statusLineIs(got, "400") {
 				t.Fatalf("a mistyped window value must be a 400:\n%s", got)
 			}
 			if !strings.Contains(got, tc.want) {
@@ -85,7 +85,7 @@ func TestWindowArgumentBoundsAreRefused(t *testing.T) {
 			args[k] = v
 		}
 		got := s.Term(context.Background(), "ls", args).Text()
-		if !strings.Contains(got, "400") || !strings.Contains(got, tc.want) {
+		if !statusLineIs(got, "400") || !strings.Contains(got, tc.want) {
 			t.Errorf("%v must be refused with %q:\n%s", tc.args, tc.want, got)
 		}
 	}
@@ -102,7 +102,7 @@ func TestWindowArgumentBoundsAreRefused(t *testing.T) {
 func TestALargeWindowIsHonouredNotRefused(t *testing.T) {
 	s := newTestServer(t)
 	got := s.Term(context.Background(), "ls", map[string]any{"cmd": "ls", "timeout": 99999}).Text()
-	if strings.Contains(got, "400") || strings.Contains(got, "timeout must be") {
+	if statusLineIs(got, "400") || strings.Contains(got, "timeout must be") {
 		t.Fatalf("a long wait is the caller's own risk to take:\n%s", got)
 	}
 }

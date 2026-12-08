@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,12 +107,84 @@ func TestAFoldedWindowDoesNotAdvanceTheReadCursor(t *testing.T) {
 		t.Fatalf("the fold does not name the bytes it withheld:\n%s", got)
 	}
 
-	after := termText(t, s, map[string]any{"cmd": "read " + h, "timeout": 3})
-	// The property is where the NEXT read starts: a withheld window must not move the
-	// cursor past it. Asserting on the body instead would be measuring ANSI stripping —
-	// this pty's banner is mostly escape sequences, so the rendered window is much
-	// shorter than its byte range and the two would be confused.
-	if !strings.Contains(after, "Content-Range: bytes 0-") {
-		t.Errorf("the folded window advanced the read cursor past bytes it never showed:\n%s", after)
+	// THE PROPERTY IS THE CURSOR, AND THE FOLD HEADER IS WHERE IT IS STATED.
+	//
+	// A folded reply shows nothing, so the cursor is the only thing that can carry the
+	// fact forward, and the header that names it is `Folded: bytes A-B of T; read
+	// --cursor A`. That A is the position the caller has to resume from, so it is the
+	// position the cursor must have stopped at.
+	//
+	// Asserting on the NEXT read's Content-Range measured something else. This pty's
+	// banner is mostly escape sequences, so the stripped window is empty, the next read
+	// is a 204, and a 204 carries `bytes */T` -- no start at all. The old assertion
+	// passed only while the fold did not cover the whole channel; once it did, a
+	// correct cursor was reported as a skipped window.
+	folded, ok := headerValue(t, got, "Folded")
+	if !ok {
+		t.Fatalf("a folded window must name what it withheld: %s", got)
 	}
+	want := foldedStart(folded)
+	if want < 0 {
+		t.Fatalf("the Folded header does not name a resume position: %q", folded)
+	}
+
+	// THE NEXT READ MUST NOT HAVE MOVED PAST IT, and the read that states a position is
+	// the one that returns bytes: `--raw` keeps the escape sequences the text path
+	// strips, so the window is not empty and its range is a real one.
+	after := termText(t, s, map[string]any{"cmd": "read " + h + " --raw", "timeout": 3})
+	start, ok := contentRangeStart(after)
+	if !ok {
+		t.Fatalf("the read after a fold reported no position, so the cursor cannot be checked: %s", after)
+	}
+	// NOT PAST IT. The cursor may legitimately stay where it was -- a fold hands over no
+	// bytes, so advancing it would turn a withheld window into a skipped one -- and it may
+	// legitimately sit at the fold's start. What it must never do is move beyond the first
+	// byte the caller has not seen, because that byte is then unreachable by the plain read
+	// the reply told the caller to use.
+	if start > want {
+		t.Errorf("the folded window advanced the read cursor past bytes it never showed: cursor is at %d, the withheld window starts at %d: %s",
+			start, want, after)
+	}
+}
+
+// foldedStart reads the resume position out of a `Folded` header.
+//
+// The header is `bytes A-B of T; read --cursor A`, so the first number IS the position
+// the caller is told to resume from -- the one the cursor must therefore have stopped at.
+// Returns -1 when the header does not have that shape.
+func foldedStart(folded string) int64 {
+	rest, ok := strings.CutPrefix(folded, "bytes ")
+	if !ok {
+		return -1
+	}
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return -1
+	}
+	n, err := strconv.ParseInt(rest[:dash], 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// contentRangeStart reads the first number out of `Content-Range: bytes A-B/T`.
+func contentRangeStart(reply string) (int64, bool) {
+	value := headerValueOr(reply, "Content-Range", "")
+	if value == "" {
+		return 0, false
+	}
+	rest, ok := strings.CutPrefix(value, "bytes ")
+	if !ok {
+		return 0, false
+	}
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(rest[:dash], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
