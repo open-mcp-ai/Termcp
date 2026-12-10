@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 新增
+
+- **stdio 桥成了可导入的包：`pkg/mcpbridge`。** 它原来整份在 `internal/` 下，只有 termcp 自己能用，
+  别的程序想嵌一份只能照着重写，而重写的版本通常少掉 SSE、keep-alive 与失败报告。现在
+  `mcpbridge.Run(ctx, Config{...})` 可以从任何模块导入，两种传输、探活、收尾都在里面；包只依赖
+  标准库。`Config.ReadyTimeout` 让调用方在端点还没接受连接时先等一会儿再转发第一条消息——宿主
+  同时拉起桥和实例时，那条 initialize 不会以 connection refused 收场。`Config.PresencePath` 让
+  keep-alive 去调用方实例真正当作「有活动」的那条路由（默认仍是 `/api/version`）。
+
 ### 修复
 
 - **连接对话框的字段恢复了各自的尺寸。** 弹窗的默认字段规则写成

@@ -8,6 +8,19 @@ import (
 	"strings"
 )
 
+// ViaDialer turns a profile name into a dialer whose connections leave from that
+// host, plus the release that ends the lease when the bridge does.
+//
+// The lease is held for the bridge's whole lifetime rather than per request: a
+// bridge issues many requests over one MCP session, and reacquiring per request
+// would pay a handshake each time to reach the same host.
+//
+// It is a function rather than the session manager so this package stays a relay
+// — what a profile means and how its connection is kept warm is not this
+// package's business. The embedder supplies it, which is also where the
+// dependency becomes visible in one line.
+type ViaDialer func(ctx context.Context, profile string) (dial func(network, addr string) (net.Conn, error), release func(), err error)
+
 // BuiltinCommand is the name a client execs to get Run in-process instead of a
 // process. The internal SSH server intercepts the name before any exec, so it
 // never reaches a PATH lookup: a caller that asks for it gets this relay, and

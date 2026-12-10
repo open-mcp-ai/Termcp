@@ -66,7 +66,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/jrpc"
 	"github.com/open-mcp-ai/termcp/internal/logansi"
 	mcpi "github.com/open-mcp-ai/termcp/internal/mcp"
-	"github.com/open-mcp-ai/termcp/internal/mcpbridge"
+	"github.com/open-mcp-ai/termcp/internal/mcpbuiltin"
 	"github.com/open-mcp-ai/termcp/internal/message"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
@@ -74,6 +74,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/storage"
 	"github.com/open-mcp-ai/termcp/internal/webui"
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/pkg/mcpbridge"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 )
 
@@ -427,7 +428,7 @@ func (s *Server) Start() error {
 		// `--via <profile>` needs the profile store and the session manager to
 		// answer "which machine does this connection leave from" (#233); it is a
 		// sync.Map insert, so late registration is safe.
-		mcpbridge.RegisterBuiltin(s.sshSrv, viaDialer(s.sessMgr, s.sshStore, s.cfg.NoInternal))
+		mcpbuiltin.Register(s.sshSrv, viaDialer(s.sessMgr, s.sshStore, s.cfg.NoInternal))
 	}
 
 	s.logSurfaces()

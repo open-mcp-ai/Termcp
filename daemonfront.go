@@ -14,8 +14,8 @@ import (
 	"github.com/open-mcp-ai/termcp/config"
 	"github.com/open-mcp-ai/termcp/internal/daemon"
 	mcpmod "github.com/open-mcp-ai/termcp/internal/mcp"
-	"github.com/open-mcp-ai/termcp/internal/mcpbridge"
 	"github.com/open-mcp-ai/termcp/internal/ns"
+	"github.com/open-mcp-ai/termcp/pkg/mcpbridge"
 )
 
 // runDaemonFront implements `daemon start`, `daemon stdio` and the stdio

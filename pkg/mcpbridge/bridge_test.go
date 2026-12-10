@@ -219,6 +219,36 @@ func TestRunRejectsEmptyURL(t *testing.T) {
 	}
 }
 
+// An instance that counts activity on a route other than /api/version — a
+// /health of its own — must be pinged there: a keep-alive that names the wrong
+// path is a bridge the countdown cannot see.
+func TestKeepAliveHonoursPresencePath(t *testing.T) {
+	srv := newEchoServer(t)
+	var hits atomic.Int64
+	mux := http.NewServeMux()
+	mux.Handle("/stream", mcp.NewStreamableHTTPServer(srv))
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	startBridge(t, Config{
+		URL:          ts.URL + "/stream",
+		KeepAlive:    30 * time.Millisecond,
+		PresencePath: "/health",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for hits.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := hits.Load(); got < 2 {
+		t.Fatalf("keep-alive pings never reached /health (hits=%d)", got)
+	}
+}
+
 // The full happy path against a real MCP peer: initialize (session id
 // capture), a 202 notification with no stdout output, tools/list and a tool
 // call — then stdin EOF shutting the bridge down cleanly.

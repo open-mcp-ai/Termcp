@@ -51,6 +51,16 @@ type Config struct {
 	// applied after the transport's own headers, so an explicit value wins.
 	Headers map[string]string
 
+	// ReadyTimeout, when > 0, is how long the bridge waits for the endpoint to
+	// accept a connection before it relays the first message. A stdio host spawns
+	// the bridge and the instance at the same moment and cannot order them, so
+	// without the wait the first message — always an initialize — dies of
+	// "connection refused" and takes the whole bridge with it. The wait ends on
+	// the first successful connection; the deadline only bounds how long a
+	// failure takes to report, and once it passes the bridge relays anyway and
+	// lets the first POST report what is wrong.
+	ReadyTimeout time.Duration
+
 	// KeepAlive, when > 0 on the streamable transport, is how often the bridge
 	// pings the instance while it has no MCP session yet. The bridge process
 	// itself is a client presence: an instance behind an idle countdown must
@@ -59,7 +69,17 @@ type Config struct {
 	// minted a session the listening GET stream is the presence and the pings
 	// stop. The SSE transport needs none — its event stream is opened before
 	// anything else.
+	//
+	// What the ping hits is PresencePath: an instance counts activity however it
+	// counts it, and termcp's own answer is GET /api/version on the endpoint's
+	// origin, which any client may call and which mints nothing.
 	KeepAlive time.Duration
+
+	// PresencePath is the keep-alive target's path, defaulting to "/api/version"
+	// (see KeepAlive). An embedder whose instance counts a different route as
+	// activity — /health, say — names it here instead of being pinged on a path
+	// that instance does not serve.
+	PresencePath string
 
 	// DialContext, when set, is the network dialer used for HTTP and SSE requests.
 	// Used when the endpoint is reached through a remote host's network via an
@@ -109,6 +129,9 @@ func Run(ctx context.Context, cfg Config) error {
 	b.errTok <- struct{}{}
 	wake := make(chan struct{})
 	b.pendingWake.Store(&wake)
+	if cfg.ReadyTimeout > 0 {
+		b.waitReachable()
+	}
 	if !cfg.SSE && cfg.KeepAlive > 0 {
 		go b.keepAliveLoop()
 	}
@@ -147,6 +170,73 @@ func (b *bridge) settle(readDone <-chan error) error {
 	b.cancel()  // stop in-flight POSTs and unblock the listening stream
 	b.cleanup() // streamable mode: best-effort session teardown over HTTP
 	return err
+}
+
+const (
+	// readyProbeTimeout bounds ONE dial while waiting for the endpoint. It is a
+	// hang detector, not a share of the wait: the probe returns the moment the
+	// endpoint answers.
+	readyProbeTimeout = 500 * time.Millisecond
+	readyPollEvery    = 100 * time.Millisecond
+)
+
+// waitReachable blocks until the endpoint's host accepts a connection, the
+// deadline passes, or the bridge is canceled. It is a poll with a deadline, not
+// a sleep: the first successful dial returns immediately, so a slow machine
+// costs extra iterations and nothing else.
+func (b *bridge) waitReachable() {
+	addr, ok := dialAddr(b.cfg.URL)
+	if !ok {
+		return
+	}
+	dial := b.cfg.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	deadline := time.Now().Add(b.cfg.ReadyTimeout)
+	warned := false
+	for {
+		probeCtx, cancel := context.WithTimeout(b.ctx, readyProbeTimeout)
+		conn, err := dial(probeCtx, "tcp", addr)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		if b.ctx.Err() != nil {
+			return
+		}
+		if !warned {
+			warned = true
+			b.errf("mcpbridge: waiting up to %s for %s to accept a connection", b.cfg.ReadyTimeout, addr)
+		}
+		if !time.Now().Before(deadline) {
+			b.errf("mcpbridge: %s has not accepted a connection within %s; relaying anyway", addr, b.cfg.ReadyTimeout)
+			return
+		}
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-time.After(readyPollEvery):
+		}
+	}
+}
+
+// dialAddr is the host:port a URL's requests go to, with the scheme's default
+// port when the URL names none.
+func dialAddr(rawURL string) (string, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	if u.Port() != "" {
+		return u.Host, true
+	}
+	port := "80"
+	if u.Scheme == "https" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port), true
 }
 
 type bridge struct {

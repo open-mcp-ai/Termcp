@@ -30,7 +30,7 @@
 
 ## 一、整体分层
 
-### 可被外部 import 的三层
+### 可被外部 import 的包
 
 仓库里有一个**对外契约层**，它在 `internal/` 之外，因此别的 Go 项目可以直接引用：
 
@@ -47,6 +47,24 @@ termcp/core     运行时装配：会话、shell、存储、转发、扩展、MC
 termcp/config   实例设置（Config），命令行与库调用共用同一份。
 根包 main      只剩 flag/env → Config → core.New 的装配。
 ```
+
+`pkg/` 下另有一组**单用途**包，各自把一件难做对的事封装一次，不拖 core 的会话与存储：
+
+```
+termcp/pkg/mcpbridge  stdio → MCP HTTP 中继：流式 HTTP 与 SSE 两种传输、
+                      会话建立前的 keep-alive 探活、SSE 回复按 id 记账后收尾。
+                      只依赖标准库，所以嵌入方不会连带编译 SSH 服务器。
+termcp/pkg/daemon    后台进程的生命周期：detach 启动、日志落盘、就绪探针、
+                      状态查询、跨平台停止。它不认识被拉起的服务做什么。
+termcp/pkg/detach    真正难移植的那一层：Unix 的 setsid、Windows 的
+                      DETACHED_PROCESS、kill(pid,0) 与 OpenProcess 的活性判断。
+termcp/pkg/api       线上形状：SessionStatus、shell 创建序的稳定排序、
+                      响应头的解析与拼装。存储与内存两侧靠它对齐。
+```
+
+`core` 本身仍在 `internal/` 之外，因此能被嵌入；但它的依赖穿过整个运行时，嵌入方拿到的
+是一整台实例。想要某一项能力而不想要整台实例，用上面这四个，它们的共同点可以机器检查：
+`go list -deps ./pkg/<name> | grep 'termcp/internal/'` 为空。
 
 `term` 与 `term/server` 分两层是有原因的：**它们回答不同的问题**。前者是"这行文本是什么意思"，
 后者是"怎么把它送到网络上"。一个只想加自己动词的调用方需要后者但不需要 core 的会话、

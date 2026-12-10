@@ -149,7 +149,7 @@ type Extension struct {
 	// /sse). It is the alternative to Command/Args: instead of a program to run,
 	// the template names a server to speak to, and the session
 	// carries the in-process relay rather than a process. The relay runs inside
-	// termcp (see internal/mcpbridge), so this needs no second binary on the
+	// termcp (see pkg/mcpbridge), so this needs no second binary on the
 	// target and no PATH lookup — the channel is the pipe, and termcp is both ends
 	// of it.
 	//

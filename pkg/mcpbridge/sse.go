@@ -1,11 +1,3 @@
-// Package mcpbridge relays MCP JSON-RPC messages between a stdio client and an
-// MCP HTTP endpoint: termcp's streamable-HTTP /stream (the default) or its SSE
-// transport (/sse), or any other MCP server speaking either one.
-//
-// It is deliberately a dumb relay: every stdin line is POSTed verbatim, every
-// reply is written to stdout verbatim, and no MCP semantics are interpreted —
-// the client sees exactly what the server answers. stdout therefore carries
-// nothing but MCP messages; diagnostics go to stderr.
 package mcpbridge
 
 import (

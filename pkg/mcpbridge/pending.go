@@ -1,11 +1,3 @@
-// Package mcpbridge relays MCP JSON-RPC messages between a stdio client and an
-// MCP HTTP endpoint: termcp's streamable-HTTP /stream (the default) or its SSE
-// transport (/sse), or any other MCP server speaking either one.
-//
-// It is deliberately a dumb relay: every stdin line is POSTed verbatim, every
-// reply is written to stdout verbatim, and no MCP semantics are interpreted —
-// the client sees exactly what the server answers. stdout therefore carries
-// nothing but MCP messages; diagnostics go to stderr.
 package mcpbridge
 
 import (
@@ -119,7 +111,7 @@ func requestID(msg []byte) json.RawMessage {
 func (b *bridge) keepAliveLoop() {
 	t := time.NewTicker(b.cfg.KeepAlive)
 	defer t.Stop()
-	target := presenceURL(b.cfg.URL)
+	target := presenceURL(b.cfg.URL, b.cfg.PresencePath)
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -146,14 +138,18 @@ func (b *bridge) keepAliveLoop() {
 	}
 }
 
-// presenceURL is the keep-alive target: the instance root's version endpoint,
-// a session-free GET that counts as ordinary activity for an idle countdown.
-func presenceURL(endpoint string) string {
+// presenceURL is the keep-alive target: the endpoint origin's presence path —
+// by default the version endpoint, a session-free GET that counts as ordinary
+// activity for an idle countdown.
+func presenceURL(endpoint, path string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return endpoint
 	}
-	u.Path, u.RawQuery, u.Fragment = "/api/version", "", ""
+	if path == "" {
+		path = "/api/version"
+	}
+	u.Path, u.RawQuery, u.Fragment = path, "", ""
 	return u.String()
 }
 
