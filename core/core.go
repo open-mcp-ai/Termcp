@@ -555,6 +555,18 @@ func (s *Server) Listen() error {
 		slog.Info("server stopped")
 		return nil
 	case <-s.stopCh:
+		// THE TRANSPORTS CLOSE BEFORE THE SOCKET IS DRAINED, and the order is the
+		// difference between a graceful stop and a five-second one. An SSE stream
+		// (/sse) or a streamable-HTTP GET (/stream) is a response body that stays open
+		// for as long as the client holds it, and http.Server.Shutdown waits for every
+		// active request. The only thing that ends one is the transport's own
+		// Shutdown, which lives in finish() — so draining first meant every stop with
+		// an MCP client attached sat out the whole deadline below before reaching the
+		// call that could end the request. Stop is idempotent: finish calls it again
+		// and finds nothing left.
+		if s.mcp != nil {
+			_ = s.mcp.Stop()
+		}
 		// Close does not wait for Listen, and an unaddressed http.Server is a
 		// listener. Without this the graceful stop is a no-op on the socket, the
 		// port stays claimed, and the process that only meant to embed termcp cannot

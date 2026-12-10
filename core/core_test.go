@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -338,6 +339,133 @@ func TestCloseReleasesThePort(t *testing.T) {
 		return
 	}
 	t.Fatalf("5 attempts could not keep a probed port long enough to test with: %v", lastErr)
+}
+
+// TestAnOpenSSEStreamDoesNotDelayShutdown separates a graceful stop from one that
+// pays the drain deadline.
+//
+// An SSE stream is a response body that never ends on its own, and
+// http.Server.Shutdown waits for every active request. The only thing that ends one
+// is the transport's own Shutdown — so when the transports closed after the drain
+// (inside finish), every Ctrl+C with an MCP client attached waited out the whole
+// five-second deadline before reaching the call that could end the request. The
+// assertion is the separation, not a duration: a graceful stop is milliseconds, and
+// three seconds is still nowhere near the deadline it must not pay.
+func TestAnOpenSSEStreamDoesNotDelayShutdown(t *testing.T) {
+	// PROBE-THEN-BIND IS A RACE, so the attempt is repeated rather than trusted,
+	// for the reason closeReleasesThePort spells out.
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err := anOpenSSEStreamDoesNotDelayShutdown(t); err != nil {
+			lastErr = err
+			continue
+		}
+		return
+	}
+	t.Fatalf("5 attempts could not keep a probed port long enough to test with: %v", lastErr)
+}
+
+func anOpenSSEStreamDoesNotDelayShutdown(t *testing.T) error {
+	t.Helper()
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("probing for a free port: %w", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Host = "127.0.0.1"
+	cfg.Port = port
+	cfg.Headless = true
+	srv, err := New(Options{Config: cfg, Version: "test"})
+	if err != nil {
+		return fmt.Errorf("New: %w", err)
+	}
+	defer srv.Close("test done")
+	if err := srv.Start(); err != nil {
+		return fmt.Errorf("Start: %w", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Listen() }()
+
+	// WAIT FOR THE SOCKET, not for a duration: the state is "connections are
+	// accepted", and the deadline only bounds how long a failure takes to report.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		conn, derr := net.Dial("tcp", srv.Addr())
+		if derr == nil {
+			conn.Close()
+			break
+		}
+		select {
+		case lerr := <-done:
+			return fmt.Errorf("Listen never bound %s: %w", srv.Addr(), lerr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("Listen never bound %s: %w", srv.Addr(), derr)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// The stream has to be ATTACHED, not merely requested: the endpoint event is
+	// what the transport emits once the session exists, and that session is the
+	// thing whose done channel ends the handler.
+	req, err := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/sse", nil)
+	if err != nil {
+		return fmt.Errorf("building the SSE request: %w", err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("opening the SSE stream: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("SSE stream answered %s, want 200", resp.Status)
+	}
+
+	attached := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		for {
+			line, rerr := br.ReadString('\n')
+			if rerr != nil {
+				attached <- fmt.Errorf("reading the SSE stream: %w", rerr)
+				return
+			}
+			if strings.HasPrefix(line, "event: endpoint") {
+				attached <- nil
+				return
+			}
+		}
+	}()
+	select {
+	case aerr := <-attached:
+		if aerr != nil {
+			return aerr
+		}
+	case <-time.After(30 * time.Second):
+		return fmt.Errorf("the SSE stream never announced its endpoint")
+	}
+
+	started := time.Now()
+	srv.Close("test done")
+	select {
+	case lerr := <-done:
+		if lerr != nil {
+			return fmt.Errorf("Listen returned %v, want nil after Close", lerr)
+		}
+	case <-time.After(30 * time.Second):
+		return fmt.Errorf("Close did not make Listen return")
+	}
+	if took := time.Since(started); took > 3*time.Second {
+		return fmt.Errorf("shutdown took %s with an SSE stream open; the transports have to close before the socket is drained, or every stop pays the drain deadline", took.Round(time.Millisecond))
+	}
+	return nil
 }
 
 // closeReleasesThePort is one attempt: bind a free port through an instance, close,

@@ -13,6 +13,10 @@
 
 ### 修复
 
+- **Ctrl+C 不再等五秒。** `/sse` 与 `/stream` 是永不自己结束的响应体，`http.Server.Shutdown` 会等每个活跃
+  请求结束，而唯一能让它们结束的 `mcp.Stop()` 原本排在排空之后——于是只要挂着 MCP 客户端，每次停止都要
+  坐满 5 秒超时才轮得到它。现在传输先关、再排空 socket，停止回到毫秒级；`TestAnOpenSSEStreamDoesNotDelayShutdown`
+  钉住这个顺序。
 - **连接对话框的字段恢复了各自的尺寸。** 弹窗的默认字段规则写成
   `input:not([type="checkbox"]):not([type="radio"])`，两个属性选择器把它抬到 (0,3,1)，压过了每条
   组件自己的规则：密码框拿不回 `4px 28px 4px 8px` 的内边距，长密码跑到眼睛按钮底下，而那个按钮
