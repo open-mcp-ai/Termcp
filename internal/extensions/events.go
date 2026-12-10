@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 	"log/slog"
+	"sort"
 )
 
 // syncNamed is the store's subscriber, and it only queues: it runs inside another
@@ -60,6 +61,29 @@ func (r *Reconciler) reviveTargets(ctx context.Context) {
 // at startup. Everything a periodic walk used to do now happens here, for the one
 // extension the event was about.
 func (r *Reconciler) Sync(ctx context.Context, name string) {
+	_, _ = r.syncName(ctx, name)
+}
+
+// applyOutcome is what one template's pass found, because the caller's real question
+// is "did it pick up my edit" — and "nothing rebuilt" and "everything rebuilt" are
+// the same word to a caller that only gets success.
+type applyOutcome int
+
+const (
+	applyUnchanged applyOutcome = iota
+	applyRebuilt
+	applyRemoved
+	applyBroken
+	// applyParked is a template that is disabled or stopped: nothing runs, so nothing was
+	// rebuilt and the document was not even compared. Calling that "unchanged" would say
+	// the file still reads the same, which is a thing nobody checked.
+	applyParked
+)
+
+// syncName is Sync with an answer: the same pass, reporting what it found instead of
+// returning nothing. `Sync` keeps the old shape for the run loop, which acts on the
+// extension regardless of what the answer would have said.
+func (r *Reconciler) syncName(ctx context.Context, name string) (applyOutcome, string) {
 	ext, err := r.store.Load(name)
 	if err != nil {
 		// A file that no longer exists is a delete; one that no longer validates is
@@ -73,10 +97,10 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 				st.recordFailure("target", "extension config is no longer valid: "+err.Error())
 			}
 			r.notifyChange(name)
-			return
+			return applyBroken, err.Error()
 		}
 		r.Forget(name)
-		return
+		return applyRemoved, ""
 	}
 	idleLimit, idleErr := ext.IdleTimeoutDuration()
 	if idleErr != nil {
@@ -87,9 +111,12 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 			st.recordFailure("target", idleErr.Error())
 		}
 		r.notifyChange(name)
-		return
+		return applyBroken, idleErr.Error()
 	}
 	targets := ext.EffectiveTargets()
+	// READ ONCE FOR THE WHOLE PASS, not once per target: the files beside the document
+	// belong to the extension, not to any one host it names.
+	dirPrint := r.store.DirPrint(name)
 	// A HOST THAT LEFT THE TEMPLATE TAKES ITS STATE WITH IT. Nothing else would ever
 	// mention it again: the status folds over the declared targets, so an orphan
 	// state would keep a connection open that no row accounts for.
@@ -104,6 +131,8 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 		r.dropState(st)
 	}
 
+	changed := false
+	active := false
 	for _, t := range targets {
 		view := forTarget(ext, t.Host)
 		st := r.stateFor(name, t.Host)
@@ -170,8 +199,9 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 		// chaining them with || was the bug — a template that moved groups short-circuited
 		// the fingerprint update, so the next pass saw a stale fingerprint, called it a
 		// change, and tore down the channel it had just built.
+		active = true
 		moved := st.setGroup(groupKey(&view))
-		differed := st.changed(&view)
+		differed := st.changed(&view, dirPrint)
 		if moved || differed {
 			// SAVING A TEMPLATE STOPS WHAT IT STARTED. A process running the old command
 			// is not what the file now describes, and leaving the two disagreeing means
@@ -185,6 +215,7 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 			st.mark(StatusUnavailable)
 			st.resetRetryBudget()
 			r.notifyChange(name)
+			changed = true
 		}
 
 		// The connection is not a caller's to hold: a channel belongs to the caller that
@@ -206,6 +237,120 @@ func (r *Reconciler) Sync(ctx context.Context, name string) {
 		st.setIdleLimit(idleLimit)
 		r.retryTargetNow(name, t.Host)
 	}
+	if changed {
+		return applyRebuilt, ""
+	}
+	if !active {
+		return applyParked, ""
+	}
+	return applyUnchanged, ""
+}
+
+// A broken template is named with the reason it stopped validating, because a report
+// that says only "2 broken" leaves the reader to hunt for which two and why.
+type BrokenTemplate struct {
+	Name   string
+	Reason string
+}
+
+// ApplyReport is `apply ext` answering name by name. A single `success: true` cannot:
+// a rebuilt template and an unchanged one would say the same word, and the caller's
+// actual question is which of the two happened.
+type ApplyReport struct {
+	Rebuilt   []string
+	Unchanged []string
+	Parked    []string
+	Removed   []string
+	Broken    []BrokenTemplate
+}
+
+// Empty says this pass found nothing to talk about: no templates on disk at all, which
+// is a different sentence from "every template already matched".
+func (rep ApplyReport) Empty() bool {
+	return len(rep.Rebuilt) == 0 && len(rep.Unchanged) == 0 && len(rep.Parked) == 0 &&
+		len(rep.Removed) == 0 && len(rep.Broken) == 0
+}
+
+// ApplyOne re-reads one extension and says whether anything moved — the document, or the
+// files beside it.
+//
+// IT IS NOT CONDITIONAL ON A BELIEF. A caller that re-reads only when it already thinks
+// something is waiting cannot notice the case the directory is in the fingerprint for: a
+// script replaced by a git pull, where no document moved. The read costs a ReadDir, and it
+// rebuilds only when something actually differs.
+func (r *Reconciler) ApplyOne(ctx context.Context, name string) (bool, error) {
+	if _, err := r.store.Load(name); err != nil {
+		return false, err
+	}
+	outcome, _ := r.syncName(ctx, name)
+	return outcome == applyRebuilt, nil
+}
+
+// ApplyAll makes the runtime match the whole store: a template that changed is rebuilt,
+// one that arrived is brought up, one that left the disk is forgotten.
+//
+// A STOP IS NOT A CHANGE, and this is where that shows. Naming one extension is a
+// statement about THAT extension, so RetryTarget clears its stop; naming none is a
+// statement about the store, so an extension somebody stopped or disabled stays where
+// they put it. Only an ask starts a run, and "make everything match the files" is not
+// an ask about any one of them.
+//
+// A TEMPLATE THAT LEFT THE DISK IS FOUND HERE AND NOWHERE ELSE. `Forget` is reachable
+// only from a pass over a name, the store no longer lists a name it does not have, and
+// status folds over the store — so a directory deleted by hand kept its process running
+// with nothing left to mention it. The walk below starts from the names this instance
+// still holds state for, which is what closes that.
+func (r *Reconciler) ApplyAll(ctx context.Context) (ApplyReport, error) {
+	names, err := r.store.List()
+	if err != nil {
+		// The store could not be read, which is NOT "everything was deleted": forgetting
+		// every extension because a directory did not open would close what is running.
+		return ApplyReport{}, err
+	}
+	var rep ApplyReport
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		seen[name] = true
+		switch outcome, reason := r.syncName(ctx, name); outcome {
+		case applyRebuilt:
+			rep.Rebuilt = append(rep.Rebuilt, name)
+		case applyUnchanged:
+			rep.Unchanged = append(rep.Unchanged, name)
+		case applyParked:
+			rep.Parked = append(rep.Parked, name)
+		case applyRemoved:
+			rep.Removed = append(rep.Removed, name)
+		case applyBroken:
+			rep.Broken = append(rep.Broken, BrokenTemplate{Name: name, Reason: reason})
+		}
+	}
+	for _, name := range r.namesWithState() {
+		if seen[name] {
+			continue
+		}
+		r.Forget(name)
+		rep.Removed = append(rep.Removed, name)
+	}
+	return rep, nil
+}
+
+// namesWithState lists every extension this instance still holds state for, whatever the
+// store says today. It is the other half of a walk that starts from the store: the names
+// on disk say what should exist, these say what still believes it does.
+func (r *Reconciler) namesWithState() []string {
+	seen := make(map[string]bool)
+	r.states.Range(func(_, v any) bool {
+		if st, ok := v.(*extState); ok {
+			seen[st.name()] = true
+		}
+		return true
+	})
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // statesOfName returns every state filed under one extension name, whatever

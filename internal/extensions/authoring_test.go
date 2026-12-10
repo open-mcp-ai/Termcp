@@ -95,12 +95,12 @@ func TestStateChangeDetectsBothReadings(t *testing.T) {
 
 	// First sight: the group is set and the template is recorded.
 	st.setGroup(groupKey(&ext))
-	if !st.changed(&ext) {
+	if !st.changed(&ext, "") {
 		t.Fatal("the first walk should see the template as new")
 	}
 
 	// Nothing changed: neither reading fires.
-	if st.setGroup(groupKey(&ext)) || st.changed(&ext) {
+	if st.setGroup(groupKey(&ext)) || st.changed(&ext, "") {
 		t.Fatal("an unchanged template must not read as a change")
 	}
 
@@ -108,11 +108,11 @@ func TestStateChangeDetectsBothReadings(t *testing.T) {
 	// this walk, so the fingerprint is updated here rather than on the next one.
 	ext.Paths = []string{"/srv/"}
 	moved := st.setGroup(groupKey(&ext))
-	differed := st.changed(&ext)
+	differed := st.changed(&ext, "")
 	if !moved || !differed {
 		t.Fatalf("moving groups and editing a template are independent: moved=%v differed=%v", moved, differed)
 	}
-	if st.changed(&ext) {
+	if st.changed(&ext, "") {
 		t.Error("the fingerprint must have been recorded on the walk that saw the change")
 	}
 }

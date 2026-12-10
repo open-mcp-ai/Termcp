@@ -16,8 +16,8 @@ import (
 // arrives by editor, by git pull, by scp, by `write <session> file ext:<name>/config.toml`
 // — and none of those raise one. The row for such a template used to read `probing`,
 // which promises that an attempt is in flight. Nothing was in flight and nothing was
-// coming, so the word was false forever, and there was no directive that could ask for a
-// reconcile because `apply` is a flag on `edit ext`.
+// coming, so the word was false forever — the only directive that could ask for a reconcile
+// was `edit ext <name> --apply`, and it needed the name to already be known.
 //
 // THE READ THAT FINDS THE GAP CLOSES IT, which is the same shape as reapEnded: no timer,
 // no directory watch, no periodic walk. This test writes a file behind the store's back

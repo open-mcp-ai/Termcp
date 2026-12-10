@@ -222,15 +222,17 @@ func TestATargetedEditChangesOnePlaceAndKeepsTheRest(t *testing.T) {
 // TestAnExtensionFlagOnAHostIsRefusedRatherThanDropped closes the other half of the same
 // door.
 //
-// --template, --values, --old-text, --new-text and --apply are declared on create/edit,
-// which also cover host and alias. A host handler reads none of them, so `edit host x
-// --template @f.toml` used to parse, save the host, and answer 200 — the flag had no
-// effect and nothing said so. That is the exact shape of the bug the extension rewrite
-// removed on the ext side, one kind over.
+// --template, --values, --old-text and --new-text are declared on create/edit, which also
+// cover host and alias. A host handler reads none of them, so `edit host x --template
+// @f.toml` used to parse, save the host, and answer 200 — the flag had no effect and
+// nothing said so. That is the exact shape of the bug the extension rewrite removed on
+// the ext side, one kind over. (--apply used to be in this list and is a verb now, so it
+// is refused as a retired flag rather than as an extension flag — see
+// TestAnApplyAndAnEditAreTwoCalls.)
 func TestAnExtensionFlagOnAHostIsRefusedRatherThanDropped(t *testing.T) {
 	s := newExtensionTestServer(t)
 
-	for _, flag := range []string{"--template @x.toml", "--values $F", "--old-text a --new-text b", "--apply"} {
+	for _, flag := range []string{"--template @x.toml", "--values $F", "--old-text a --new-text b"} {
 		// The vars travel only where the line names them: a value nothing references is
 		// refused at the entrance, which would hide the flag refusal behind a different one.
 		call := map[string]any{"cmd": "edit host nosuchhost " + flag}
@@ -377,7 +379,7 @@ func TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold(t *testing.T) {
 	if !strings.Contains(first, "pending_change") {
 		t.Fatalf("the document moved and the reply does not say so:\n%s", first)
 	}
-	if !strings.Contains(first, "--apply") {
+	if !strings.Contains(first, "apply ext") {
 		t.Errorf("the reply notices the change but does not name the way to apply it:\n%s", first)
 	}
 
@@ -389,19 +391,19 @@ func TestAFileWriteIsNoticedEvenThoughTheStoreWasNotTold(t *testing.T) {
 			"would think it had been applied:\n%s", second)
 	}
 
-	// AND --apply CLEARS IT, saying which of the two things happened.
-	applied := termText(t, s, map[string]any{"cmd": "edit ext live --apply"})
-	if !strings.Contains(applied, "had changed") {
-		t.Errorf("--apply did not say it picked up the change:\n%s", applied)
+	// AND apply ext CLEARS IT, saying which of the two things happened.
+	applied := termText(t, s, map[string]any{"cmd": "apply ext live"})
+	if !strings.Contains(applied, "something had changed") {
+		t.Errorf("apply ext did not say it picked up the change:\n%s", applied)
 	}
 	if after := termText(t, s, map[string]any{"cmd": "get ext live"}); strings.Contains(after, "pending_change") {
-		t.Errorf("--apply did not clear the pending state:\n%s", after)
+		t.Errorf("apply ext did not clear the pending state:\n%s", after)
 	}
 
 	// APPLYING AGAIN SAYS THE OTHER THING, because "nothing rebuilt" and "everything
 	// rebuilt" are the two answers `success: true` cannot tell apart.
-	again := termText(t, s, map[string]any{"cmd": "edit ext live --apply"})
+	again := termText(t, s, map[string]any{"cmd": "apply ext live"})
 	if !strings.Contains(again, "nothing was rebuilt") {
-		t.Errorf("a second --apply did not say the document was already current:\n%s", again)
+		t.Errorf("a second apply ext did not say the document was already current:\n%s", again)
 	}
 }

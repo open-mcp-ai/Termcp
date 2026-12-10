@@ -80,6 +80,9 @@ var flagSummaries = map[string]map[string]string{
 	// as migrated is what makes `help create` print a table instead of a bare name list.
 	"create": {},
 	"edit":   {},
+	// apply has NO flags at all — its two forms differ by naming an extension or not —
+	// so the table is empty on purpose, which is not the same as not migrated yet.
+	"apply": {},
 	// write's own table. It holds --verify because that is the verb that accepts it: the
 	// line lived under `read`, where a caller looking for "did my bytes land" would never
 	// find it and `help read` advertised a flag it refuses.
@@ -168,7 +171,8 @@ var sharedFlagSummaries = map[string]string{
 	"mode":     "pipe (a program), pty (a terminal), or a template's own shape",
 	"template": "the TOML a repository ships, holes and all; --values fills them",
 	"values":   "JSON that fills the template's holes; replacing the template keeps them",
-	"apply":    "edit ext: re-read the document and make reality match it (valueless)",
+	// --apply IS GONE with the verb it became: `apply ext [<name>]`. A flag summary for a flag
+	// no verb accepts is a description of something that cannot be typed.
 	"old-text": "edit ext: the text to find in the document; must match EXACTLY once, or nothing is written",
 	"new-text": "edit ext: what --old-text becomes; an empty value deletes the match",
 	// the file shapes
@@ -207,6 +211,8 @@ var summaryExamples = map[string]string{
 	"rm":     "rm a1f3 --dry-run                            # what would be erased; drop the flag to do it",
 	"create": "create host prod --host 10.0.0.5 --user deploy   # a saved profile",
 	"edit":   "edit host prod --port 2222                    # change one field",
+	"apply": "apply ext                              # every template: rebuild what moved, forget what left\n" +
+		"apply ext myserver                      # one template, and that one is asked to come up again",
 	"help":   "help run --all                               # the whole page for one verb",
 	"notify": `notify --level warn "deploy needs a key"      # reach the human in the Web UI`,
 	"reader": "reader a1f3:1 --register                      # a cursor from now, no replay",

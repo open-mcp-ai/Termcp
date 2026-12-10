@@ -199,7 +199,7 @@ func ForbiddenToolOn(toolName, extName, capID string) string {
 	return "tool " + toolName + what + " is not permitted on this session: it is an extension session whose capability list does not include it.\n" +
 		"Next: `get ext " + who + " --all` says what it does allow (and whether its allow is an empty list, which permits nothing). " +
 		"To change it: `get ext " + who + " --template`, add `" + capIDOr(capID, toolName) + "` to its allow, " +
-		"`edit ext " + who + " --template $F`, then `edit ext " + who + " --apply` so the running extension matches the file. " +
+		"`edit ext " + who + " --template $F`, then `apply ext " + who + "` so the running extension matches the file. " +
 		"A missing allow key is not the cause: an extension with no allow key gets the narrow set its shape implies, " +
 		"so the list you are reading was either made narrower by hand or derived from that shape."
 }

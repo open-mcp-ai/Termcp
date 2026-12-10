@@ -56,6 +56,10 @@ type extStateData struct {
 	readyAt     time.Time // earliest moment a retry may run
 	autoRetry   bool      // the automatic budget is unspent; false once it is
 	fingerprint string    // last template applied; a change rebuilds what it holds
+	// dirPrint is the files beside config.toml at the same moment, so a script the command
+	// runs is part of "has anything changed" even though no document names it. Empty means
+	// nothing has been applied yet, the same rule as fingerprint.
+	dirPrint string
 
 	// Lazy and the two fields under it are the on-demand half (issue #183): lazy
 	// says the reconciler never starts this extension by itself, idleLimit is the
@@ -269,17 +273,23 @@ func (st *extState) renewSession(sessionID string) bool {
 // extension holds — its channel and its tunnels — without touching the connection
 // it shares, which is deliberately coarse: deciding which fields are cosmetic is
 // how a live channel drifts from its template.
-func (st *extState) changed(ext *Extension) bool {
+//
+// IT ANSWERS FOR THE FILES BESIDE THE TEMPLATE TOO (dirPrint). A program's identity is not
+// only the command line in config.toml: a git pull replaces the script, and nothing in the
+// document moves when it does. A caller that cannot pay for a directory read passes "" and
+// gets the document-only answer.
+func (st *extState) changed(ext *Extension, dirPrint string) bool {
 	fp := fingerprint(ext)
 	// ONE CAS, NOT CHECK-THEN-SET: two callers that saw the same old fingerprint
 	// would both report a change and rebuild twice.
 	for {
 		cur := st.load()
-		if cur.fingerprint == fp {
+		if cur.fingerprint == fp && (dirPrint == "" || cur.dirPrint == dirPrint) {
 			return false
 		}
 		next := *cur
 		next.fingerprint = fp
+		next.dirPrint = dirPrint
 		if st.data.CompareAndSwap(cur, &next) {
 			return true
 		}
@@ -296,9 +306,19 @@ func (st *extState) changed(ext *Extension) bool {
 //
 // AN EMPTY FINGERPRINT MEANS NOTHING HAS BEEN APPLIED YET, so there is nothing pending —
 // an extension that has never started has no old configuration to be out of date with.
-func (st *extState) pending(ext *Extension) bool {
+//
+// THE SAME RULE GUARDS dirPrint: an empty record is "nothing applied yet", not "the
+// directory changed", or every extension would look pending right after a restart. A
+// caller that passes "" asks about the document alone, which is what a per-frame read does.
+func (st *extState) pending(ext *Extension, dirPrint string) bool {
 	cur := st.load()
-	return cur.fingerprint != "" && cur.fingerprint != fingerprint(ext)
+	if cur.fingerprint == "" {
+		return false
+	}
+	if cur.fingerprint != fingerprint(ext) {
+		return true
+	}
+	return dirPrint != "" && cur.dirPrint != "" && cur.dirPrint != dirPrint
 }
 
 // fingerprint summarizes the template as a comparable string. The target and the

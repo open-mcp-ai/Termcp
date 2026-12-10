@@ -1314,6 +1314,12 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if held := reviewPendingFrom(res); held != nil {
 		return held.slot(stmt.Path)
 	}
+	if action == "apply" {
+		// A REPORT, NOT A DOCUMENT. Every other branch here unpacks a map and renders it
+		// through compactDocument; this reply is the prose paragraph plus the four lists,
+		// and the map reader would find nothing to unpack in it and answer empty.
+		return generatedSlot(stmt, win, toolResultText(res))
+	}
 	if action == "list" {
 		if boolFlag(stmt, "json") {
 			// THE TABLE IS FOR READING, AND ITS COLUMNS ARE NOT SPLITTABLE. The handle column
@@ -1547,7 +1553,7 @@ func extensionCapability(action string) (string, bool) {
 		return capability.ExtSet, true
 	case "delete":
 		return capability.ExtDelete, true
-	case "retry", "restart":
+	case "retry", "restart", "apply":
 		return capability.ExtRetry, true
 	case "use":
 		// Starting an extension is the way to reach it, so the capability that

@@ -23,7 +23,7 @@ import (
 // restart is retry's other name, and the one a caller looks for: the action rebuilds
 // a session, which is what "restart" means and what "retry" only implies. Both are
 // accepted so neither entrance has to know which word the other one chose.
-var extensionActions = []string{"list", "get", "use", "release", "create", "update", "set", "delete", "retry", "restart"}
+var extensionActions = []string{"list", "get", "use", "release", "create", "update", "set", "delete", "retry", "restart", "apply"}
 
 // handleExtensionOps is the whole extension surface in one tool, after the
 // ssh_config pattern: an agent lists, reads one template's detail (including
@@ -55,6 +55,8 @@ func (s *Server) handleExtensionOps(ctx context.Context, request mcp.CallToolReq
 		return s.handleExtensionDelete(ctx, request)
 	case "retry", "restart":
 		return s.handleExtensionRetry(ctx, request)
+	case "apply":
+		return s.handleExtensionApply(ctx, request)
 	default:
 		return toolError(CodeInvalidArgument, "action must be one of %s", strings.Join(extensionActions, ", ")), nil
 	}
@@ -537,6 +539,120 @@ func (s *Server) handleExtensionRetry(ctx context.Context, request mcp.CallToolR
 	return successResult(), nil
 }
 
+// handleExtensionApply makes what is running match what is on disk.
+//
+// WITH A NAME it is the retry pass asked a different first question: the document is
+// re-read when something is waiting, the target is retried, and the answer says which of
+// those happened. `success: true` cannot say it — "the file had moved and what it holds
+// was rebuilt from it" and "it already said this, so nothing happened" are the same word
+// to it, and telling them apart is what the caller asked.
+//
+// WITHOUT ONE it walks the store, and that pass has no other door. A template that
+// arrived is brought up, one that changed is rebuilt, and one whose directory was deleted
+// is FORGOTTEN — the last of those is a defect this closes: Forget is reachable only from
+// a pass over a name, the store stops listing a name it does not have, and status folds
+// over the store, so a directory removed by hand left its process running with nothing
+// left to mention it.
+func (s *Server) handleExtensionApply(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	name := strings.TrimSpace(getString(request.GetArguments(), "name", ""))
+	if name == "" {
+		return s.applyEveryExtension(ctx)
+	}
+	if _, err := s.extensions.Store().Load(name); err != nil {
+		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+	}
+	// WHAT IT DID, FROM THE WALK ITSELF. Asking the status first would answer about the
+	// document alone, and miss the case the directory fingerprint is there for: a script
+	// replaced in place, where no document moved and the extension still has to restart.
+	rebuilt, err := s.extensions.ApplyOne(ctx, name)
+	if err != nil {
+		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+	}
+	if err := s.extensions.RetryTarget(name, strings.TrimSpace(getString(request.GetArguments(), "target", ""))); err != nil {
+		return toolError(CodeOperationFailed, "applying extension %q: %s", name, err), nil
+	}
+	return mcp.NewToolResultText(applyNote(rebuilt) + `{"success":true}`), nil
+}
+
+// applyEveryExtension is `apply ext` with no name: one pass over everything on disk.
+func (s *Server) applyEveryExtension(ctx context.Context) (*mcp.CallToolResult, error) {
+	rep, err := s.extensions.ApplyAll(ctx)
+	if err != nil {
+		return toolError(CodeOperationFailed, "re-reading the extension templates: %s", err), nil
+	}
+	broken := rep.Broken
+	if broken == nil {
+		broken = []extensions.BrokenTemplate{}
+	}
+	doc := map[string]any{
+		"success":   true,
+		"rebuilt":   namesOrNone(rep.Rebuilt),
+		"unchanged": namesOrNone(rep.Unchanged),
+		"parked":    namesOrNone(rep.Parked),
+		"removed":   namesOrNone(rep.Removed),
+		"broken":    broken,
+	}
+	b, mErr := json.Marshal(doc)
+	if mErr != nil {
+		return toolError(CodeOperationFailed, "encoding the report: %s", mErr), nil
+	}
+	return mcp.NewToolResultText(applyAllNote(rep) + string(b)), nil
+}
+
+// applyNote is what `apply ext <name>` says about what it just did. `success: true`
+// cannot answer "did it pick up my change": it is the same word for "the document had
+// moved and the extension was rebuilt from it" and "the document was already what it
+// is". Which one it was is known before the call, so it is stated rather than implied.
+func applyNote(rebuilt bool) string {
+	if rebuilt {
+		return "applied: something had changed since this extension was brought up — its config.toml, " +
+			"or a file beside it like the script its command runs — so it was read again from disk " +
+			"and what it holds was rebuilt from that.\n\n"
+	}
+	return "applied: nothing it can see had changed, so nothing was rebuilt. (A change that does not " +
+		"affect behaviour — a comment, a key reordered — is this answer too. The comparison covers " +
+		"this extension's own directory, so a file its command reads from somewhere else is not " +
+		"part of it.)\n\n"
+}
+
+// namesOrNone keeps an empty group an empty LIST rather than null: a caller reading the
+// JSON counts these, and "there were none" and "this field does not apply" are different
+// answers.
+func namesOrNone(names []string) []string {
+	if names == nil {
+		return []string{}
+	}
+	return names
+}
+
+// applyAllNote is what `apply ext` says: one line per group, in the order a reader scans
+// for — what was rebuilt, what did not move, what left the disk, what is broken. A count
+// alone would not answer "which", and the names are the answer.
+func applyAllNote(rep extensions.ApplyReport) string {
+	if rep.Empty() {
+		return "applied: there are no extension templates on disk, so there was nothing to apply. " +
+			"`create ext <name> --template @config.toml` writes one.\n\n"
+	}
+	var b strings.Builder
+	b.WriteString("applied: every template on disk was read, and what runs matches it now.\n")
+	applyGroup(&b, "rebuilt", rep.Rebuilt, "something on disk said otherwise — the file, or a file beside it — so what it held was rebuilt")
+	applyGroup(&b, "unchanged", rep.Unchanged, "nothing on disk had moved, so nothing was rebuilt")
+	applyGroup(&b, "parked", rep.Parked, "disabled or stopped, so nothing runs to rebuild")
+	applyGroup(&b, "removed", rep.Removed, "gone from disk, so its channels and state were dropped")
+	for _, broken := range rep.Broken {
+		fmt.Fprintf(&b, "  %-9s %s — %s\n", "broken:", broken.Name, broken.Reason)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func applyGroup(b *strings.Builder, label string, names []string, why string) {
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "  %-9s %s  (%s)\n", label+":", strings.Join(names, ", "), why)
+}
+
 /* The authoring layer — ApplyArgs, SaveTemplate, ParseForwardDecls — lives in
    internal/extensions now, so the WebUI's create/update routes apply an author's
    arguments through the same code this tool does. A rule for what makes a
@@ -706,7 +822,7 @@ func (s *Server) extensionRuntimeFields(entry map[string]any, st extensions.Stat
 		// be assembling a change across several writes. What is not acceptable is silence.
 		entry["pending_change"] = true
 		entry["next"] = "config.toml has changed since this extension was brought up, and the running " +
-			"one is still the old template. `edit ext " + name + " --apply` re-reads it and rebuilds only " +
+			"one is still the old template. `apply ext " + name + "` re-reads it and rebuilds only " +
 			"if the change is real. (`edit ext " + name + " --old-text` makes the change and the " +
 			"notification in one call, so it never lands here.)"
 	}
@@ -792,7 +908,7 @@ func retryIn(nextRetryMs int64) string {
 		// single-tool build does not expose (`tools/list` answers `term` alone), so a
 		// caller that followed the instruction had nothing to pass it to. The DSL
 		// spelling is the one that works from the tool a caller actually has.
-		return "none scheduled; `edit ext <name> --apply` retries it by hand"
+		return "none scheduled; `apply ext <name>` retries it by hand"
 	}
 	if d := time.Until(time.UnixMilli(nextRetryMs)); d > 0 {
 		return "in " + d.Round(time.Second).String()

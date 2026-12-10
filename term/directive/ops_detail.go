@@ -38,7 +38,7 @@ import ()
 //
 // So it is kept to one short entry per node, on purpose. An entry that grew into a
 // paragraph would be the signal that the node needs a verb of its own — which is
-// what #181 turned out to be, and why `edit ext <name> --apply` now exists.
+// what #181 turned out to be, and why `apply ext` now exists.
 var nodeNotes = map[string]string{
 	"ext": `An extension is a PINNED, CAPABILITY-TRIMMED session that stays warm: saved
 configuration plus a process, not a plugin you write code against.
@@ -48,7 +48,7 @@ THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
   create ext <name> --template @config.toml    write it; --values fills the document's holes
   get ext <name> --template                    read it back, byte for byte
   edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
-  edit ext <name> --apply                      re-read it, rebuild only if something changed
+  apply ext <name>                             re-read it, rebuild only if something changed
 
 ext <name> IS THE SAVED ONE; ext:<name> IS THE RUNNING ONE. The colon form is a stable
 address, so it survives a restart (the handle ` + "`open ext`" + ` prints does not):
@@ -96,8 +96,9 @@ forward tunnel are not implied by any shape. Add what you need.
 ` + "`help capability`" + ` is the vocabulary and ` + "`get ext <name> --all`" + ` is one instance's own manual.
 
 The process holds the script it started with, so a target whose script was updated in
-place — a git pull changes the file and not the template — needs --apply before the new
-code can run. Nothing else would notice.`,
+place — a git pull changes the file and not the template — needs apply ext <name> before
+the new code can run. Nothing else would notice, which is why the comparison behind that
+verb covers the files beside config.toml and not only the document.`,
 
 	"peer": `A peer is a conversation with another protocol, mounted on a session and reached
 through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.
@@ -366,30 +367,50 @@ var ops = []Op{
 		Valueless: []string{"trust-unknown-host", "default-approval"},
 		RestValue: nil,
 		Usage:     "create host|ext|alias <name> [flags]   |   create <session> file <path> [--target <path-it-points-at> [--op link]]",
-		Detail:    createDetail + "\n\n" + hostFileFormat},
-	{Name: "edit", Kind: KindFlags, Target: true,
+		Detail:    createDetail + "\n\n" + hostFileFormat}, {Name: "edit", Kind: KindFlags, Target: true,
 		Kinds: []string{"host", "ext", "alias"},
 		// THE SAME RULE AS create: an extension is edited by sending its document back, so
-		// none of its fields has a flag. --apply survives because it is the one action that
-		// is NOT a configuration change — it re-reads the document and makes reality match
-		// it, and a document cannot say that about itself.
+		// none of its fields has a flag. --apply used to be the exception, because it is not
+		// a configuration change — it re-reads the document and makes reality match it. It
+		// is `apply ext <name>` now: a flag that has to refuse every other flag is saying it
+		// belongs to a verb of its own.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
 			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
-			"target", "apply", "template", "values:json=object", "old-text", "new-text"},
-		Valueless: []string{"trust-unknown-host", "default-approval", "apply"},
-		// --restart DESCRIBED THE MECHANISM, NOT THE INTENT. It re-reads the document and
-		// makes reality match it — a no-op when nothing moved, a rebuild when something did
-		// — which is "apply", and the old name sent a caller looking for a kill-and-start
-		// that this is not.
+			"target", "template", "values:json=object", "old-text", "new-text"},
+		Valueless: []string{"trust-unknown-host", "default-approval"},
+		// --restart AND --apply BOTH DESCRIBED THE MECHANISM, NOT THE INTENT, and both are
+		// `apply ext` now: re-read the document and make reality match it — a no-op when
+		// nothing moved, a rebuild when something did. A flag that has to refuse every
+		// other flag to stay honest is a verb asking to be its own word.
 		RetiredFlags: map[string]string{
-			"restart": "--restart is --apply. Same thing, named for what it does: re-read the document and make" +
+			"restart": "--restart is `apply ext <name>`. Same thing, named for what it does: re-read the document and make" +
 				" reality match it, which rebuilds only if something changed.",
+			"apply": "--apply is `apply ext <name>`. It was never an edit — it re-reads the document and changes" +
+				" nothing — so it has a verb of its own, and `apply ext` with no name does every template.",
 		},
 		RestValue: nil,
 		Usage:     "edit host|ext|alias <name> [flags]",
 		Detail:    editDetail},
+
+	// APPLY IS NOT AN EDIT, and that is the whole reason it is a verb. It re-reads what is
+	// on disk and makes the runtime match it: a template that moved is rebuilt, one that
+	// arrived is brought up, one that left the disk is forgotten.
+	//
+	// THE NAME IS OPTIONAL AND IT MEANS SOMETHING. With one it is an ask about that
+	// extension — retried, so a Stop is cleared and a lazy one is started. With none it is a
+	// statement about the store, and a stopped or disabled extension stays where a person
+	// put it.
+	//
+	// IT IS NOT CALLED reload. A daemon's "reload" promises a re-read that does NOT
+	// interrupt; this one rebuilds the process whenever the template moved, so the word
+	// would promise the opposite of what happens.
+	{Name: "apply", Kind: KindFlags, Target: true,
+		Kinds:     []string{"ext"},
+		RestValue: nil,
+		Usage:     "apply ext [<name>]",
+		Detail:    applyDetail},
 
 	// --- no resource ---
 
@@ -1620,7 +1641,7 @@ whatever the author keeps beside them — and the rest of the path is relative t
 resolves where every other path is settled, before the session's whitelist sees it, so a
 rule written for the real path admits it. A directory target lists; a file target reads,
 writes or replaces one place in it. Changing config.toml THIS way does not tell the
-reconciler, because the store was not the writer: follow it with edit ext <name> --apply
+reconciler, because the store was not the writer: follow it with apply ext <name>
 to make a running extension read it again. edit ext <name> --old-text does both.
 
 The preferred spelling is forward slashes with the leading slash:
@@ -1731,28 +1752,56 @@ delete exists only for the composite form, rm host|ext|alias.
 
 Same gate as create: without --mcp-manage-ssh-configs a host write is refused 403.
 
---apply RE-READS THE DOCUMENT AND MAKES THE RUNTIME MATCH IT, and it is the only thing here
-that is not itself a configuration change. An edit rebuilds too, but only when it changes
-the TEMPLATE: the reconciler compares a fingerprint, so a document that reads the same
-builds the same thing and nothing happens. The case that leaves is the one where the
-document is the same and the FILE it names is not — a git pull in a clone, a redeploy — and
-then the process is still running the script it started with:
+AN EDIT ALSO REBUILDS, BUT ONLY WHEN IT CHANGES THE TEMPLATE: the reconciler compares a
+fingerprint, so a document that reads the same builds the same thing and nothing happens.
+For the case that leaves — the document is the same and the FILE it names is not — see
+"help apply": apply ext myserver. `
 
-  edit ext myserver --apply
+const applyDetail = `Make what runs match what is on disk.
 
-IT IS ALSO THE DOOR FOR A CHANGE THAT DID NOT GO THROUGH termcp. Writing the file over
-SFTP (write <session> file ext:<name>/config.toml, see "help write") or editing it on disk
-both happen without the store knowing, so the running extension keeps the old document;
---apply is how that becomes real, and "get ext <name>" reports pending_change when that is
-the situation.
+  apply ext              every template: changed ones rebuilt, new ones brought up,
+                         ones that left the disk forgotten
+  apply ext myserver     one template, and that one is retried
 
-The old name was --restart, and it is migrated with a sentence rather than silently
-accepted: it described the mechanism (find the process, kill it, start it) instead of the
-intent. --retry was never a flag; the reconciler's action is called retry internally.
+IT IS NOT AN EDIT, WHICH IS WHY IT IS NOT A FLAG ON edit. It re-reads the document and
+makes reality match it; a template that reads the same builds the same thing and nothing
+happens.
 
-It changes nothing else, so it is refused in combination with any of the flags above
-rather than half-performed: "change the document" and "re-read it" are two operations, and
-a call that asks for both gets neither.`
+A READ DOES NOT DO THIS. ls ext brings up a template it has never seen — one dropped on
+disk by a git pull, an editor, or write <session> file ext:<name>/config.toml — but a name
+already known is never re-read by a read, because a status that rebuilt what it was
+describing would depend on who asked. So a CHANGED template is applied here, and here
+only.
+
+THE DOCUMENT IS NOT THE WHOLE OF WHAT CHANGES. config.toml names a command, and the files
+beside it are what that command reads — the script a git pull just replaced, the data file
+it opens. None of them is named in the document, so comparing documents alone would call
+that extension unchanged while it kept running the old code. The directory is compared
+too: every entry's name, size and modification time. A touch of a file therefore costs one
+rebuild, which is the cheap side of that error. A file the command reads from OUTSIDE its
+own directory is not compared at all — no rule here reaches it.
+
+THE NAME IS AN ASK; NO NAME IS NOT. apply ext myserver also retries that extension: it
+clears a Stop and starts a lazy one, because naming it again is the newest statement about
+whether it should run. apply ext makes no such statement — a stopped or disabled extension
+stays where a person put it, and only its document is re-read.
+
+get ext <name> reports pending_change while the DOCUMENT is the thing that moved; the
+files beside it are compared by this walk alone, because a directory read on every panel
+frame is a price every repaint would pay.
+
+FORGOTTEN MEANS ITS PROCESS GOES TOO. A template that left the disk has its channels, its
+tunnels and its state dropped, so nothing it started keeps running. That is the case no
+other line reaches: the store stops listing a name it no longer has, so nothing else would
+ever pass over it.
+
+The answer is name by name, because "did it pick up my edit" is the question: rebuilt,
+unchanged, parked (disabled or stopped, so nothing runs to rebuild), removed from disk, or
+broken with the reason it stopped validating.
+
+THE WORD IS NOT reload. A daemon's reload promises a re-read that does not interrupt; this
+one rebuilds the process whenever the template moved, so reload would promise the opposite
+of what happens.`
 
 const inputDetail = `TYPING IS NOT SUBMITTING. input sends the bytes to the shell's input line and
 stops there; nothing runs until something presses enter. That is what makes it
@@ -1880,8 +1929,9 @@ carries it and the second half is where they are argued:
    directory listing and a name search are BOTH file.read — the window is the paths
    rule, not a separate list/search capability.
 2. IT HAS NO FIELD FLAGS. The document is the write: --template, --values, --old-text,
-   --new-text, --apply. There is no --command, --url, --allow, --paths, --forwards or
-   --resident to type, and any of them is refused by name rather than parsed and dropped.
+   --new-text. There is no --command, --url, --allow, --paths, --forwards or --resident
+   to type, and any of them is refused by name rather than parsed and dropped. APPLYING
+   is not a field either, and not a flag on this verb: it is apply ext <name>.
 
 THE KEYS A DOCUMENT CAN HOLD. Anything not listed is kept byte for byte and ignored by
 this build, so a key from a newer termcp survives an edit.
@@ -1926,13 +1976,14 @@ reason a hole cannot be written: the value belongs in config.local.toml, which i
 
 ext IS A NOUN, NOT A VERB. There is no bare "ext list" and no "ext --action list" — the
 grammar is <verb> <noun> <name>, and the verbs that take ext are ls, get, create, edit,
-rm, open and close:
+rm, open, close and apply:
   ls ext                     every extension and its state
   get ext <name>             one extension, as fields
   get ext <name> --template  its config.toml, byte for byte
   create ext <name> --template @config.toml
-  edit ext <name> --template @config.toml | --old-text .. --new-text .. | --apply
+  edit ext <name> --template @config.toml | --old-text .. --new-text ..
   edit ext <name> --values $F            fill the document's holes
+  apply ext [<name>]         re-read: no name means every template
   rm ext <name>              delete it
   open ext <name> [--channel <ch>]       bring it up and get its handles
   close ext <name> [<channel>]           stop it, keep the template
@@ -1942,7 +1993,7 @@ EVERY ONE OF THESE IS A LINE, BECAUSE term IS THE ONLY TOOL THIS BUILD EXPOSES
 action argument on an extension tool, and this page used to say so — but a caller
 has no such parameter to pass, so the sentence sent it looking for a door that is
 not on its client. Where an older message says action=retry, the line is
-edit ext <name> --apply.
+apply ext <name>.
 
 AN EXTENSION IS A DOCUMENT, SO IT HAS NO FIELD FLAGS. There is no --command,
 --url, --allow, --paths, --forwards, --headers, --targets, --args, --notes,

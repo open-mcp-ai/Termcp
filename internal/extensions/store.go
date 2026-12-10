@@ -165,6 +165,44 @@ func (s *Store) localPath(name string) (string, error) {
 	return filepath.Join(dir, LocalFileName), nil
 }
 
+// DirPrint summarizes the FILES BESIDE config.toml: every entry's name, byte size and
+// modification time in one comparable string.
+//
+// THE TEMPLATE IS NOT THE PROGRAM. config.toml says which command to run; the files next to
+// it are what that command reads, and none of them is named in the document. While only the
+// document was compared, "the document did not move" and "nothing changed" were the same
+// sentence: an extension kept running the script it was started from, and no line could say
+// otherwise — the one case `apply ext` exists for and could not reach.
+//
+// ONE LEVEL, NOT A TREE, and mtime rather than a hash. The directory is termcp's own and
+// holds a handful of files; a recursive walk would pay for a node_modules somebody dropped
+// there and still miss /srv/app.py, which is a path no rule of ours can cover. mtime is
+// cheap and the direction of error is safe: a `touch` costs one rebuild, a missed rewrite
+// costs the whole defect.
+//
+// IT IS CONSULTED BY THE WALK, NOT BY EVERY READ. Status answers `pending_change` from the
+// document alone, because that question is asked once per row per frame and a ReadDir there
+// is a cost every panel repaint would pay (issue #152). The walk asks once per pass.
+func (s *Store) DirPrint(name string) string {
+	dir, err := s.dir(name)
+	if err != nil {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%s:%d:%d,", entry.Name(), info.Size(), info.ModTime().UnixNano())
+	}
+	return b.String()
+}
+
 // Exists reports whether a template is stored under name.
 //
 // ONE STAT, and that is the point: the alternative callers reached for was

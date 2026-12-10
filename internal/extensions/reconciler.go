@@ -798,7 +798,10 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 	}
 	if len(parts) == 1 {
 		out := parts[0]
-		out.PendingChange = parts[0].Status == StatusAvailable && r.stateFor(name, targets[0].Host).pending(ext)
+		// DOCUMENT ONLY, and the empty argument is that decision: this runs once per row per
+		// panel frame, and a ReadDir here is a price every repaint would pay. The walk asks
+		// about the directory (`apply ext`), the status answers about the document.
+		out.PendingChange = parts[0].Status == StatusAvailable && r.stateFor(name, targets[0].Host).pending(ext, "")
 		out.Lazy = ext.Lazy()
 		out.Channels = r.channelStatuses(ext, r.stateFor(name, targets[0].Host))
 		out.Liveness = r.livenessOf(r.stateFor(name, targets[0].Host))
@@ -806,7 +809,7 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 	}
 	out := foldStatus(parts)
 	for i, t := range targets {
-		if parts[i].Status == StatusAvailable && r.stateFor(name, t.Host).pending(ext) {
+		if parts[i].Status == StatusAvailable && r.stateFor(name, t.Host).pending(ext, "") {
 			out.PendingChange = true
 			break
 		}
