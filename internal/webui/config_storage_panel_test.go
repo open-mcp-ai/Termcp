@@ -8,6 +8,11 @@ import (
 	"testing"
 )
 
+// cssRuleHeadRe splits a stylesheet into rule heads: everything between braces.
+// The scan in TestTheDialogFieldRulesExcludeCheckboxesAndRadios reads the selector
+// from it rather than from a literal spelling.
+var cssRuleHeadRe = regexp.MustCompile(`(?s)([^{}]+)\{`)
+
 /* The keychain panel repaints its rows on every state change, including while a
  * request is in flight. That render must derive `disabled` from the busy flag
  * alone: a rule that reads the element's own state latches, and one failed
@@ -416,28 +421,34 @@ func TestTheDialogFieldRulesExcludeCheckboxesAndRadios(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths = append(append(paths, forks...), roots...)
-	const want = `.modal-body input:not([type="checkbox"]):not([type="radio"])`
 	seen := 0
 	for _, path := range paths {
-		src := readAssetLF(t, path)
-		for i := 0; ; {
-			j := strings.Index(src[i:], ".modal-body input")
-			if j < 0 {
-				break
-			}
-			at := i + j
-			i = at + len(".modal-body input")
-			seen++
-			if !strings.HasPrefix(src[at:], want) {
-				line := 1 + strings.Count(src[:at], "\n")
-				t.Errorf("%s:%d styles every input, so a checkbox or a radio gets a text field's "+
-					"width, well and colour; write %s", path, line, want)
+		/* Comments are stripped first: the comment above the rule names both spellings
+		   (that is how this file explains itself), and a scanner reading raw text
+		   finds `.modal-body` inside a comment and takes the rest of it for a
+		   selector — which is exactly how an earlier version of this check passed
+		   while watching nothing. */
+		src := stripCSSComments(readAssetLF(t, path))
+		for _, head := range cssRuleHeadRe.FindAllStringSubmatch(src, -1) {
+			/* Split on the commas: in a list, only the parts that name .modal-body
+			   AND an input are the default this test watches. `.conn-field input`
+			   beside them is a component rule and has no say over checkboxes. */
+			for _, sel := range strings.Split(head[1], ",") {
+				sel = strings.TrimSpace(collapseWS(sel))
+				if !strings.HasPrefix(sel, ".modal-body") || !strings.Contains(sel, "input") {
+					continue
+				}
+				seen++
+				if !strings.Contains(sel, `:not([type="checkbox"])`) || !strings.Contains(sel, `:not([type="radio"])`) {
+					t.Errorf("%s: styles every input, so a checkbox or a radio gets a text field's "+
+						"width, well and colour: %s", path, sel)
+				}
 			}
 		}
 	}
 	/* A test that passes because it scanned nothing would hide the next copy. */
 	if seen < 6 {
-		t.Fatalf("found %d `.modal-body input` selectors; the rules moved and this test no longer "+
+		t.Fatalf("found %d `.modal-body … input` selectors; the rules moved and this test no longer "+
 			"watches them", seen)
 	}
 }

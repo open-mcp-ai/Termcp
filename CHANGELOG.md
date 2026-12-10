@@ -4,6 +4,11 @@
 
 ### 修复
 
+- **连接对话框的字段恢复了各自的尺寸。** 弹窗的默认字段规则写成
+  `input:not([type="checkbox"]):not([type="radio"])`，两个属性选择器把它抬到 (0,3,1)，压过了每条
+  组件自己的规则：密码框拿不回 `4px 28px 4px 8px` 的内边距，长密码跑到眼睛按钮底下，而那个按钮
+  按输入框的高度撑开、比输入框低 12px，点下面那条空白也能把密码转成明文。把整条默认选择器包进
+  `:where()` 后它不再贡献特异性，弹窗里每个字段回到各自的尺寸。
 - **On Windows a refused SOCKS5 request now says why it was refused.** Both refusals — a command
   this proxy does not serve (0x07) and an address type it cannot read (0x08) — answered with the
   RFC 1928 code and then closed a socket that still held the rest of the caller's request; Windows

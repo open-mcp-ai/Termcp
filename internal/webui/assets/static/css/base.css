@@ -692,7 +692,17 @@
   .modal-h h2 { margin: 0; font-size: 1rem; color: var(--text-primary); }
   .modal-body { padding: 8px 24px; }
   .modal-body label { display: block; font-size: 0.75rem; color: var(--text-muted); margin-bottom: 4px; }
-  .modal-body input:not([type="checkbox"]):not([type="radio"]), .modal-body textarea, .modal-body select { width: 100%; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); color: var(--text-primary); margin-bottom: 12px; }
+  /* THE EXCLUSIONS ARE :where(), AND THAT IS THE WHOLE POINT. This is the DEFAULT
+     field look; every dialog's own fields refine it (`.conn-field input`,
+     `.psw-wrap .psw-input`, `.cs-name-row input[type="password"]`, `.cs-filter`).
+     Spelled `input:not([type="checkbox"]):not([type="radio"])` the selector scores
+     (0,3,1) — two attribute selectors — and outranks all of them, so those rules
+     never applied: the password box kept the default 8px/10px padding and its eye
+     button hung 12px below the field, and every other field was 16px in a form
+     whose labels are 12px. :where() contributes no specificity, so this rule is
+     back to (0,1,1): a tie with `.conn-field input`, won by cascade order, and
+     below every rule that names its own component. */
+  .modal-body :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) { width: 100%; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); color: var(--text-primary); margin-bottom: 12px; }
   .modal-body textarea { min-height: 220px; font-family: var(--font-mono); font-size: 12px; }
   .modal-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
   /* A verdict that belongs to one of the buttons shares their row instead of
