@@ -29,11 +29,11 @@ func TestUntilSilencesTheCompoundWarning(t *testing.T) {
 }
 
 // A GLYPH IN THE MIDDLE OF THE LINE IS STILL A PROMPT. Themes label it: the live shell this
-// was found on reads `@anonymous ➜ repo git(main) ` — the line ends on `)`, so requiring the
+// was found on reads `user@box ➜ repo git(main) ` — the line ends on `)`, so requiring the
 // glyph at either edge recognised only stripped-down themes and the whole window was spent.
 func TestPromptPresetRecognisesALabelledGlyph(t *testing.T) {
 	for _, line := range []string{
-		"@anonymous ➜ repo git(daily/x) ",
+		"user@box ➜ repo git(daily/x) ",
 		"\x1b[38;5;1m@box \x1b[m➜  src \x1b[32mmain\x1b[m) ",
 		"user@box:~$ ",
 		"➜  repo ",

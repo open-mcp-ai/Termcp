@@ -63,7 +63,7 @@ const (
 		// first and ends on a space or a colour reset (`➜  repo `).
 		`|(?:^(?:\x1b\[[0-9;]*m)*[❯➜λ][^\r\n]*[ \t]+(?:\x1b\[[0-9;]*m)*\r?$)` +
 		// A GLYPH IN THE MIDDLE OF THE LINE IS STILL A PROMPT. Themes label the glyph with a
-		// path and a git status, so the line really reads `@anonymous ➜ repo git(main) ` — it
+		// path and a git status, so the line really reads `user@box ➜ repo git(main) ` — it
 		// ends on `)`, and requiring the glyph at either edge recognised only stripped-down
 		// themes. The third dogfood round burned a whole `--until prompt` window on exactly
 		// this shape. After the glyph only "what it labels" is allowed: no second glyph, and
