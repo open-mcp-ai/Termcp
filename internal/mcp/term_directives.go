@@ -359,6 +359,26 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 
 	// --- rm: a live node, or saved configuration ---
 	case "rm":
+		// A PREVIEW THAT DELETES IS WORSE THAN NO PREVIEW, and until this guard existed that
+		// is what `rm ext <name> --dry-run` was: the flag is declared for sessions, the three
+		// kinds below erase whatever it says, and nothing in between looked. --force is
+		// refused for the mirror reason — it guards `rm <session>`, where a live transcript
+		// would otherwise go unmentioned, and a host, a template and an alias have none — so
+		// the caller who added it got a silent success and no way to learn it was ignored.
+		//
+		// REFUSED BY NAME, NOT IGNORED: the caller's next move differs for each (omit the
+		// flag, or inspect first), and a flag that quietly does nothing teaches the wrong
+		// thing about the flag.
+		if stmt.Kind == "host" || stmt.Kind == "ext" || stmt.Kind == "alias" {
+			if boolFlag(stmt, "dry-run") {
+				return []envelope.Slot{badRequest(stmt,
+					"`--dry-run` previews session deletion only (`rm <session> --dry-run`), and it was not doing even that here: `rm "+stmt.Kind+" <name>` erases it whatever the flag says. Inspect it first with `get "+stmt.Kind+" <name>`, then omit the flag to remove it.")}
+			}
+			if boolFlag(stmt, "force") {
+				return []envelope.Slot{badRequest(stmt,
+					"`--force` guards `rm <session>`, where erasing a live transcript would otherwise go unmentioned. `rm "+stmt.Kind+" <name>` has nothing to guard — it IS the request — so the flag is refused rather than silently ignored.")}
+			}
+		}
 		switch {
 		case stmt.Kind == "file":
 			if boolFlag(stmt, "dry-run") {

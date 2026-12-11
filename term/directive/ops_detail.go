@@ -95,6 +95,12 @@ forward tunnel are not implied by any shape. Add what you need.
 
 ` + "`help capability`" + ` is the vocabulary and ` + "`get ext <name> --all`" + ` is one instance's own manual.
 
+ONE REPLY, TWO HALVES. get ext <name> answers the template AS STORED — command, args,
+description, allow are what config.toml says — and the instance AS RUNNING — status,
+session_id, index, liveness are the process that was built from it. Usually they agree;
+when they do not, pending_change says which side is behind, and help apply is what closes
+the gap.
+
 The process holds the script it started with, so a target whose script was updated in
 place — a git pull changes the file and not the template — needs apply ext <name> before
 the new code can run. Nothing else would notice, which is why the comparison behind that
@@ -1790,6 +1796,23 @@ get ext <name> reports pending_change while the DOCUMENT is the thing that moved
 files beside it are compared by this walk alone, because a directory read on every panel
 frame is a price every repaint would pay.
 
+WHAT A WAITING DOCUMENT LOOKS LIKE, because the field is prose until somebody sees it:
+
+  pending_change: true
+  next: config.toml has changed since this extension was brought up, and the running one
+        is still the old template. 'apply ext myserver' re-reads it and rebuilds only if
+        the change is real.
+
+IT IS A FACT, NOT A REFUSAL. The file is legitimately writable and a caller may be
+assembling a change across several writes; what is not acceptable is silence, because
+'write <session> file ext:<name>/config.toml' puts the bytes in the right place, answers
+200, and never tells the store — the one writer that queues a pass. An 'edit ext <name>'
+goes through the store, so it rebuilds in the same call and never lands here.
+
+last_active_at is the other half of that: when anything last asked for or drove this
+instance, so it is the RUNNING side and it survives a rebuild only because the new
+instance is asked for at once.
+
 FORGOTTEN MEANS ITS PROCESS GOES TOO. A template that left the disk has its channels, its
 tunnels and its state dropped, so nothing it started keeps running. That is the case no
 other line reaches: the store stops listing a name it no longer has, so nothing else would
@@ -2545,11 +2568,32 @@ session, because that is exactly when a caller wants to ask before passing --for
 The reply is 200 with a Dry-Run header and a sentence naming what the real call would
 destroy. Use it whenever you are not certain which session a handle belongs to.
 
+IT IS A SESSION'S FLAG. A host, a template and an alias erase whatever flags they are
+given, so on those three it is refused rather than ignored: a preview that silently
+deletes is worse than no preview at all. --force is the same shape from the other side —
+it guards a live transcript going unmentioned, and those three have none, so passing it
+there is refused too.
+
 'rm <host> file <path>' also removes one file directly over that host's use
 connection, with no session/archive entry. This is permanent, so check the
 path first with 'get <host> file <path>'. --dry-run previews SESSION deletion only;
 on a file removal it is refused rather than ignored, because a preview that silently
 deletes is worse than no preview at all.
+
+A TEMPLATE IS MORE THAN A FILE, and removing one takes the rest with it. 'rm ext <name>'
+deletes config.toml, the values file and the state file, and the pass that notices the file
+is gone drops the instance's channels, its tunnels and its state — so nothing keeps running
+behind a name the store no longer has. Whatever the author put beside the template stays on
+disk: removing that directory is their call, not this verb's.
+
+INSTALLING THE NAME AGAIN IS A FRESH START, which is the point of deleting the other two
+files: the old values would let a new template inherit a stranger's hosts, and the old
+switch would keep it off for a reason nobody remembers.
+
+  rm ext myserver            the template, and the instance it was running; no --force —
+                             removing it IS the request (--force belongs to rm <session>,
+                             where a live transcript would go unmentioned otherwise)
+  rm alias ll                one alias; 204, like create — there is nothing to report
 
 The target is the SESSION, not a channel. rm <session>:1 is refused: a caller who
 named a channel asked about that channel, and erasing the container is a bigger

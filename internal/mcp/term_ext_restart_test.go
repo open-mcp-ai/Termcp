@@ -191,3 +191,83 @@ func TestApplyExtPicksUpAFileBesideTheTemplate(t *testing.T) {
 		t.Errorf("a rewritten script was not applied — the process still runs the old one:\n%s", applied)
 	}
 }
+
+// WHAT A TEMPLATE COSTS TO REMOVE, and what a waiting document looks like — both were
+// prose-only or missing until a dogfood run reported them as answers the interface could
+// not give: `rm ext` was in a usage line with no body under it, and `pending_change` was a
+// field name no page ever showed.
+func TestHelpRmSaysWhatRemovingATemplateCosts(t *testing.T) {
+	s := newTestServer(t)
+	page := termText(t, s, map[string]any{"cmd": "help rm --all"})
+	for _, want := range []string{"rm ext", "rm alias", "state file"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("help rm does not say %q:\n%s", want, page)
+		}
+	}
+	// THE HALF A READER IS ACTUALLY ASKING: does the process keep running?
+	for _, want := range []string{"channels", "stays on"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("help rm does not answer what happens to the instance (%q):\n%s", want, page)
+		}
+	}
+
+	apply := termText(t, s, map[string]any{"cmd": "help apply --all"})
+	for _, want := range []string{"pending_change: true", "next:"} {
+		if !strings.Contains(apply, want) {
+			t.Errorf("help apply describes pending_change without showing it (%q):\n%s", want, apply)
+		}
+	}
+}
+
+// A DOGFOOD RUN INVENTED A 409. Asked what `rm ext live` would answer for a running
+// extension, the agent transferred the rule from `rm <session>` — where a live transcript
+// would go unmentioned — and warned that `--force` might be needed. It is not, and the two
+// halves of `get ext` were the other thing it could not settle: nothing said which fields
+// are the file and which are the process.
+func TestHelpRmAndGetExtSayWhichHalfIsWhich(t *testing.T) {
+	s := newTestServer(t)
+	page := termText(t, s, map[string]any{"cmd": "help rm --all"})
+	if !strings.Contains(page, "no --force") {
+		t.Errorf("help rm does not rule out --force for a template:\n%s", page)
+	}
+
+	ext := termText(t, s, map[string]any{"cmd": "help ext --all"})
+	for _, want := range []string{"AS STORED", "AS RUNNING"} {
+		if !strings.Contains(ext, want) {
+			t.Errorf("help ext does not say which half of a get ext reply is which (%q)", want)
+		}
+	}
+}
+
+// A DOGFOOD RUN ASKED WHETHER `rm ext live` NEEDED --force, and the interface had no
+// answer — worse, it had two wrong ones. `--force` was swallowed in silence, and
+// `--dry-run`, which every other path treats as a promise not to destroy, deleted the
+// template outright. The `rm` page says it plainly for file removal ("a preview that
+// silently deletes is worse than no preview at all") and the ext path never got the guard.
+func TestRmExtRefusesTheSessionFlags(t *testing.T) {
+	s := newExtensionTestServer(t)
+	createExtFromDoc(t, s, "wire", `target = "internal"`, `mode = "pipe"`, `command = "cat"`)
+
+	for _, flag := range []string{"--dry-run", "--force"} {
+		body := termText(t, s, map[string]any{"cmd": "rm ext wire " + flag})
+		if !strings.Contains(body, "TERM/1 400") {
+			t.Fatalf("rm ext accepted %s, so the caller cannot tell what it did:\n%s", flag, body)
+		}
+		if !strings.Contains(body, flag) {
+			t.Errorf("the refusal does not name %s:\n%s", flag, body)
+		}
+		// THE REFUSAL IS THE WHOLE CALL: a preview that deletes is the defect, and a
+		// refusal that deleted anyway would be the same defect with a message.
+		if got := termText(t, s, map[string]any{"cmd": "ls ext"}); !strings.Contains(got, "wire") {
+			t.Fatalf("%s removed the template it refused to touch:\n%s", flag, got)
+		}
+	}
+
+	// And the plain form still is the deletion.
+	if got := termText(t, s, map[string]any{"cmd": "rm ext wire"}); !strings.Contains(got, "TERM/1 200") {
+		t.Fatalf("rm ext without a flag was refused:\n%s", got)
+	}
+	if got := termText(t, s, map[string]any{"cmd": "ls ext"}); strings.Contains(got, "wire") {
+		t.Errorf("rm ext did not remove the template:\n%s", got)
+	}
+}
