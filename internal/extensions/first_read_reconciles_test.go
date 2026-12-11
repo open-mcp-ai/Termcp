@@ -34,6 +34,10 @@ func TestATemplateDroppedOnDiskIsPickedUpByTheFirstRead(t *testing.T) {
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// THE PREMISE IS "NOTHING HAS READ IT YET", and the startup pass is a reader: without
+	// the barrier it can list the template this test is about to write, and the read under
+	// test would then be confirming work the pass had already done.
+	waitForStartupPass(t, r)
 
 	// BEHIND THE STORE'S BACK: the file is written directly, so no subscriber fires and
 	// the reconciler is never told this name exists.

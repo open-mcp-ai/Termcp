@@ -35,6 +35,37 @@ func screenUntil(t *testing.T, s *Server, h, want string) string {
 	return got
 }
 
+// screenSettled waits until the screen STOPS CHANGING, so two reads of it can be compared
+// byte for byte.
+//
+// A PTY IS A PRODUCER AND IT IS NOT DONE when the command that printed the marker has
+// finished: the shell paints its prompt in more than one write, and a read that lands in
+// the middle of that returns a screen one row short of the one the next read returns. The
+// drift is the shell's, so no retry count fixes it — a test that compares two live reads
+// has to wait for the producer to go quiet first.
+//
+// TWO IDENTICAL READS IS THE STATE, not a duration: the loop returns on the first pair that
+// matches, so a slow machine costs iterations. The deadline only bounds a screen that never
+// settles, and it returns rather than failing — what the caller then asserts on is its own
+// business.
+func screenSettled(t *testing.T, s *Server, h string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	last := ""
+	for {
+		got := termText(t, s, map[string]any{"cmd": "read " + h + " --screen", "timeout": 0})
+		_, body, _ := strings.Cut(got, "\n\n")
+		if body == last {
+			return
+		}
+		last = body
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestReadScreenReportsTheRowsAndTheCursor(t *testing.T) {
 	s := newTestServer(t)
 	h := openPty(t, s)

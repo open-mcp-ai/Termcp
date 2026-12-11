@@ -431,11 +431,17 @@ func (r *Reconciler) run(ctx context.Context) {
 	r.runCtx.Store(&ctx)
 	// The startup pass: resident extensions are established here, because a
 	// template that declares a forward has no caller whose ask could start it.
+	//
+	// THE LIST IS FIXED BEFORE THE FIRST SYNC, and closing `started` right here is what
+	// says so: a template that arrives while these are being brought up is not in it, and a
+	// caller waiting on the channel knows the pass is no longer looking at anything new.
 	if names, err := r.store.List(); err == nil {
+		close(r.started)
 		for _, name := range names {
 			r.Sync(ctx, name)
 		}
 	} else {
+		close(r.started)
 		slog.Warn("extension start failed", "err", err)
 	}
 	for {

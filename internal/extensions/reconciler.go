@@ -86,6 +86,16 @@ type Reconciler struct {
 	cancel atomic.Pointer[context.CancelFunc]
 	done   chan struct{}
 
+	// started closes once the startup pass HAS READ THE STORE — the list it is going to work
+	// from is fixed at that moment, so a template written afterwards is one no pass has seen.
+	//
+	// IT IS A TEST SEAM, AND IT IS HERE BECAUSE THE RACE IS REAL. The pass runs in its own
+	// goroutine, so a test that writes a template a moment after Start can have it picked up
+	// by the pass instead of by the walk it is testing — and that walk then reports
+	// `unchanged` for something it never looked at, which is the correct answer to a race the
+	// test invented. It never happens on an idle machine; it happened under `go test ./...`.
+	started chan struct{}
+
 	// probes tracks the connection attempts the run loop has launched and not yet
 	// heard back from. Stop waits on it so a reconciler that has been told to stop
 	// cannot leave a session behind that it is no longer tracking — a probe that
@@ -270,9 +280,10 @@ func NewReconciler(store *Store, sessMgr *session.Manager, msgMgr *message.Manag
 		sshConfigs: sshConfigs,
 		forwardMgr: forwardMgr,
 
-		syncs:  make(chan string, 64),
-		revive: make(chan struct{}, 1),
-		done:   make(chan struct{}),
+		syncs:   make(chan string, 64),
+		revive:  make(chan struct{}, 1),
+		done:    make(chan struct{}),
+		started: make(chan struct{}),
 	}
 	if store != nil {
 		// The write names the template, so the runtime does that one and nothing

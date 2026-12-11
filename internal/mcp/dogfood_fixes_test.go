@@ -20,6 +20,10 @@ func TestScreenTopNamesTheFirstReturnedRow(t *testing.T) {
 
 	termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{`echo TOP""ROW`}, "timeout": 5})
 	screenUntil(t, s, h, "TOPROW")
+	// THE SHELL IS STILL PAINTING ITS PROMPT when the marker lands, and this test compares
+	// two reads of the same screen: a read that catches it mid-draw is one row short, and
+	// the comparison then fails on the shift rather than on the coordinate it is about.
+	screenSettled(t, s, h)
 
 	got := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 3", "timeout": 0})
 	topStr, ok := headerValue(t, got, "Screen-Top")

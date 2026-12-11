@@ -22,6 +22,23 @@ func writeTemplate(t *testing.T, dir, name, body string) {
 	}
 }
 
+// waitForStartupPass returns once the reconciler's first pass has TAKEN THE LIST it is
+// going to work from, so a template written afterwards is one no pass has ever seen.
+//
+// WITHOUT IT THE TEST RACES THE PASS, and loses on a loaded runner: the pass runs in its
+// own goroutine, so a file written a moment after Start can be picked up by it, and the walk
+// the test is about then reports `unchanged` for something it never looked at — which is the
+// correct answer to a race the test invented. Reproduced with -count=200 -race; the barrier
+// is the same one the code uses to say the list is fixed.
+func waitForStartupPass(t *testing.T, r *Reconciler) {
+	t.Helper()
+	select {
+	case <-r.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the startup pass never read the store")
+	}
+}
+
 // lazy is an ENABLED template that still needs no connection, no dial and no process: an
 // on-demand extension starts nothing until a caller asks (#183). So the fingerprint is
 // compared — which is what these assertions are about — and nothing else happens.
@@ -48,6 +65,7 @@ func TestApplyAllReportsWhichTemplateMoved(t *testing.T) {
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	waitForStartupPass(t, r)
 
 	// WRITTEN AFTER START, so nothing has read them: the store's writer is the only thing
 	// that notifies the reconciler, and these never went through it.
@@ -117,6 +135,7 @@ func TestApplyAllCallsAParkedTemplateParked(t *testing.T) {
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	waitForStartupPass(t, r)
 
 	writeTemplate(t, dir, "off", "target = \"internal\"\nmode = \"pty\"\nenabled = false\ncommand = \"true\"\n")
 	writeTemplate(t, dir, "held", lazy("true"))
@@ -175,6 +194,7 @@ func TestApplyAllLeavesTheStateObservable(t *testing.T) {
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	waitForStartupPass(t, r)
 	writeTemplate(t, dir, "late", lazy("true"))
 
 	rep, err := r.ApplyAll(ctx)
@@ -210,6 +230,7 @@ func TestApplyAllNoticesAFileBesideTheTemplate(t *testing.T) {
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	waitForStartupPass(t, r)
 
 	writeTemplate(t, dir, "scripted", lazy("sh"))
 	script := filepath.Join(dir, "extensions", "scripted", "run.sh")
