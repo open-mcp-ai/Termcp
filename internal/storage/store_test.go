@@ -910,3 +910,88 @@ func TestSaveShell_DeletedManifestIsRewritten(t *testing.T) {
 		t.Fatalf("ORPHAN: shell manifest not rewritten after delete: %v", err)
 	}
 }
+
+// TestALoadDuringARewriteKeepsTheShell pins the reader's half of the manifest race.
+//
+// A writer publishes by renaming a temp file over the manifest, and on Windows that
+// rename landing while a reader has the old file open fails the READER with a sharing
+// violation - "being used by another process", which says nothing about whether the
+// file is there. A loader that reads every error as "not there" drops the shell, and
+// the session that comes back from disk has its channel numbering restarted, so a new
+// channel collides with a locator the closed one still answers.
+//
+// THE WRITER FLIPS A FIELD EVERY ITERATION on purpose: writeManifest skips a write whose
+// bytes are already on disk, and a skipped write is not the race this test is about.
+// The loop counts reads, not seconds - it returns as soon as the goroutine is stopped,
+// so a slow machine costs iterations and nothing else.
+func TestALoadDuringARewriteKeepsTheShell(t *testing.T) {
+	st := newStore(t)
+	sess := api.Session{ID: "sess00000001", Name: "persisted", Status: api.SessionRunning}
+	if err := st.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	sh := api.Session{ID: "shell00000001", Name: "c3", Index: 3, Status: api.SessionRunning}
+	if err := st.SaveShell(sess.ID, sh); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var writeErr error
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if i%2 == 1 {
+				sh.Status = api.SessionExited
+			} else {
+				sh.Status = api.SessionRunning
+			}
+			if err := st.SaveShell(sess.ID, sh); err != nil {
+				writeErr = err
+				return
+			}
+			// A REWRITE IS A REWRITE AT ANY RATE, and the rate here is the test's own
+			// choice. Back to back it is a write every few microseconds, which no caller
+			// produces and which no bounded budget can survive on both sides; this pace
+			// keeps a rewrite in flight for most of the loop, which is the state the test
+			// is about (a load landing while one is being published).
+			time.Sleep(200 * time.Microsecond)
+		}
+	}()
+	defer func() { close(stop); <-done }()
+
+	seen := 0
+	for i := 0; i < 2000; i++ {
+		list, err := st.LoadSessions()
+		if err != nil {
+			t.Fatalf("load %d: %v", i, err)
+		}
+		for _, s := range list {
+			if s.ID != sess.ID {
+				continue
+			}
+			seen++
+			// A SESSION THAT COULD NOT BE READ COMPLETELY IS NOT DESCRIBED, so a load
+			// during a rewrite either shows this session with its one shell or leaves it
+			// out. What it must never do is show it with the shell missing: the channel
+			// numbering is derived from these manifests, and a shell read as absent
+			// hands a new channel a locator the closed one still answers (issue #364).
+			if len(s.Shells) != 1 {
+				t.Fatalf("load %d saw %d shells, want 1: a rewrite was read as a removal", i, len(s.Shells))
+			}
+		}
+	}
+	// And the ordinary case is the overwhelmingly common one: the retry wins, so the
+	// session is there rather than skipped.
+	if seen < 1990 {
+		t.Errorf("only %d of 2000 loads saw the session: the retry is giving up under a rewrite", seen)
+	}
+	if writeErr != nil {
+		t.Fatalf("the concurrent writer failed: %v", writeErr)
+	}
+}

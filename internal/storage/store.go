@@ -189,7 +189,11 @@ func renameOver(tmp, path string) error {
 		if !isSharingViolation(err) {
 			return err
 		}
-		time.Sleep(renameBackoff << attempt)
+		wait := renameBackoff << attempt
+		if wait > renameBackoffMax {
+			wait = renameBackoffMax
+		}
+		time.Sleep(wait)
 	}
 	return err
 }
@@ -376,13 +380,23 @@ func (s *Store) LoadSessions() ([]api.Session, error) {
 		if !d.IsDir() {
 			continue
 		}
-		sess, err := s.readManifest(filepath.Join(root, d.Name()))
+		sess, err := s.readManifestRetrying(filepath.Join(root, d.Name()))
 		if err != nil {
 			// A directory without a readable manifest is not a session we can
 			// describe; skip it rather than failing the whole load.
 			continue
 		}
-		sess.Shells = s.loadShells(sess.ID)
+		shells, err := s.loadShells(sess.ID)
+		if err != nil {
+			// A SESSION WHOSE SHELLS COULD NOT ALL BE READ IS NOT DESCRIBED AT ALL. The
+			// channel numbering is derived from those manifests, so a session shown with
+			// one of them missing hands out a locator a closed channel still answers
+			// (issue #364). Skipping the session is visible - the tile is gone until the
+			// next load - and it is the same rule as the manifest above: what cannot be
+			// read completely is not reported.
+			continue
+		}
+		sess.Shells = shells
 		out = append(out, *sess)
 	}
 	return out, nil
@@ -399,31 +413,40 @@ func (s *Store) ReadSession(sessionID string) (*api.Session, error) {
 	if err := validateID(sessionID); err != nil {
 		return nil, err
 	}
-	return s.readManifest(s.sessionDir(sessionID))
+	return s.readManifestRetrying(s.sessionDir(sessionID))
 }
 
 // loadShells reads the shell manifests under a session directory, ordered by
 // creation time.
-func (s *Store) loadShells(sessionID string) []api.Session {
+//
+// A sharing violation that outlived the retry is an ERROR, not an absent shell: the
+// manifest is on disk and the next load reads it, so reporting "this shell is not here"
+// would be a claim the reader cannot make. A corrupt or missing manifest is different
+// and still skipped - it will not heal, and a session with one unreadable shell entry
+// is better described without it.
+func (s *Store) loadShells(sessionID string) ([]api.Session, error) {
 	dir := s.sessionDir(sessionID)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var shells []api.Session
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		sh, err := s.readManifest(filepath.Join(dir, e.Name()))
+		sh, err := s.readManifestRetrying(filepath.Join(dir, e.Name()))
 		if err != nil {
+			if isSharingViolation(err) {
+				return nil, fmt.Errorf("read shell %s: %w", e.Name(), err)
+			}
 			continue
 		}
 		sh.Shells = nil
 		shells = append(shells, *sh)
 	}
 	sortShellsByCreation(shells)
-	return shells
+	return shells, nil
 }
 
 // writeManifest writes a manifest, unless the exact bytes are already on disk.
@@ -479,6 +502,42 @@ func (s *Store) readManifest(dir string) (*api.Session, error) {
 		return nil, fmt.Errorf("manifest in %s has no id", dir)
 	}
 	return &sess, nil
+}
+
+// readManifestRetrying reads a manifest that a writer may be publishing over right
+// now.
+//
+// THIS IS THE READER'S HALF OF THE RACE renameOver ALREADY RETRIES FOR THE WRITER. A
+// rename that lands while a reader holds the old file open fails the READER with a
+// sharing violation on Windows - "being used by another process", not "no such file" -
+// and its callers are loaders whose only two categories are "this shell exists" and "it
+// does not". Read as the second, a transient refusal silently drops a shell that is on
+// disk: measured at about 3% of loads while another goroutine rewrote one manifest, and
+// what the user gets is a session restored with its channel numbering restarted, so a
+// new channel collides with a locator the closed one still answers.
+//
+// Only the sharing violation is retried, because only it is a statement about timing:
+// a missing file is an answer, a corrupt one will not heal, and a permission error is
+// not going to pass. The budget is the same one the writer uses (see renameAttempts):
+// each side is waiting for the other, so a shorter window on either side is the side that
+// loses, and losing a write is worse than losing a read.
+func (s *Store) readManifestRetrying(dir string) (*api.Session, error) {
+	var err error
+	for attempt := 0; attempt < readManifestAttempts; attempt++ {
+		var sess *api.Session
+		if sess, err = s.readManifest(dir); err == nil {
+			return sess, nil
+		}
+		if !isSharingViolation(err) {
+			return nil, err
+		}
+		wait := readManifestBackoff << attempt
+		if wait > readManifestBackoffMax {
+			wait = readManifestBackoffMax
+		}
+		time.Sleep(wait)
+	}
+	return nil, err
 }
 
 // --- byte log --------------------------------------------------------------

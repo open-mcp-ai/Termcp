@@ -23,9 +23,24 @@ import (
 // removal budget is larger, and still bounded: 5, 10, 20, 40, 80, 160ms is ~315ms,
 // well under the second an operator would wait on a delete request and far under any
 // poll interval.
+// ONE BUDGET FOR BOTH SIDES OF THE SAME RACE. The reader waits for the writer's rename to
+// land and the writer waits for the reader's handle to close, and each one's failure is
+// the other's fault - so a budget shorter on either side is the side that loses under
+// load. It used to be 5 attempts for the writer and 12 for the reader, and the writer
+// started failing in the stress test: a write that gives up is worse than a read that
+// gives up, because the read can be repeated by its caller and the state was never saved.
+//
+// The hold a retry has to survive is the OTHER party being descheduled mid-operation, so
+// the window is tens of milliseconds rather than the microseconds a local ReadFile takes.
+// 1, 2, 4, 8, 8, 8 … is 71ms over twelve attempts: longer than a scheduled-out peer and
+// far below the interval any caller polls at.
 const (
-	renameAttempts = 5
-	renameBackoff  = 1 * time.Millisecond
+	renameAttempts         = 12
+	renameBackoff          = 1 * time.Millisecond
+	renameBackoffMax       = 8 * time.Millisecond
+	readManifestAttempts   = 12
+	readManifestBackoff    = 1 * time.Millisecond
+	readManifestBackoffMax = 8 * time.Millisecond
 
 	removeAttempts = 6
 	removeBackoff  = 5 * time.Millisecond

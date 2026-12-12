@@ -5,6 +5,7 @@ package storage
 import (
 	"errors"
 	"syscall"
+	"time"
 )
 
 // renameAttempts and renameBackoff configure the bounded retry shared by renameOver
@@ -18,12 +19,26 @@ import (
 // platforms because the loop that reads them is not built per-OS: leaving them in the
 // Windows file alone broke every POSIX build, which is how CI found it and a Windows
 // checkout never could.
+// THE BACKOFFS ARE TYPED time.Duration ON BOTH PLATFORMS, and that is not decoration.
+// The loop that reads them is shared, so `wait := renameBackoff << attempt` has to
+// have the same type wherever it is compiled: an untyped 0 here made `wait` an int on
+// POSIX while the Windows build made it a Duration, and `time.Sleep(wait)` then
+// refused to compile on the two platforms CI runs that a Windows checkout never
+// builds. The comment above records the same class of failure once already; the type
+// is what stops it recurring.
 const (
-	renameAttempts = 1
-	renameBackoff  = 0
+	renameAttempts   = 1
+	renameBackoff    = time.Duration(0)
+	renameBackoffMax = time.Duration(0)
 
 	removeAttempts = 1
-	removeBackoff  = 0
+	removeBackoff  = time.Duration(0)
+
+	// The reader's budget is here for the same reason the others are: the loop that reads
+	// it is not built per-OS.
+	readManifestAttempts   = 1
+	readManifestBackoff    = time.Duration(0)
+	readManifestBackoffMax = time.Duration(0)
 )
 
 // isSharingViolation is always false on POSIX: there is no "the target is busy"
