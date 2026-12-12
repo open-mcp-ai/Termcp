@@ -240,9 +240,10 @@ func TestServer_SignalTerm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// NO WAIT FOR THE PROCESS: an early signal is queued until the handler registers
-	// (TestSignalBeforeHandlerRegisters covers it), so the wait would only be a bet on
-	// the machine — and `Wait` below already waits for the exit itself.
+	// NO WAIT FOR THE PROCESS: a signal that arrives before the child exists is held by
+	// the session's forwarder and delivered when it does (server.go, `ready`), which is
+	// what makes this line a test of that promise rather than a bet on the machine. The
+	// wait below is the hang detector.
 	if err := session.Signal(ssh.SIGTERM); err != nil {
 		t.Fatalf("signal failed: %v", err)
 	}

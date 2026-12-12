@@ -442,22 +442,57 @@ func (s *Server) handleSession(sess ssh.Session) {
 	// session's connection context is not cancelled when a single CHANNEL closes, so
 	// nothing else in this handler would ever notice `close <channel>`.
 	var sigTree atomic.Pointer[processTree]
+	// A SIGNAL THAT BEATS THE CHILD IS KEPT, NOT DROPPED.
+	//
+	// There is nothing to deliver it to yet — the fork has not happened — and the client
+	// is entitled to send one as soon as its exec is accepted: a `sleep 60` signalled from
+	// the line after `Start` landed before this handler reached exec.Command, and the TERM
+	// went nowhere while the process it named ran to completion. That is the shape CI
+	// reported on both POSIX legs (`process did not exit after signal`).
+	//
+	// sshd has no such window: its session loop forks before it reads the next request, so
+	// the signal request is answered after the child exists. Here the handler is a
+	// goroutine of its own, so the queue is what closes the gap. `ready` is closed once
+	// the child is stored and is this goroutine's own cue to replay what it held.
+	ready := make(chan struct{})
 	go func() {
+		deliver := func(sig ssh.Signal) {
+			tree := sigTree.Load()
+			switch sig {
+			case ssh.SIGTERM, ssh.SIGKILL:
+				if tree != nil {
+					tree.close()
+				}
+			}
+			if proc := sigProc.Load(); proc != nil {
+				if osSig := sshSignalToOSSig(sig); osSig != nil {
+					_ = proc.Signal(osSig)
+				}
+			}
+		}
+		// The goroutine keeps its own copy of the channel, because a closed channel in a
+		// select is always ready: the replay has to disable its own case, and clearing the
+		// variable the handler closes would be a race with the close itself.
+		readyCh := ready
+		var early []ssh.Signal
 		for {
 			select {
 			case sig := <-sigCh:
-				tree := sigTree.Load()
-				switch sig {
-				case ssh.SIGTERM, ssh.SIGKILL:
-					if tree != nil {
-						tree.close()
+				if sigProc.Load() == nil {
+					// Before the child exists. Bounded by the channel's own capacity: sshd
+					// buffers signals in a fixed slot too, and a client that sends more than
+					// this many before its exec lands has nothing left to say.
+					if len(early) < cap(sigCh) {
+						early = append(early, sig)
 					}
+					continue
 				}
-				if proc := sigProc.Load(); proc != nil {
-					if osSig := sshSignalToOSSig(sig); osSig != nil {
-						_ = proc.Signal(osSig)
-					}
+				deliver(sig)
+			case <-readyCh:
+				for _, sig := range early {
+					deliver(sig)
 				}
+				early, readyCh = nil, nil
 			case <-sess.Context().Done():
 				return
 			}
@@ -489,6 +524,10 @@ func (s *Server) handleSession(sess ssh.Session) {
 	tree := newProcessTree(cmd)
 	sigTree.Store(tree)
 	defer tree.close()
+	// The child exists, so a signal no longer has to wait: this is the cue the forwarder
+	// replays what it held for exactly this moment. Closed, never sent to — the replay
+	// happens once and the case is disabled on the other side.
+	close(ready)
 
 	// Wait for the child, but never let a dead connection leave it running.
 	//
