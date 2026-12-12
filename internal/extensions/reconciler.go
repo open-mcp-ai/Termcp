@@ -49,6 +49,11 @@ type Reconciler struct {
 	// mirroring the flag the MCP server exposes.
 	NoInternal bool
 
+	// probeGrace is how long a start waits for the process to prove it is alive.
+	// A field rather than only the constant so a test can set it to nothing: the
+	// answer to "is this program here" must not depend on how long the wait is.
+	probeGrace time.Duration
+
 	// mu guards the two maps; a group's own session and an extension's own
 	// attachment are behind their own locks, because a probe goroutine writes them
 	// while the walk reads them. It also guards cancel, so Start and Stop can be
@@ -262,6 +267,13 @@ const maxAutoRetries = 3
 // probeGrace is how long a started process gets to prove it can stay alive. A
 // stdio MCP server with a bad command dies within milliseconds; a healthy one
 // blocks on its first read forever, so the wait costs nothing for it.
+//
+// IT IS A DEFAULT, NOT THE ANSWER. How long a bad command takes to die depends on
+// how fast this machine starts a shell, and no duration can carry a promise about
+// that — the case it was leaning on (a program that is not there) is answered by
+// reading whether the program exists (checkLocalProgram), and the rest is answered
+// by asking the channel whether the process is still there. The field exists so a
+// test can take the wait away entirely and check that the answer does not change.
 const probeGrace = 700 * time.Millisecond
 
 // failureTailBytes is the slice of output captured as the failure reason when a
@@ -280,10 +292,11 @@ func NewReconciler(store *Store, sessMgr *session.Manager, msgMgr *message.Manag
 		sshConfigs: sshConfigs,
 		forwardMgr: forwardMgr,
 
-		syncs:   make(chan string, 64),
-		revive:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
-		started: make(chan struct{}),
+		syncs:      make(chan string, 64),
+		revive:     make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		started:    make(chan struct{}),
+		probeGrace: probeGrace,
 	}
 	if store != nil {
 		// The write names the template, so the runtime does that one and nothing
@@ -619,6 +632,7 @@ func (r *Reconciler) resolveChannel(ext *Extension, chs []Channel, channelName s
 	// with a generated name and no owner.
 	name := ns.ForExtensions(sessionHost)
 	return hostPlan{
+		local: sshconfig.IsInternalName(sessionHost),
 		config: session.Config{
 			Name:      name,
 			SSHConfig: sessionHost,

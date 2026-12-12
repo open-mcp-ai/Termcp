@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-
+	"os/exec"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -14,6 +14,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/ns"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/pkg/api"
+	"github.com/open-mcp-ai/termcp/pkg/mcpbridge"
 )
 
 // extGroup is the connection one or more extensions share: the singleton. It is
@@ -73,8 +74,12 @@ type hostPlan struct {
 	args    []string
 	shell   bool // the template declares a shell (false = SFTP/forwards only)
 	pty     bool
-	rows    int
-	cols    int
+	// local says the channel runs on THIS machine (the built-in loopback profile),
+	// which is the only case where this process can look at the program before
+	// spawning it. See checkLocalProgram.
+	local bool
+	rows  int
+	cols  int
 }
 
 // session returns the session the group is served by, or "" when it has none.
@@ -374,10 +379,51 @@ func (r *Reconciler) waitForStart(sess *session.Session, shell *session.ChildShe
 	select {
 	case <-shell.Done():
 		return r.memberExit(sess, shell, "process exited during startup")
-	case <-time.After(probeGrace):
+	case <-time.After(r.probeGrace):
 	}
-	if liveShell(sess, shell.ID) == nil {
+	// TWO READS, BOTH OF THE PROCESS RATHER THAN OF A CLOCK. The channel's own
+	// transport is asked first (Alive), because the session's published status is a
+	// belief that the exit watcher updates — a process that died in the last few
+	// milliseconds is gone whether or not anything has written that down yet.
+	if liveShell(sess, shell.ID) == nil || !shell.Alive() {
 		return r.memberExit(sess, shell, "process exited during startup")
+	}
+	return nil
+}
+
+// checkLocalProgram refuses a channel whose program is not on this machine.
+//
+// IT IS A FACT, NOT A RACE. The grace above is how long a started process gets to
+// prove it can stay alive, and every profile of that answer is a bet on the
+// machine: a pipe-mode channel runs through a shell (`sh -c "<program> <args>"`),
+// so a program that does not exist still takes as long as the shell takes to start,
+// and on a loaded box that is longer than the grace. The extension then answered
+// `available` with a handle to a process that had already died — the exact reply
+// dogfood on #183 was about — and it did so once every five runs while the test suite
+// was competing with a browser, a game and an editor. Whether a program exists is
+// readable before anything is spawned, so it is read there.
+//
+// ONLY A BARE NAME, AND ONLY HERE. A command with a path separator is a path the
+// shell resolves by its own rules (an msys `/usr/bin` is not a path this process can
+// see on Windows), and a channel on another host is that host's business — for both,
+// the grace is all there is, and saying nothing beats guessing wrong.
+func checkLocalProgram(plan hostPlan) error {
+	if !plan.local || !plan.shell || plan.command == "" {
+		return nil
+	}
+	// IN-PROCESS COMMANDS ARE NOT PROGRAMS. The loopback server answers a few names
+	// itself, and a url channel runs mcpbridge.BuiltinCommand: a function in this
+	// process, on no PATH anywhere, and present exactly as long as the binary is. The
+	// list is one name long; if it ever grows, it grows here.
+	if plan.command == mcpbridge.BuiltinCommand {
+		return nil
+	}
+	if strings.ContainsAny(plan.command, `/\`) {
+		return nil
+	}
+	if _, err := exec.LookPath(plan.command); err != nil {
+		return fmt.Errorf("no such program: %q is not on this machine's PATH, so the channel would have "+
+			"nothing to run — the template's command has to name a program that exists where the channel runs", plan.command)
 	}
 	return nil
 }

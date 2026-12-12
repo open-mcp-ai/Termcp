@@ -259,6 +259,13 @@ func (r *Reconciler) bringUp(ctx context.Context, ext *Extension, st *extState, 
 		r.failForGood(st, "target", err.Error())
 		return "", "", "", "target", err
 	}
+	// A PROGRAM THAT IS NOT THERE IS ANSWERED BEFORE A CONNECTION IS DIALED. Whether
+	// it exists is a fact about the machine the channel runs on; the grace that would
+	// otherwise carry the answer is a bet on how fast that machine starts a shell.
+	if perr := checkLocalProgram(plan); perr != nil {
+		r.failForGood(st, "start", perr.Error())
+		return "", "", "", "start", perr
+	}
 	g := r.groupFor(st)
 	if g == nil {
 		// Nothing has registered this extension's group yet: the first ask can arrive
