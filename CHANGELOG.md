@@ -2,17 +2,7 @@
 
 ## Unreleased
 
-### 修复
-
-- **关掉服务时，一个正在刷新的页面不再把守护进程带走。** 加密的 keychain 在关闭时会被整体撤掉，而
-  读主机列表的那条后台 goroutine 还在算每台主机的第二层：它先问了一次快照「有没有 keychain」，
-  然后为每台主机**再问一次**——中间正好被关闭插进来，第二次拿到的快照里 keychain 已经是 nil，
-  于是空指针把整个进程打挂（日志里的栈是 `(*Keyring).activationKey` ← `loadRefs`，来自一条
-  WebSocket 会话循环）。两处都修了：一轮加载只取一次快照，keychain 由调用方传下去；
-  `*Keyring` 的每个方法都先过 `loadState()`，nil 接收者（「本进程没有 keychain」）和已销毁
-  （`Destroy` 之后）都返回各自形状的中性值——没有 key、没有计数、`ErrClosed`。此前十八个方法里
-  有八个这么做，剩下十个从代码上看不出区别，而崩的那一个就藏在这十个里。现在有一条按源码判定的
-  守卫：任何绕过 `loadState()` 直接读 `k.state` 的方法都会红。
+## v0.2.10 — 2026-12-12
 
 ### 破坏性变更
 
@@ -153,6 +143,19 @@
   is byte-identical to a channel that no longer exists. It now names what happened — a terminal
   echoes the line it is handed and repaints with escape sequences, so a window can be full of
   bytes and empty of text — and points at `read <channel> --raw`, which shows them.
+- **一个刚 `exec` 完就发出的信号不再被丢掉。** 客户端可以在 exec 被接受的那一刻就发 TERM，而
+  处理 exec 的是另一条 goroutine：转发器已经在跑，去取子进程却还是 nil，于是信号被丢在地上，
+  `sleep 60` 一直跑到自己结束。sshd 没有这个窗口（它的会话循环先 fork 再读下一个请求），这里
+  补上的是队列——早到的信号由转发器留着，子进程一出现就投递。
+- **关掉服务时，一个正在刷新的页面不再把守护进程带走。** 加密的 keychain 在关闭时会被整体撤掉，而
+  读主机列表的那条后台 goroutine 还在算每台主机的第二层：它先问了一次快照「有没有 keychain」，
+  然后为每台主机**再问一次**——中间正好被关闭插进来，第二次拿到的快照里 keychain 已经是 nil，
+  于是空指针把整个进程打挂（日志里的栈是 `(*Keyring).activationKey` ← `loadRefs`，来自一条
+  WebSocket 会话循环）。两处都修了：一轮加载只取一次快照，keychain 由调用方传下去；
+  `*Keyring` 的每个方法都先过 `loadState()`，nil 接收者（「本进程没有 keychain」）和已销毁
+  （`Destroy` 之后）都返回各自形状的中性值——没有 key、没有计数、`ErrClosed`。此前十八个方法里
+  有八个这么做，剩下十个从代码上看不出区别，而崩的那一个就藏在这十个里。现在有一条按源码判定的
+  守卫：任何绕过 `loadState()` 直接读 `k.state` 的方法都会红。
 
 ## v0.2.10-rc.3 — 2026-12-08
 
