@@ -680,12 +680,18 @@
      only be opened from another dialog takes --z-modal-top and is above whichever
      dialog raised it, whatever the markup order. */
   .modal-backdrop { position: fixed; inset: 0; background: var(--overlay-modal); z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  /* The glyph sheet: one definition the whole page references, never laid out itself. */
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
   /* The second tier: confirmation and prompt dialogs. These are the ones raised
      from inside another dialog, so they must outrank it; they stay below the
      popover rung, because a context menu opened from one of them is still a menu. */
   #modal-confirm { z-index: var(--z-modal-top); }
   #modal-cmd { z-index: var(--z-modal-top); }
   #modal-close-session { z-index: var(--z-modal-top); }
+  /* The port-forward form, since the extension editor raises it: the tunnels a template
+     declares are edited with this same form, and #modal-ext is declared AFTER it in the
+     markup, so at the base rung the editor painted over the form the user just opened. */
+  #modal-forward { z-index: var(--z-modal-top); }
   .modal-backdrop.hidden { display: none; }
   .modal { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 10px; max-width: 720px; width: 100%; max-height: 90vh; overflow: auto; box-shadow: 0 16px 48px var(--shadow-modal); }
   .modal-h { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-elevated); }

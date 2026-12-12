@@ -456,7 +456,7 @@ function refreshSessionTabbar() {
         '<span class="session-tab-review" hidden data-i18n-title="tab.reviewWaiting"></span>' +
         '<span class="session-tab-panels" hidden></span>' +
         '<span class="session-tab-close" role="button" title="Close window (session keeps running)" data-i18n-title="tab.closeWindow" aria-label="Close window" data-i18n-aria="tab.aria.closeWindow">' +
-        '<svg viewBox="0 0 12 12" width="10" height="10"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></span>';
+        '<svg viewBox="0 0 12 12" width="10" height="10"><use href="#i-x"/></svg></span>';
       tab.addEventListener('click', function (e) {
         if (e.target.closest('.session-tab-close')) return;
         /* The monitor glyph is the tick. Anything else on the tab opens its
@@ -2785,6 +2785,9 @@ function focusShellWindow(ex, opts) {
 // Session the shared forward modal is currently bound to, set by
 // openForwardModal and read by createForward.
 var _fwdSessionId = '';
+// Set when the same form is collecting a DECLARATION rather than a live forward: the
+// extension editor passes a callback and gets the fields instead of a POST.
+var _fwdDeclare = null;
 
 /* Language switch: three idempotent redraws of state this module already holds
    (no requests, no window rebuilds). */

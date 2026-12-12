@@ -39,6 +39,13 @@ func TestIndexHTMLReferencesOnlyExistingAssets(t *testing.T) {
 		if strings.HasPrefix(ref, "/") || strings.Contains(ref, "://") {
 			continue // absolute or external
 		}
+		if strings.HasPrefix(ref, "#") {
+			// A fragment names something inside this same document — the glyph sheet's
+			// <symbol> — so there is nothing to fetch. Only a fragment that is neither
+			// defined here nor an id on an element would be a real 404, and that is not
+			// what this test is about: it guards the asset split.
+			continue
+		}
 		// Serve it through the same handler the browser hits, so a path that
 		// exists on disk but is unreachable over HTTP still fails.
 		rr := httptest.NewRecorder()
@@ -182,6 +189,52 @@ func TestCSSIsExtractedAndServable(t *testing.T) {
 	}
 	if css := readAppCSS(t); !strings.Contains(css, ".app-header") {
 		t.Error("the imported CSS chunks do not contain the app's own rules; the extraction looks wrong")
+	}
+}
+
+// ONE GLYPH, ONE DEFINITION. The close X was pasted inline in nineteen places across six
+// files, and seven of those copies had already drifted — they lost `stroke-linecap="round"`
+// and drew square caps while the other twelve drew round ones. Nothing caught it, because a
+// pasted icon has no compiler and no test. So the icon lives in index.html's sprite sheet as
+// `#i-x`, every caller names it, and this walks the real asset tree to keep it that way.
+//
+// The path data is the needle: any file that draws that X literally is a copy that will drift
+// on its own schedule, whichever size or third attribute it happens to carry.
+func TestTheCloseIconIsDefinedOnce(t *testing.T) {
+	const pathData = `d="M2 2l8 8M10 2L2 10"`
+
+	defs := 0
+	var copies []string
+	err := fs.WalkDir(Assets(), "static/js", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return err
+		}
+		s, err := readAsset(p)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(normalizeNL(s), pathData) {
+			copies = append(copies, p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := readAssetLF(t, "index.html")
+	defs = strings.Count(index, pathData)
+	if defs != 1 {
+		t.Errorf("index.html draws the close X %d times; it belongs in the sprite sheet once", defs)
+	}
+	for _, p := range copies {
+		t.Errorf("%s draws its own close X; use <use href=\"#i-x\"/> so the glyph cannot drift", p)
+	}
+	// And the sheet has to be the round-capped one: the square-capped variant was the bug.
+	if !strings.Contains(index, `id="i-x"`) || !strings.Contains(index, `stroke-linecap="round" d="M2 2l8 8M10 2L2 10"`) {
+		t.Error("the sprite sheet has no round-capped #i-x symbol")
+	}
+	if n := strings.Count(index, `<use href="#i-x"/>`); n < 6 {
+		t.Errorf("only %d places reference the shared glyph; the dialogs in index.html should all use it", n)
 	}
 }
 

@@ -32,7 +32,7 @@ _shareRoot.innerHTML = [
   '<div id="modal-share" class="modal-backdrop hidden" role="dialog" aria-modal="true">',
   '<div class="modal" style="max-width:520px"><div class="modal-h">',
   '<h2 id="share-title" data-i18n="share.titleExport">Export or share a host</h2>',
-  '<button type="button" id="share-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 2l8 8M10 2L2 10"/></svg></button>',
+  '<button type="button" id="share-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>',
   '</div><div class="modal-body">',
   '<p id="share-err" class="err" style="display:none"></p>',
   /* Sending: what is ticked, and who may open it. A <select> rather than a row of

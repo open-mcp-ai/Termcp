@@ -71,7 +71,7 @@ function openPendingShellWindow(connName, pos, abortCtl) {
         '</button>' +
         SHELL_WINDOW_MIN_HTML +
         '<button type="button" class="close-btn" title="Close (cancel connect)" data-i18n-title="win.closeCancel">' +
-          '<svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg>' +
+          '<svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg>' +
         '</button>' +
       '</div>' +
     '</div>' +
@@ -240,7 +240,7 @@ var SHELL_REVIEW_SHEET_HTML =
         '<span class="shell-review-switch-text" data-i18n="review.off">Review</span>' +
       '</label>' +
       '<button type="button" class="shell-review-sheet-close" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria="common.close">' +
-        '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg>' +
+        '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><use href="#i-x"/></svg>' +
       '</button>' +
     '</div>' +
     '<div class="shell-review-sheet-b">' +
@@ -306,7 +306,7 @@ function openShellWindow(connLabel, sessionId, pos, opts) {
         '</button>' +
         SHELL_WINDOW_MIN_HTML +
         '<button type="button" class="close-btn" title="Delete session" data-i18n-title="session.delete.title">' +
-          '<svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg>' +
+          '<svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg>' +
         '</button>' +
       '</div>' +
     '</div>' +

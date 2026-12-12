@@ -901,6 +901,10 @@ onLangChange(function () {
  * _sid alone cannot tell the two kinds of window apart.
  */
 var _extDialogName = null;   // extension the configuration modal is showing; null = a new one
+/* The host the document currently says, as far as this page knows. The field is a control
+   over the document, not a second copy of it: comparing the two is what tells a save whether
+   there is anything to write (see extApplyHost). */
+var _extTargetInDoc = '';
 var _extDetail = {};         // name -> failure history, for the open windows
 
 function extModalEl(id) { return document.getElementById(id); }
@@ -956,7 +960,7 @@ function openExtensionWindow(name, pos) {
         '<button type="button" class="conn-edit-btn ext-win-config" title="Edit profile" data-i18n-title="conn.aria.editProfile" aria-label="Edit profile" data-i18n-aria="conn.aria.editProfile">' + SVG_CONN_EDIT + '</button>' +
         SHELL_WINDOW_MAX_HTML +
         SHELL_WINDOW_MIN_HTML_CARD +
-        '<button type="button" class="close-btn" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>' +
+        '<button type="button" class="close-btn" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>' +
       '</div>' +
     '</div>' +
     '<div class="shell-window-content"><div class="ext-win-body">' +
@@ -1211,19 +1215,27 @@ function openExtensionDialog(name) {
   var previewBtn = extModalEl('modal-ext-preview');
   if (previewBtn) previewBtn.style.display = name ? '' : 'none';
   modal.classList.remove('hidden');
+  var area = extModalEl('ext-f-toml');
   if (name) {
     loadExtensionTemplate(name);
   } else {
     paintExtensionHoles(null, null);
-    var area = extModalEl('ext-f-toml');
     if (area) area.value = extTomlSeed();
     if (nameEl) nameEl.focus();
   }
+  /* Built per open rather than once per page: the labels come from t(), and a language
+   * switch while the dialog is closed would otherwise leave the next open in the old one. */
+  if (area) buildExtForwardsSection(area);
+  if (area) buildExtTargetField(area);
+  refreshExtForwards();
 }
 
 function closeExtensionDialog() {
   var modal = extModalEl('modal-ext');
   if (modal) modal.classList.add('hidden');
+  /* THE FORM THE EDITOR RAISED GOES WITH IT. Left open it would be a dialog over nothing,
+   * and an entry into its fields would land in a document the person can no longer see. */
+  if (_fwdDeclare) hideModal('modal-forward');
   _extDialogName = null;
   showExtError('');
 }
@@ -1233,6 +1245,232 @@ function showExtError(msg) {
   if (!err) return;
   err.textContent = msg || '';
   err.style.display = msg ? 'block' : 'none';
+}
+
+/* ---- The tunnels a template declares ---------------------------------------- */
+
+/* THE LIST ABOVE THE DOCUMENT IS THE SAME DATA, READABLE. A `[[forward]]` table is
+ * three to five lines of TOML that have to agree with each other (`kind` decides which
+ * of the address keys mean anything), and the form that already gets that right is the
+ * port-forward dialog the session panel uses. So this section is a list plus that
+ * dialog, and the document stays the single place the data lives: every edit here goes
+ * to the server, which returns the new TEXT, and the textarea is what gets saved.
+ *
+ * WHY THE SERVER WRITES THE TEXT. Finding where one `[[forward]]` table ends and the
+ * next begins is a fact about TOML, not about a string; a browser-side splitter would be
+ * a second parser that disagrees with the one that will read the file.
+ */
+var _extForwards = [];
+/* The hosts a [[targets]] template declares its tunnels for. Empty for the single-target
+ * form, which is the one this section can edit. */
+var _extForwardHosts = [];
+
+function renderExtForwards() {
+  var list = document.getElementById('ext-fw-list');
+  if (!list) return;
+  var add = document.getElementById('ext-fw-add');
+  if (add) add.style.display = _extForwardHosts.length ? 'none' : '';
+  if (_extForwardHosts.length) {
+    /* A MULTI-HOST TEMPLATE IS EDITED IN THE TEXT. Its tunnels belong to their hosts, so
+     * a top-level add would have nowhere to put one - the save would be refused for a
+     * reason the person did not ask about - and a row without its host would read as a
+     * tunnel on the extension's own connection. */
+    list.innerHTML = '<div class="ext-fw-empty">' +
+      escapeHtml(t('ext.modal.forwardsPerHost', { hosts: _extForwardHosts.join(', ') })) +
+      '</div>' +
+      _extForwards.map(function (f) {
+        return '<div class="ext-fw-row"><span class="ext-fw-label">' + escapeHtml(f.host + ': ' + forwardLabel(f)) +
+          '</span></div>';
+      }).join('');
+    return;
+  }
+  if (!_extForwards.length) {
+    list.innerHTML = '<div class="ext-fw-empty">' + escapeHtml(t('ext.modal.forwardsEmpty')) + '</div>';
+    return;
+  }
+  list.innerHTML = _extForwards.map(function (f, i) {
+    var title = escapeHtml(t('ext.modal.forwardsRemove'));
+    return '<div class="ext-fw-row"><span class="ext-fw-label">' + escapeHtml(forwardLabel(f)) +
+      '</span><button type="button" class="ext-fw-del" data-fw-index="' + i + '" title="' + title +
+      '" aria-label="' + title + '">\u2715</button></div>';
+  }).join('');
+}
+
+/* One round trip per edit: the document goes up, the document comes back. `op` is the
+ * whole request, so the three operations share this function rather than three fetches. */
+function editExtForwards(op, extra) {
+  var area = extModalEl('ext-f-toml');
+  if (!area) return Promise.resolve();
+  var body = { toml: area.value, op: op };
+  if (extra) { Object.keys(extra).forEach(function (k) { body[k] = extra[k]; }); }
+  return fetch(apiPath('/api/extensions/template/forwards'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).then(function (r) {
+    if (!r.ok) {
+      return r.text().then(function (msg) { throw new Error((msg || '').trim() || r.status); });
+    }
+    return r.json();
+  }).then(function (j) {
+    area.value = j.toml;
+    _extForwards = j.forwards || [];
+    _extForwardHosts = j.hosts || [];
+    /* The host field follows the document: it is where the answer is shown, not where it
+     * is kept. A [[targets]] template has no single one, so the field goes away rather
+     * than sit there empty and editable. */
+    var targetEl = extModalEl('ext-f-target');
+    if (targetEl) {
+      /* `internal` when the document names no host: that is the one answer that needs no
+       * ssh_config at all, and the field is where a person reads what the extension will
+       * run on - an empty field over a document that would be refused at save is not. */
+      targetEl.value = j.target || 'internal';
+      _extTargetInDoc = j.target || '';
+      targetEl.style.display = _extForwardHosts.length ? 'none' : '';
+      var targetLabel = document.querySelector('#modal-ext label[for="ext-f-target"]');
+      if (targetLabel) targetLabel.style.display = _extForwardHosts.length ? 'none' : '';
+    }
+    renderExtForwards();
+    /* AN APPENDED TABLE LANDS AT THE END OF THE DOCUMENT, which is usually below the fold
+     * of the textarea: without this the person presses Add, sees a row appear above, and
+     * has to take it on faith that the text they will save contains it. */
+    if (op === 'add') area.scrollTop = area.scrollHeight;
+  }).catch(function (e) {
+    showExtError(t('ext.modal.forwardsFailed', { msg: String(e.message || e) }));
+  });
+}
+
+function addExtForward(decl) {
+  showExtError('');
+  return editExtForwards('add', { forward: decl });
+}
+
+/* A document that cannot be read (mid-typing, or a syntax error) has no list to show;
+ * saying so beats an empty list that reads like "this template declares nothing". */
+function refreshExtForwards() {
+  var area = extModalEl('ext-f-toml');
+  if (!area) return Promise.resolve();
+  if (!document.getElementById('ext-fw-list')) buildExtForwardsSection(area);
+  return editExtForwards('list', null).then(function () { renderExtForwards(); });
+}
+
+/* The section above the template box, built here rather than written into the page.
+ *
+ * index.html has a size budget precisely so that the page keeps carrying structure and
+ * the modules keep carrying their own furniture; a dialog's internal list is the latter.
+ * Rebuilding it on every open is also what keeps its labels translated: the page's
+ * language switch rewrites markers it can see, and these two are made fresh from t() each
+ * time the dialog opens.
+ */
+/* THE TWO ANSWERS ALMOST EVERY EXTENSION GIVES, ASKED AS FIELDS.
+ *
+ * A name and a host are one word each, and a person who has never read a TOML file can
+ * answer both. Everything else a template can declare - a program to run, a file window,
+ * an HTTP endpoint - stays in the box below, which now starts with nothing to un-learn.
+ * The host field writes itself into the document (POST /api/extensions/template/target)
+ * because the document is still the only copy: this is a control over it, not a second one.
+ */
+function buildExtTargetField(area) {
+  var label = document.querySelector('#modal-ext label[for="ext-f-toml"]');
+  if (!label || !area || document.getElementById('ext-f-target')) return;
+  var hostLabel = document.createElement('label');
+  hostLabel.setAttribute('for', 'ext-f-target');
+  hostLabel.textContent = t('ext.modal.target');
+  var input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'ext-f-target';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = t('ext.modal.targetPh');
+  input.addEventListener('change', function () { setExtensionTarget(input.value); });
+  label.parentNode.insertBefore(hostLabel, label);
+  label.parentNode.insertBefore(input, label);
+  /* What the box is for, said once and above it: the alternative was a skeleton document
+   * that explained itself with syntax the reader did not know. */
+  var hint = document.createElement('p');
+  hint.className = 'ext-toml-hint';
+  hint.textContent = t('ext.modal.tomlHint');
+  area.parentNode.insertBefore(hint, area);
+}
+
+/* setExtensionTarget puts the host into the document, keeping every other line as it is.
+ * It answers whether the document says it now: a save that ignored the answer would send a
+ * template the store then refuses, with a message about a rule the person did not break. */
+function setExtensionTarget(target) {
+  var area = extModalEl('ext-f-toml');
+  if (!area) return Promise.resolve(true);
+  showExtError('');
+  return fetch(apiPath('/api/extensions/template/target'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ toml: area.value, target: target })
+  }).then(function (r) {
+    if (!r.ok) {
+      return r.text().then(function (msg) { throw new Error((msg || '').trim() || r.status); });
+    }
+    return r.json();
+  }).then(function (j) {
+    area.value = j.toml;
+    _extTargetInDoc = String(target || '');
+    return true;
+  }).catch(function (e) {
+    showExtError(String((e && e.message) || e));
+    return false;
+  });
+}
+
+/* extApplyHost writes the field into the document before it is saved.
+ *
+ * In the ordinary case it is a no-op: the field is loaded from the document, and typing in
+ * it fires a change that already wrote the line. It matters when the person types a host and
+ * presses Save without leaving the field - the change event never fired, and the host they
+ * are looking at is not yet in the text that goes to the store. */
+function extApplyHost() {
+  var host = extModalEl('ext-f-target');
+  var area = extModalEl('ext-f-toml');
+  if (!host || !area || host.style.display === 'none') return Promise.resolve(true);
+  var want = String(host.value || '').trim();
+  if (!want || want === _extTargetInDoc) return Promise.resolve(true);
+  return setExtensionTarget(want);
+}
+
+function buildExtForwardsSection(area) {
+  var old = document.getElementById('ext-fw-list');
+  if (old) {
+    if (old.previousElementSibling) old.previousElementSibling.remove();
+    old.remove();
+  }
+  var head = document.createElement('div');
+  head.className = 'ext-fw-head';
+  head.innerHTML = '<span>' + escapeHtml(t('ext.modal.forwards')) + '</span>' +
+    '<button type="button" class="btn" id="ext-fw-add">' + escapeHtml(t('ext.modal.forwardsAdd')) + '</button>';
+  var list = document.createElement('div');
+  list.className = 'ext-fw-list';
+  list.id = 'ext-fw-list';
+  head.querySelector('#ext-fw-add').addEventListener('click', function () {
+    /* THE SAME FORM AS THE PANEL, collecting a declaration instead of creating a live
+     * forward: the fields, the direction rules and the listen-address naming are
+     * identical, and a second dialog would be a second place for them to drift. */
+    openForwardModal(null, { onDeclare: addExtForward });
+  });
+  list.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('.ext-fw-del') : null;
+    if (!btn) return;
+    showExtError('');
+    editExtForwards('remove', { index: parseInt(btn.getAttribute('data-fw-index'), 10) || 0 });
+  });
+  area.parentNode.insertBefore(head, area);
+  area.parentNode.insertBefore(list, area);
+}
+
+/* Typed edits are the other way this data changes, so the list catches up when the box
+ * loses focus rather than on every keystroke: a document is not valid TOML for most of
+ * the time somebody is writing one. It is bound ONCE, at load, because the textarea is
+ * page structure that the dialog shows rather than creates — binding it beside the
+ * rebuilt list would add a handler per open. */
+var _extFwArea = document.getElementById('ext-f-toml');
+if (_extFwArea) {
+  _extFwArea.addEventListener('change', function () { refreshExtForwards(); });
 }
 
 /* ---- The card's readout ----------------------------------------------------- */
@@ -1385,8 +1623,7 @@ function holeEditor() {
     '<div class="modal" style="max-width:420px">' +
     '<div class="modal-h"><h2 id="modal-ext-value-title"></h2>' +
     '<button type="button" class="modal-x" data-act="cancel" title="' + escapeHtml(t('common.close')) + '">' +
-    '<svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" ' +
-    'stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button></div>' +
+    '<svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button></div>' +
     '<div class="modal-body">' +
     '<p id="modal-ext-value-help" class="ext-hole-help"></p>' +
     '<p id="modal-ext-value-err" class="err" style="display:none"></p>' +
@@ -1449,7 +1686,6 @@ function openHoleEditor(name, hole) {
       if (act.getAttribute('data-act') === 'save') save(); else close();
       return;
     }
-    if (e.target === box) close();
   }
   function onKey(e) {
     if (e.key === 'Escape') { e.stopPropagation(); close(); }
@@ -1490,6 +1726,7 @@ function loadExtensionTemplate(name) {
     .then(function (text) {
       if (_extDialogName !== name) return;
       if (area) area.value = text;
+      refreshExtForwards();
       return fetch(apiPath('/api/extensions/') + encodeURIComponent(name))
         .then(function (r) { return r.ok ? r.json() : {}; })
         .then(function (doc) {
@@ -1502,27 +1739,94 @@ function loadExtensionTemplate(name) {
     });
 }
 
-/* The document a create starts from. A hole is written as a quoted placeholder —
-   `command = "{{command}}"` — because a bare `{{command}}` is not TOML and a
-   package has to parse before anybody has filled anything in. The [params] block
-   is what tells a reader (and the panel) what the hole is for. */
+/* THE DOCUMENT A CREATE STARTS FROM IS A COMMENT; the rest is what the person adds.
+ *
+ * It used to be a package skeleton: a description, `mode = "pipe"`, `command = "{{command}}"`
+ * and a [params] block teaching the hole syntax. That is the shape of a template somebody
+ * PUBLISHES - an unfilled hole, a program the installation has not chosen yet - and a person
+ * who wants a tunnel to their own host was handed a document they could not read, could not
+ * run, and had to delete line by line before it described their case. The syntax it taught
+ * lives in /api.md and in the panel's own hole rows.
+ *
+ * COMMENTS THAT TEACH, AND NOT ONE LIVE LINE. Two earlier versions were wrong in opposite
+ * ways. The skeleton was live config nobody could read; then it was `target = "internal"`,
+ * one live key, which is a line somebody edits by accident into a document that does not
+ * load. Now every line is a comment - inert, so the box cannot be broken from inside it -
+ * and the comments are the MENU: the four shapes an extension can have, two keys each, so a
+ * person can see what is possible and delete four `#` characters, and an agent reading the
+ * same box knows the field names without being told. The host is not here because it is a
+ * field (extApplyHost writes it on save); the tunnels are not here because they have a
+ * button. What is left is the part that has no other way to be explained.
+ *
+ * AND IT IS ENGLISH WHATEVER THE UI LANGUAGE IS. This text is not interface copy: it is the
+ * beginning of a document that gets saved, committed to a repository, opened in an editor
+ * and read by other tools, and a non-ASCII line in it is a line that arrives as mojibake in
+ * whatever locale touched it first. Everything else in the file it introduces - `command`,
+ * `[[forward]]`, the program's own arguments - is ASCII for the same reason, and an
+ * English menu matches the language those keys are spelled in. The line under it says so,
+ * once, so nobody translates it back.
+ *
+ * ONE BLOCK PER SHAPE, AND EACH BLOCK NAMES ITS PREREQUISITE. The earlier version listed the
+ * keys and stopped there, which answers "what can I write" and not "will it work": a
+ * program that is not installed on the host, a url that is only reachable from this machine,
+ * a relative path, a `command` and a `url` in the same document. Those are the mistakes the
+ * menu can prevent, so each block says the one thing that has to be true for it to load and
+ * run, in the words the failure would use. */
 function extTomlSeed() {
   return [
-    '# Holes are "{{name}}", declared under [params.<name>]. Their values belong to',
-    '# this installation, are never exported, and survive a template upgrade.',
-    'description = "what this extension is for"',
-    'target = "internal"',
-    'mode = "pipe"',
-    'command = "{{command}}"',
-    '',
-    '# A read-only window onto remote files instead of a program: paths = ["/srv/docs/"]',
-    '# An HTTP MCP endpoint instead of a program: url = "https://mcp.example.com/mcp"',
-    '',
-    '[params.command]',
-    'type = "string"',
-    'help = "The program that serves MCP over the pipe (its arguments are `args`)"',
-    ''
-  ].join('\n');
+    '# Everything this extension provides goes in this box, and every line of it is a',
+    '# comment: delete the leading # from the lines you need. Tunnels are here too,',
+    '# though the button above writes the same tables for you.',
+    '#',
+    '# ==== A program to run ====',
+    '# Installed on the host named above, on its PATH, and it has to KEEP RUNNING: the',
+    '# channel is a conversation, so a command that exits leaves the extension unavailable.',
+    '# If it speaks MCP on stdin/stdout the agent can open it as a peer; if not, it is a',
+    '# program you type into.',
+    '# It starts when something asks for it - unless this extension also carries a tunnel',
+    '# above, which keeps it up from boot.',
+    '#   command = "my-server"',
+    '#   args = ["--stdio"]',
+    '#',
+    '# ==== An HTTP MCP endpoint ====',
+    '# Requests leave FROM the host named above, not from this machine: 127.0.0.1 is that',
+    '# host\'s loopback. A command and a url exclude each other - both would claim the same',
+    '# channel.',
+    '#   url = "http://127.0.0.1:8080/mcp"',
+    '#',
+    '# ==== A file window ====',
+    '# Absolute paths on the host named above, read-only. A directory grants its whole',
+    '# subtree. No program and no shell run for this: the connection is there so the file',
+    '# tools can read. Writing is a separate decision, and allow is a whole whitelist - a',
+    '# write window lists all four ids, not just the one it adds.',
+    '#   paths = ["C:/work"]',
+    '#   allow = ["file.read", "file.stat", "file.urls", "file.write"]',
+    '#',
+    '# ==== A shell of your own ====',
+    '# An interactive terminal in this window, on the host named above. No program',
+    '# needed.',
+    '#   mode = "pty"',
+    '#',
+    '# ==== A tunnel ====',
+    '# A listener that opens with the extension and stays open: it is what makes a',
+    '# template with no program worth having, and it is also what keeps this one up',
+    '# from boot instead of starting when something asks for it. kind decides the',
+    '# direction - "local" listens here and dials FROM the host named above, "remote"',
+    '# listens there and dials from here, "dynamic" is a SOCKS proxy listening here.',
+    '# A port of 0 lets the kernel choose, and the card shows the number it got.',
+    '# bind_host left out means loopback only; "0.0.0.0" publishes the listener.',
+    '#   [[forward]]',
+    '#   kind = "local"',
+    '#   bind_host = "127.0.0.1"',
+    '#   local_port = 18080',
+    '#   remote_host = "127.0.0.1"',
+    '#   remote_port = 5432',
+    '#',
+    '# ==== For the person and for the agent (with any of the above) ====',
+    '# description is the line a person reads; notes is what the agent is told.',
+    '#   description = "what this extension is for"',
+    '#   notes = "when to reach for it, and how"'
+  ].join(String.fromCharCode(10)) + String.fromCharCode(10);
 }
 
 /* extSaveTemplate writes the document. The values are NOT part of this call: they
@@ -1570,8 +1874,11 @@ function showExtensionPreview(name, rendered) {
       escapeHtml(t('common.close')) + '">×</button></div>' +
       '<div class="modal-body"><pre></pre></div></div>';
     document.body.appendChild(box);
+    /* Only the explicit close: same reason as the editor. A preview is a window
+       the user may select text in, and a click on the backdrop to finish a
+       selection would dismiss the text they were reading. */
     box.addEventListener('click', function (e) {
-      if (e.target === box || e.target.closest('[data-preview-close]')) box.classList.add('hidden');
+      if (e.target.closest('[data-preview-close]')) box.classList.add('hidden');
     });
     box.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { e.stopPropagation(); box.classList.add('hidden'); }
@@ -1585,12 +1892,6 @@ function showExtensionPreview(name, rendered) {
 function extSaveTemplate() {
   var name = _extDialogName;
   var forCreate = !name;
-  var area = extModalEl('ext-f-toml');
-  var body = area ? area.value : '';
-  if (!body.trim()) {
-    showExtError(t('ext.modal.tomlEmpty'));
-    return;
-  }
   var query = '';
   if (forCreate) {
     var nameEl = extModalEl('ext-f-name');
@@ -1603,6 +1904,30 @@ function extSaveTemplate() {
   }
   var saveBtn = extModalEl('modal-ext-save');
   if (saveBtn) saveBtn.disabled = true;
+  /* THE HOST COMES FIRST, THEN THE DOCUMENT IS READ. Applying it afterwards would save the
+   * text as it was before the field was answered, and an empty box is not an error either:
+   * a field and no text is a template of tunnels only, which is what most of these are. */
+  extApplyHost().then(function (applied) {
+    if (!applied) {
+      if (saveBtn) saveBtn.disabled = false;
+      return;
+    }
+    var area = extModalEl('ext-f-toml');
+    var body = area ? area.value : '';
+    if (!body.trim()) {
+      if (saveBtn) saveBtn.disabled = false;
+      showExtError(t('ext.modal.tomlEmpty'));
+      return;
+    }
+    extSendTemplate(name, forCreate, query, body, saveBtn);
+  });
+}
+
+/* extSendTemplate posts the document. It is the second half of the save, split off because
+   the first half may have to write the host field into the text before there is anything to
+   post - and a nested promise chain for that would have put the whole request one indent
+   deeper for no reason. */
+function extSendTemplate(name, forCreate, query, body, saveBtn) {
   fetch(forCreate ? apiPath('/api/extensions') + query
                   : apiPath('/api/extensions/') + encodeURIComponent(name), {
     method: forCreate ? 'POST' : 'PUT',
@@ -1811,9 +2136,10 @@ function closeExtAddMenu() {
     if (!name) return;
     deleteOneExtension(name, extWinFor(name));
   });
-  modal.addEventListener('click', function (e) {
-    if (e.target === modal) closeExtensionDialog();
-  });
+  /* NO CLICK-OUTSIDE-TO-CLOSE. The dialog owns a resize corner, so a drag that ends
+     outside its panel lands a click on this backdrop and would close the thing the
+     user was in the middle of sizing. There is an X in the header and Escape: two
+     explicit doors, and neither fires from a gesture meant to resize. */
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     if (!modal.classList.contains('hidden')) {

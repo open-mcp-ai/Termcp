@@ -95,6 +95,16 @@ function _initShellWindowUI(win, connLabel, sessionId) {
       openForwardModal(sessionId);
     });
   }
+  /* Keeping the tunnels lives in the forwards module next to the code that creates and
+     deletes them; this button is the panel's door to it. */
+  var fwExtBtn = win.querySelector('.shell-fw-ext-btn');
+  if (fwExtBtn) {
+    fwExtBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      keepForwardsAsExtension(sessionId);
+    });
+  }
+
   var fwRefreshBtn = win.querySelector('.shell-fw-refresh-btn');
   if (fwRefreshBtn) {
     fwRefreshBtn.addEventListener('click', function(e) {

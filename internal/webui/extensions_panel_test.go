@@ -3,9 +3,12 @@ package webui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/open-mcp-ai/termcp/internal/extensions"
 )
 
 // TestExtensionPanelWearsFlatKeys pins the extension plate's controls.
@@ -309,11 +312,29 @@ func TestExtensionCardIsAWindowAndConfigIsAModal(t *testing.T) {
 	if !strings.Contains(ext, "area.value = extTomlSeed();") {
 		t.Error("a create must start from the default template")
 	}
-	if !strings.Contains(ext, "{{name}}") {
-		t.Error("the default template must show what a hole looks like")
+	// THE SEED IS A MENU OF COMMENTS. It used to be a live skeleton (`command = "{{command}}"`,
+	// `mode = "pipe"`, a [params] block) — the shape of a template somebody publishes, handed
+	// to a person who wanted a tunnel to their own host: an unfilled hole cannot run, and
+	// syntax nobody has read is not an explanation. A single live `target` line was the next
+	// try and was still a line somebody edits by accident into a document that does not
+	// load. Now every line is a comment — inert — and the comments say what an extension can
+	// be, so a person sees the four shapes and deletes four `#` characters while an agent
+	// reads the same box and learns the field names. The host is absent because it is a
+	// field, the tunnels because they have a button: what is left is the part with no other
+	// way to be explained.
+	//
+	// IT IS ENGLISH IN EVERY LANGUAGE, because it is not interface copy: it is the first
+	// lines of a file that gets saved, committed, opened in an editor and read by tools. A
+	// non-ASCII line there arrives as mojibake in whatever locale touched it first, and the
+	// keys around it - `command`, `[[forward]]`, a program's own arguments - are ASCII for
+	// exactly that reason. The test below reads the seed from the module, not from a catalog,
+	// so a well-meaning translation cannot put it back.
+	seed := between(t, ext, "function extTomlSeed() {", "\n}")
+	if strings.Contains(seed, "t('ext.modal") {
+		t.Errorf("the seed must not be translated; it is the head of a saved file:\n%s", seed)
 	}
-	if !strings.Contains(ext, "[params.<name>]") {
-		t.Error("the default template must show that a hole declares itself")
+	if !strings.Contains(seed, "].join(String.fromCharCode(10))") {
+		t.Errorf("the seed should be a list of lines:\n%s", seed)
 	}
 	// THE HOLES ARE THE FORM. A value is set by hole name, never by editing a file.
 	// THE FORM IS A TABLE, AND IT EXPLAINS NOTHING. A caption about saving answers a
@@ -392,7 +413,7 @@ func TestExtensionPanelIsResponsive(t *testing.T) {
 		".conn-tile.ext-card.batch-selected {",
 		// The dialog's status readout folds its labels on a phone.
 		".ext-status-label { flex: 0 0 68px; font-size: .56rem; }",
-		"#ext-f-toml { width: 100%; min-height: 240px;",
+		"#ext-f-toml { width: 100%; min-height: 200px;",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("workspace.css is missing %q", want)
@@ -882,5 +903,386 @@ func TestTheListDoesNotMoveUnderTheHand(t *testing.T) {
 		if !strings.Contains(src, want) {
 			t.Errorf("the repaint must key cards by name and reorder in place; missing %q", want)
 		}
+	}
+}
+
+// THE SEED IS INERT, ASCII AND STRUCTURED. Three ways to get it wrong, each with its own
+// failure: a live line is a document somebody breaks by reading it wrong; a translated line
+// is a document that arrives as mojibake downstream (it is saved, committed and read by other
+// tools, and the keys beside it are ASCII); a menu that dropped a shape is a shape the reader
+// cannot find. `{{hole}}` and `[params]` stay out - those are how a template is PUBLISHED,
+// and a person creating one for their own host has no installation to leave them for.
+func seedLines(t *testing.T, ext string) []string {
+	t.Helper()
+	body := between(t, ext, "function extTomlSeed() {", "\n}")
+	var lines []string
+	// The literals are single-quoted JS strings, so an escaped quote is one rune of the
+	// text and not the end of it: `host\'s` is part of a line, and a naive `'[^']*'` would
+	// cut it in half and report the remainder as a live line.
+	for _, m := range regexp.MustCompile(`'((?:[^'\\]|\\.)*)'`).FindAllStringSubmatch(body, -1) {
+		lines = append(lines, strings.ReplaceAll(m[1], `\'`, `'`))
+	}
+	if len(lines) == 0 {
+		t.Fatalf("the seed is not a list of strings:\n%s", body)
+	}
+	return lines
+}
+
+func TestTheSeededTemplateIsACommentMenu(t *testing.T) {
+	lines := seedLines(t, readAssetLF(t, "static/js/extensions.js"))
+	joined := strings.Join(lines, "\n")
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			t.Errorf("the seed has a live line %q; only a comment is inert", trimmed)
+		}
+		// ASCII is the point, not a nicety: this text is written to a file that tools in
+		// other locales read (see the comment above extTomlSeed).
+		if i := strings.IndexFunc(line, func(r rune) bool { return r > 0x7e }); i >= 0 {
+			t.Errorf("the seed has a non-ASCII rune %q in %q: a saved document is data", string([]rune(line)[i]), line)
+		}
+	}
+	for _, shape := range []string{"command", "url", "paths", "mode"} {
+		if !strings.Contains(joined, shape+" = ") {
+			t.Errorf("the seed no longer shows %q, so that shape has no example", shape)
+		}
+	}
+	for _, unwanted := range []string{"{{", "[params."} {
+		if strings.Contains(joined, unwanted) {
+			t.Errorf("the seed teaches %q, which is a package's concern, not a create's", unwanted)
+		}
+	}
+
+	// ONE BLOCK PER SHAPE, EACH WITH ITS PREREQUISITE. A menu that lists keys answers "what
+	// can I write" and not "will it work", and the four mistakes it can prevent are the ones
+	// people actually make: a program that is not on the host, a url that only resolves from
+	// here, a relative path, a command beside a url (both claim the same channel). Each
+	// block therefore says the one thing that has to be true, in the words its failure uses.
+	for key, want := range map[string]string{
+		"command": "Installed on the host named above, on its PATH",
+		"url":     "leave FROM the host named above",
+		"paths":   "Absolute paths on the host named above",
+		"mode":    "No program",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the %q block no longer states its prerequisite (%q)", key, want)
+		}
+	}
+	// allow is a WHOLE whitelist, not a permission to add: naming only the new id would take
+	// away the reading the file window derives, so the write example lists all four.
+	if !strings.Contains(joined, `allow = ["file.read", "file.stat", "file.urls", "file.write"]`) {
+		t.Error("the write example must spell the whole allow list, not just the id it adds")
+	}
+}
+
+// THE CORNER BELONGS TO THE DIALOG. A textarea is draggable by default and it was the only
+// resizable thing in this dialog: the document became a ~150px column in the middle of a
+// wide window, at a size that did not survive the next open. Both halves have to hold —
+// a dialog that resizes over a box that does not follow, or a box that still drags inside
+// a dialog the person just enlarged, are the same complaint from the other side.
+func TestTheExtensionDialogIsTheResizablePart(t *testing.T) {
+	css := readAssetLF(t, "static/css/workspace.css")
+	rule := func(sel string) string {
+		for _, block := range strings.Split(css, "}") {
+			if strings.Contains(block, sel+" {") || strings.HasPrefix(strings.TrimSpace(block), sel+" {") {
+				return block
+			}
+		}
+		return ""
+	}
+
+	dialog := rule("#modal-ext .modal")
+	if !strings.Contains(dialog, "resize: both") {
+		t.Errorf("the dialog cannot be resized: %q", dialog)
+	}
+	// A cap that also caps the drag makes the corner stop silently at the size it started.
+	if strings.Contains(dialog, "max-width: 560px") {
+		t.Errorf("the dialog's width is capped at its starting size, so dragging right does nothing: %q", dialog)
+	}
+	box := rule("#ext-f-toml")
+	if !strings.Contains(box, "resize: none") {
+		t.Errorf("the document box is still draggable: %q", box)
+	}
+	if !strings.Contains(box, "flex: 1 1 auto") || !strings.Contains(box, "width: 100%") {
+		t.Errorf("the box does not follow the dialog's size: %q", box)
+	}
+	// And the markup must not re-cap it from the inside: an inline max-width wins over
+	// anything the stylesheet says about resizing.
+	html := readAssetLF(t, "index.html")
+	if strings.Contains(html, `class="modal" style="max-width:560px"`) {
+		t.Error("index.html still caps #modal-ext at 560px inline")
+	}
+}
+
+// SHRINKING THE DIALOG HIDES ITS OWN BUTTONS, SO IT SAYS SO. The corner lets the height go
+// down to 280px while the body needs over 500, which puts the action row below the fold; a
+// wheel scrolls it but a wheel is not a signpost. theme.css hides every scrollbar on the page
+// layer on purpose, so this one dialog has to opt back in - and `scrollbar-width` is the
+// property that does it, because Chromium ignores ::-webkit-scrollbar the moment that property
+// is set to anything but auto. Asserting the property is what keeps the visible bar from
+// silently regressing to the invisible one.
+func TestTheResizableDialogKeepsItsScrollbar(t *testing.T) {
+	css := readAssetLF(t, "static/css/workspace.css")
+	body := ""
+	for _, block := range strings.Split(css, "}") {
+		if strings.Contains(block, "#modal-ext .modal-body {") {
+			body = block
+			break
+		}
+	}
+	if body == "" {
+		t.Fatal("the dialog body has no rule of its own")
+	}
+	if !strings.Contains(body, "overflow: auto") {
+		t.Errorf("the body does not scroll when the dialog shrinks: %q", body)
+	}
+	if !strings.Contains(body, "scrollbar-width: thin") {
+		t.Errorf("the body inherits the page's hidden scrollbar, so a shrunken dialog hides its buttons with no sign of more: %q", body)
+	}
+}
+
+// A DIALOG THAT RESIZES CANNOT ALSO CLOSE ON A CLICK SOMEWHERE ELSE. The backdrop is the
+// dialog's own full-screen element, so a resize drag that ends outside the panel finishes
+// with a click ON the backdrop — the same event the close-on-outside listener was waiting
+// for. The two gestures are indistinguishable at that point, and the one that wins is the
+// one the user did not mean: the dialog vanished mid-drag, taking the document with it.
+//
+// SO THE DOOR IS THE X, and the header, Cancel and Escape all reach it. What is asserted is
+// that no listener closes these dialogs from a click that is not on a control: an X that
+// exists and a backdrop that also closes is one door too many when a drag can reach it.
+func TestTheExtensionDialogsCloseOnTheirOwnControlsOnly(t *testing.T) {
+	js := readAssetLF(t, "static/js/extensions.js")
+	// The X and Cancel are the extension editor's doors, and they must still be wired.
+	for _, want := range []string{
+		`extModalEl('modal-ext-close').addEventListener('click', closeExtensionDialog)`,
+		`extModalEl('modal-ext-cancel').addEventListener('click', closeExtensionDialog)`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("the dialog lost an explicit close control: %s", want)
+		}
+	}
+	// The click that arrives on the backdrop — the tail of a resize drag, or a click meant to
+	// deselect — must reach nothing. `e.target === modal` is exactly that listener.
+	for _, dead := range []string{
+		"if (e.target === modal) closeExtensionDialog();",
+		"if (e.target === box) close();",
+		"if (e.target === box || e.target.closest('[data-preview-close]'))",
+	} {
+		if strings.Contains(js, dead) {
+			t.Errorf("a click anywhere on the backdrop closes the dialog again (%s): a resize "+
+				"drag ends on the backdrop and would dismiss it", dead)
+		}
+	}
+}
+
+// A NEW KEY IN THE TEMPLATE IS A NEW FEATURE, AND THE BOX IS WHERE A PERSON FINDS OUT.
+//
+// The seed is the only place a create explains what a template can say. When a field was
+// added to Extension and nobody touched it, the feature existed and the one document a
+// person starts from never named it — port forwards were exactly that: a whole section in
+// the dialog, a TOML table the store accepts, and not one line in the menu. Nothing failed,
+// because nothing was comparing the store's vocabulary with what the menu teaches.
+//
+// SO THE COMPARISON IS MECHANICAL: the keys come from the struct tags, not from a list kept
+// here, and every one must either appear in the seed or be named below with the reason the
+// menu does not teach it. The reason is the point — "not in the menu" is a decision somebody
+// writes down once, not something a field can drift into by being added in a hurry.
+func TestEveryTemplateKeyIsInTheMenuOrExplained(t *testing.T) {
+	seed := strings.Join(seedLines(t, readAssetLF(t, "static/js/extensions.js")), "\n")
+	// WHY THE MENU DOES NOT TEACH THIS ONE. Every entry says where a person WOULD find it,
+	// because "not in the menu" is only honest when the answer exists somewhere else.
+	notInTheMenu := map[string]string{
+		"target":       "the Host field above the box writes it (extApplyHost); a line here would be a second copy",
+		"targets":      "the multi-host form, which replaces target; the seed teaches the one-host case a create starts from",
+		"enabled":      "this installation's switch, kept in state.toml — a package that shipped it would lose it on the next pull",
+		"rows":         "the window owns its size; a pty template does not choose one",
+		"cols":         "the window owns its size; a pty template does not choose one",
+		"channel":      "the several-processes spelling; the keys right above it are the one-process case the menu teaches",
+		"idle_timeout": "collection policy for an on-demand template; the default (never collected) is right for a new one",
+		"resident":     "staying up without a forward — a template that carries a tunnel is resident already",
+		"headers":      "belongs beside url when the endpoint wants a credential",
+		"termcp_tool":  "says a downstream speaks TERM/1; a routing fact about a server, not a shape of template",
+		"alias":        "the template's own verb list, read from `ls alias` — a menu of commands, not of keys",
+		"expose":       "publishes this instance's own HTTP surface on the target; a separate decision from what the template runs",
+		"local_host":   "what a REMOTE tunnel listens on in the target; the menu's example is the local direction",
+		"via":          "carries a tunnel on another host's connection (issue #330); a shape for a template that already works",
+	}
+	// Nested tables are checked through the parent key that is in the seed, so only the
+	// structs whose keys a seed block actually spells out are walked.
+	for _, typ := range []reflect.Type{
+		reflect.TypeOf(extensions.Extension{}),
+		reflect.TypeOf(extensions.ForwardDecl{}),
+	} {
+		for i := 0; i < typ.NumField(); i++ {
+			tag := typ.Field(i).Tag.Get("toml")
+			key := strings.Split(tag, ",")[0]
+			if key == "" || key == "-" {
+				continue
+			}
+			if strings.Contains(seed, key+" = ") || strings.Contains(seed, "[["+key+"]]") {
+				continue
+			}
+			why, ok := notInTheMenu[key]
+			if !ok {
+				t.Errorf("`%s` is a key the store accepts and the seed never shows: add a block to extTomlSeed, "+
+					"or add it to notInTheMenu with where a person does learn it", key)
+				continue
+			}
+			if strings.TrimSpace(why) == "" {
+				t.Errorf("`%s` is excused from the menu with no reason", key)
+			}
+		}
+	}
+	// The exemptions must not outlive the keys they excuse: a stale entry reads as a
+	// decision about a field that no longer exists.
+	for key := range notInTheMenu {
+		found := false
+		for _, typ := range []reflect.Type{reflect.TypeOf(extensions.Extension{}), reflect.TypeOf(extensions.ForwardDecl{})} {
+			for i := 0; i < typ.NumField(); i++ {
+				if strings.Split(typ.Field(i).Tag.Get("toml"), ",")[0] == key {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("notInTheMenu explains `%s`, which no template field declares any more", key)
+		}
+	}
+}
+
+// EVERY EXAMPLE IN THE SEED IS A DOCUMENT THAT LOADS. A menu of commented lines is only a
+// menu if deleting one `#` produces a template - an example with a typo teaches the typo, and
+// the person finds out at save time, when the error is about a document they just copied out
+// of the product. Each block is uncommented on its own, over the host the field supplies, and
+// then read and checked by the same code the store uses.
+//
+// THE PREREQUISITE LINES ARE PART OF THAT: the file window's block carries an `allow` list,
+// and a list that dropped the ids reading derives would be a menu teaching people to close
+// the window they just opened.
+func TestEveryShapeInTheSeedIsATemplateWhenUncommented(t *testing.T) {
+	body := strings.Join(seedLines(t, readAssetLF(t, "static/js/extensions.js")), "\n")
+
+	// What each block shows, uncommented one block at a time; the rest stays comments.
+	shapes := []struct {
+		key   string
+		lines []string
+	}{
+		{"command", []string{`command = "my-server"`, `args = ["--stdio"]`}},
+		{"url", []string{`url = "http://127.0.0.1:8080/mcp"`}},
+		{"paths", []string{`paths = ["C:/work"]`, `allow = ["file.read", "file.stat", "file.urls", "file.write"]`}},
+		{"mode", []string{`mode = "pty"`}},
+		// A tunnel is the shape whose keys a person is least likely to guess: a listener
+		// that lives on the extension rather than on a session, with a direction that
+		// decides which of the address keys mean anything.
+		{"forward", []string{
+			`[[forward]]`,
+			`kind = "local"`,
+			`bind_host = "127.0.0.1"`,
+			`local_port = 18080`,
+			`remote_host = "127.0.0.1"`,
+			`remote_port = 5432`,
+		}},
+	}
+
+	for _, shape := range shapes {
+		doc := body
+		for _, line := range shape.lines {
+			commented := "#   " + line
+			if !strings.Contains(doc, commented) {
+				t.Fatalf("the seed no longer shows %q (looked for %q)", line, commented)
+			}
+			doc = strings.Replace(doc, commented, line, 1)
+		}
+		doc = `target = "internal"` + "\n" + doc
+		ext, err := extensions.Parse([]byte(doc))
+		if err != nil {
+			t.Errorf("uncommenting %q does not parse: %v\n%s", shape.key, err, doc)
+			continue
+		}
+		ext.Name = "from-the-menu" // the name comes from the field, not the document
+		extensions.ApplyDefaults(ext)
+		if err := ext.Validate(); err != nil {
+			t.Errorf("uncommenting %q is refused by the store: %v\n%s", shape.key, err, doc)
+			continue
+		}
+		// A block that names its own `allow` must still be able to do what its own text
+		// says it does: the write example is checked for the read ids it has to keep.
+		if shape.key == "paths" {
+			allowed := strings.Join(ext.Allow, " ")
+			for _, id := range []string{"file.read", "file.stat", "file.urls", "file.write"} {
+				if !strings.Contains(allowed, id) {
+					t.Errorf("the file window's example drops %s from allow: %v", id, ext.Allow)
+				}
+			}
+		}
+	}
+}
+
+// WHAT THE MENU PROMISES IS WHAT THE STORE DOES. Every prerequisite in the seed is a claim
+// about the product - the program is looked up, the two channel keys exclude each other, a
+// file window reads unless told otherwise, `allow` is a whole whitelist, a shell needs no
+// program, and a template is started on demand unless a tunnel keeps it up. A claim that
+// stopped being true would be worse than a missing one: the person follows the menu, the
+// save fails, and the message is about a rule they were just told did not apply.
+func TestTheMenusPrerequisitesAreTheStoresRules(t *testing.T) {
+	read := func(doc string) *extensions.Extension {
+		t.Helper()
+		ext, err := extensions.Parse([]byte("target = \"internal\"\n" + doc))
+		if err != nil {
+			t.Fatalf("%q does not parse: %v", doc, err)
+		}
+		ext.Name = "from-the-menu"
+		extensions.ApplyDefaults(ext)
+		return ext
+	}
+	refusal := func(doc string) string {
+		t.Helper()
+		err := read(doc).Validate()
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+
+	// "A command and a url exclude each other."
+	if got := refusal("command = \"x\"\nurl = \"http://127.0.0.1:1/mcp\"\n"); !strings.Contains(got, "alternatives") {
+		t.Errorf("command and url are accepted together now: %q", got)
+	}
+	// "Nothing runs for this" (a file window), "read-only", "writing is a separate decision".
+	window := read("paths = [\"C:/work\"]\n")
+	if err := window.Validate(); err != nil {
+		t.Errorf("a file window alone is refused: %v", err)
+	}
+	derived := strings.Join(window.Allow, " ")
+	for _, id := range []string{"file.read", "file.stat", "file.urls"} {
+		if !strings.Contains(derived, id) {
+			t.Errorf("a file window no longer derives %s: %v", id, window.Allow)
+		}
+	}
+	if strings.Contains(derived, "file.write") {
+		t.Errorf("reading now implies writing, so the menu's warning is wrong: %v", window.Allow)
+	}
+	// "allow is a whole whitelist - a write window lists all four."
+	narrow := read("paths = [\"C:/work\"]\nallow = [\"file.write\"]\n")
+	if err := narrow.Validate(); err != nil {
+		t.Fatalf("an explicit allow is refused: %v", err)
+	}
+	if strings.Contains(strings.Join(narrow.Allow, " "), "file.read") {
+		t.Error("an explicit allow is merged with the derived set, so listing one id would be enough")
+	}
+	// "No program needed" for a shell, and a shell is a capability on its own.
+	if got := refusal("mode = \"pty\"\n"); got != "" {
+		t.Errorf("a shell alone is refused: %q", got)
+	}
+	// "It starts when something asks for it - unless this extension also carries a tunnel
+	// above, which keeps it up from boot."
+	if !read("command = \"x\"\n").Lazy() {
+		t.Error("a program alone is no longer started on demand, so the menu overstates it")
+	}
+	withTunnel := read("command = \"x\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 1080\n")
+	if err := withTunnel.Validate(); err != nil {
+		t.Fatalf("the menu's own tunnel example does not load: %v", err)
+	}
+	if withTunnel.Lazy() {
+		t.Error("a template with a tunnel is still lazy, so the menu's exception is wrong")
 	}
 }

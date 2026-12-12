@@ -315,7 +315,18 @@ var I18N_CATALOG = {
     'ext.batch.importLabel': 'Import',
     'ext.batch.importHint': 'Names already in use are renamed automatically. An invalid file imports nothing.',
     'ext.batch.imported': 'Imported {count} extensions',
-    'ext.modal.toml': 'Template',
+    'ext.modal.forwards': 'Port forwards',
+    'ext.modal.forwardsAdd': 'Add forward',
+    'ext.modal.forwardsEmpty': 'No tunnels declared yet. Add one, or write the tables yourself below.',
+    'ext.modal.target': 'Host',
+    'ext.modal.targetPh': 'an ssh_config profile name, or internal',
+    'ext.modal.tomlHint': 'The config file for this extension. Every line in the box is a comment, so nothing typed here can break it - delete a leading # to make one real. A tunnels-only extension needs nothing here.',
+    'ext.modal.forwardsPerHost': 'This template declares its tunnels per host ({hosts}): edit them in the text below.',
+    'ext.modal.forwardsRemove': 'Remove this forward',
+    'ext.modal.forwardsFailed': 'Could not edit the forwards: {msg}',
+    'ext.modal.forwardsVia': 'via {host}',
+    'ext.modal.forwardsAuto': 'auto',
+    'ext.modal.toml': 'Config file',
     'ext.modal.tomlEmpty': 'The file is empty.',
     'ext.toast.retryFailed': 'Retry failed: {msg}',
     'ext.toast.saveFailed': 'Save failed: {msg}',
@@ -370,6 +381,8 @@ var I18N_CATALOG = {
     /* --- forwardings panel --- */
     'fw.panel.title': 'Port Forwardings',
     'fw.add': 'Add forwarding',
+    'fw.asExt': 'Port forwards as an extension',
+    'fw.asExt.failed': 'Could not build the extension: {msg}',
     'fw.empty': 'No active forwards',
 
     /* --- notifications panel --- */
@@ -393,6 +406,7 @@ var I18N_CATALOG = {
     'modal.forward.listenPort': 'Listen port (0 = random)',
     'modal.forward.socksPort': 'SOCKS5 port (0 = random)',
     'modal.forward.err.noSession': 'No active session — open terminal first',
+    'modal.forward.add': 'Add',
     'modal.forward.err.required': 'Target host and port are required',
 
     /* --- connection modal --- */
@@ -1021,7 +1035,18 @@ var I18N_CATALOG = {
     'ext.batch.importLabel': '导入',
     'ext.batch.importHint': '重名会自动改名；文件无效时不会导入任何扩展。',
     'ext.batch.imported': '已导入 {count} 个扩展',
-    'ext.modal.toml': '模板',
+    'ext.modal.forwards': '端口转发',
+    'ext.modal.forwardsAdd': '添加转发',
+    'ext.modal.forwardsEmpty': '还没有声明隧道。可以加一条，或者直接在下面写表。',
+    'ext.modal.target': '主机',
+    'ext.modal.targetPh': 'ssh_config 里的名字，或者 internal',
+    'ext.modal.tomlHint': '配置文件：这个扩展要做什么。框里每一行都是注释，写错了也起不来什么；删掉开头的 # 就生效。只配隧道的话这里不用动。',
+    'ext.modal.forwardsPerHost': '这份模板的隧道是按主机声明的（{hosts}），在下面的文本里改。',
+    'ext.modal.forwardsRemove': '删除这条转发',
+    'ext.modal.forwardsFailed': '无法修改转发：{msg}',
+    'ext.modal.forwardsVia': '经由 {host}',
+    'ext.modal.forwardsAuto': '自动',
+    'ext.modal.toml': '配置文件',
     'ext.modal.tomlEmpty': '文件内容为空。',
     'ext.toast.retryFailed': '重试失败：{msg}',
     'ext.toast.saveFailed': '保存失败：{msg}',
@@ -1076,6 +1101,8 @@ var I18N_CATALOG = {
     /* --- forwardings panel --- */
     'fw.panel.title': '端口转发',
     'fw.add': '添加端口转发',
+    'fw.asExt': '端口转发扩展',
+    'fw.asExt.failed': '无法生成扩展：{msg}',
     'fw.empty': '暂无端口转发',
 
     /* --- notifications panel --- */
@@ -1099,6 +1126,7 @@ var I18N_CATALOG = {
     'modal.forward.listenPort': '监听端口（0 = 随机）',
     'modal.forward.socksPort': 'SOCKS5 端口（0 = 随机）',
     'modal.forward.err.noSession': '没有活动会话——请先打开终端',
+    'modal.forward.add': '添加',
     'modal.forward.err.required': '必须填写目标主机和端口',
 
     /* --- connection modal --- */
@@ -1727,7 +1755,18 @@ var I18N_CATALOG = {
     'ext.batch.importLabel': '匯入',
     'ext.batch.importHint': '重名會自動改名；檔案無效時不會匯入任何擴充功能。',
     'ext.batch.imported': '已匯入 {count} 個擴充功能',
-    'ext.modal.toml': '範本',
+    'ext.modal.forwards': '連接埠轉送',
+    'ext.modal.forwardsAdd': '新增轉送',
+    'ext.modal.forwardsEmpty': '還沒有宣告通道。可以新增一條，或直接在下面寫表。',
+    'ext.modal.target': '主機',
+    'ext.modal.targetPh': 'ssh_config 裡的名字，或者 internal',
+    'ext.modal.tomlHint': '設定檔：這個擴充功能要做什麼。框裡每一行都是註解，寫錯了也起不來什麼；刪掉開頭的 # 就生效。只配通道的話這裡不用動。',
+    'ext.modal.forwardsPerHost': '這份範本的隧道是按主機宣告的（{hosts}），在下面的文字裡改。',
+    'ext.modal.forwardsRemove': '刪除這條轉送',
+    'ext.modal.forwardsFailed': '無法修改轉送：{msg}',
+    'ext.modal.forwardsVia': '經由 {host}',
+    'ext.modal.forwardsAuto': '自動',
+    'ext.modal.toml': '設定檔',
     'ext.modal.tomlEmpty': '檔案內容為空。',
     'ext.toast.retryFailed': '重試失敗：{msg}',
     'ext.toast.saveFailed': '儲存失敗：{msg}',
@@ -1782,6 +1821,8 @@ var I18N_CATALOG = {
     /* --- forwardings panel --- */
     'fw.panel.title': '通訊埠轉送',
     'fw.add': '新增通訊埠轉送',
+    'fw.asExt': '連接埠轉送擴充',
+    'fw.asExt.failed': '無法產生擴充：{msg}',
     'fw.empty': '尚無通訊埠轉送',
 
     /* --- notifications panel --- */
@@ -1805,6 +1846,7 @@ var I18N_CATALOG = {
     'modal.forward.listenPort': '監聽通訊埠（0 = 隨機）',
     'modal.forward.socksPort': 'SOCKS5 通訊埠（0 = 隨機）',
     'modal.forward.err.noSession': '沒有使用中的工作階段——請先開啟終端',
+    'modal.forward.add': '新增',
     'modal.forward.err.required': '必須填寫目標主機與通訊埠',
 
     /* --- connection modal --- */

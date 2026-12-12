@@ -691,11 +691,14 @@ func TestDialogsRaisedFromDialogsOutrankTheirParent(t *testing.T) {
 	ladder := readAssetLF(t, "static/css/z-layers.css")
 	base := rungValueOfRule(t, css, ladder, ".modal-backdrop")
 
-	// The editors: each of these can raise confirmDialog from one of its keys.
-	parents := []string{"#modal-conn", "#modal-ext", "#modal-start", "#modal-forward"}
-	// The second tier: confirm (ext/conn delete), cmd (channel prompt), and the
-	// close-session dialog (raised from a dock batch action).
-	children := []string{"#modal-confirm", "#modal-cmd", "#modal-close-session"}
+	// The editors: each of these can raise confirmDialog from one of its keys. The
+	// port-forward form is NOT here any more: it can be raised from inside the extension
+	// editor (that is where a template's tunnels are added), so it is a child too.
+	parents := []string{"#modal-conn", "#modal-ext", "#modal-start"}
+	// The second tier: confirm (ext/conn delete), cmd (channel prompt), close-session
+	// (raised from a dock batch action), and the port-forward form, which the extension
+	// editor raises — the editor is declared after it, so DOM order hid it.
+	children := []string{"#modal-confirm", "#modal-cmd", "#modal-close-session", "#modal-forward"}
 
 	for _, child := range children {
 		got := rungValueOfRule(t, css, ladder, child)

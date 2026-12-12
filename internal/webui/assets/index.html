@@ -11,6 +11,9 @@
   <script src="static/theme-boot.js"></script>
 </head>
 <body>
+  <!-- The shared glyph sheet. The close X was pasted inline in nineteen places and seven of
+       those copies had drifted to square caps; naming a symbol is what makes that impossible. -->
+  <svg class="icon-sprite" aria-hidden="true"><symbol id="i-x" viewBox="0 0 12 12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></symbol></svg>
   <!-- Drop-in Blackwall artwork: replace icons/blackwall.svg without touching the
        page layer. The fixed layer never participates in layout or input, and
        stays below the app surfaces while translucent plates let it show through. -->
@@ -482,7 +485,7 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-h">
         <h2 id="modal-forward-title" data-i18n="modal.forward.title">New Forwarding</h2>
-        <button type="button" id="modal-forward-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-forward-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-forward-err" class="err" style="display:none"></p>
@@ -520,7 +523,7 @@
     <div class="modal">
       <div class="modal-h">
         <h2 id="modal-conn-title" data-i18n="modal.conn.titleAdd">Add Host</h2>
-        <button type="button" id="modal-conn-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-conn-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-conn-err" class="err" style="display:none"></p>
@@ -622,7 +625,7 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-h">
         <h2 id="modal-cmd-title" data-i18n="channel.cmd.titlePty">Run command</h2>
-        <button type="button" id="modal-cmd-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-cmd-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-cmd-err" class="err" style="display:none"></p>
@@ -640,7 +643,7 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-h">
         <h2 id="modal-confirm-title" data-i18n="common.confirm">Confirm</h2>
-        <button type="button" id="modal-confirm-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-confirm-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-confirm-msg" class="modal-msg"></p>
@@ -661,7 +664,7 @@
     <div class="modal" style="max-width:460px">
       <div class="modal-h">
         <h2 id="modal-close-title" data-i18n="session.close.title">Close session</h2>
-        <button type="button" id="modal-close-x" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-close-x" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-close-msg" class="modal-msg"></p>
@@ -681,10 +684,10 @@
        Removal lives here rather than on the card: it is a template-level action,
        and the batch row carries the bulk form of it. -->
   <div id="modal-ext" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal" style="max-width:560px">
+    <div class="modal">
       <div class="modal-h">
         <h2 id="modal-ext-title" data-i18n="ext.modal.title">New extension</h2>
-        <button type="button" id="modal-ext-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 2l8 8M10 2L2 10"/></svg></button>
+        <button type="button" id="modal-ext-close" class="modal-x" title="Close" data-i18n-title="common.close"><svg viewBox="0 0 12 12" width="12" height="12"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="modal-ext-err" class="err" style="display:none"></p>

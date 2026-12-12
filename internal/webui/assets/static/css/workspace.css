@@ -792,6 +792,39 @@
 .ext-hole-value:hover { border-color: var(--accent); }
 .ext-hole-value:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ext-hole.is-empty .ext-hole-value { color: var(--text-muted); font-family: inherit; font-style: italic; }
+/* The tunnels a template declares, above the document they are written in. The list
+   is the readable form of the same data, so it is laid out like the variable table:
+   one row per tunnel, its direction as the prefix an operator already reads
+   (`-L`, `-R`, `-D`). */
+.ext-fw-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--border-subtle);
+  font-size: .72rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em;
+}
+.ext-fw-head .btn { padding: 3px 9px; font-size: .72rem; text-transform: none; letter-spacing: 0; }
+.ext-fw-list { margin-bottom: 8px; }
+.ext-fw-row {
+  display: flex; align-items: center; gap: 8px; padding: 4px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ext-fw-label {
+  flex: 1; min-width: 0; font: 400 .74rem/1.35 var(--font-mono); color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ext-fw-del {
+  flex: none; width: 22px; height: 22px; padding: 0; cursor: pointer;
+  color: var(--text-muted); background: transparent; border: 1px solid var(--border-subtle);
+  border-radius: 4px; line-height: 1;
+}
+.ext-fw-del:hover { color: var(--danger); border-color: var(--danger); }
+.ext-fw-empty {
+  padding: 6px 0 2px; font-size: .72rem; color: var(--text-muted); font-style: italic;
+}
+/* What the template box is for, said once and above it. The box itself starts with one
+   line, so it has nothing to explain by example. */
+.ext-toml-hint {
+  margin: 8px 0 4px; font-size: .72rem; color: var(--text-muted); line-height: 1.35;
+}
 /* A boolean's box is a tick, not a field: it is the value, not a control that
    opens one. Everything else previews its value in a button. */
 .ext-hole input.ext-hole-tick { width: auto; justify-self: start; margin: 0; cursor: pointer; }
@@ -907,7 +940,33 @@
 .ext-fail-stage { flex: 0 0 auto; color: var(--danger); letter-spacing: .04em; }
 .ext-fail-time { flex: 0 0 auto; color: var(--text-faint); }
 .ext-fail-reason { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; color: var(--text-secondary); }
-#ext-f-toml { width: 100%; min-height: 240px; font: 400 .74rem/1.45 var(--font-mono); }
+/* THE DIALOG RESIZES, THE DOCUMENT FOLLOWS. A textarea is resizable by default, and it was
+   the only draggable corner in this dialog: pulling it made a 150px column of TOML in the
+   middle of a wide window - the opposite of reading a document, and a size that does not
+   survive the next open anyway. The corner belongs to the dialog; the box takes whatever
+   width and height the dialog has.
+   `min(...)` bounds the initial window without capping a resize: a `max-width` would stop
+   the drag silently at the size it started at. */
+#modal-ext .modal {
+  width: min(560px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  min-width: 320px;
+  max-height: 90vh;
+  min-height: 280px;
+  resize: both;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* THE ONE DIALOG THAT CAN BE SQUEEZED TOO SMALL SHOWS WHERE THE REST IS. theme.css hides
+   scrollbars on purpose everywhere else, and that stands: a panel that fits its content has
+   nothing to say with a bar. This one does not fit by design - the resize corner lets the
+   reader shrink it until the action row is below the fold, and a wheel is not a signpost, so
+   the bar stays, in the panel's own colours rather than the OS grey. Setting scrollbar-width
+   is also what makes the ::-webkit-scrollbar rules in theme.css stand down: Chromium ignores
+   them once this property is anything but auto. */
+#modal-ext .modal-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--term-border-4) transparent; }
+#ext-f-toml { width: 100%; min-height: 200px; flex: 1 1 auto; resize: none; font: 400 .74rem/1.45 var(--font-mono); }
 /* A card window is as tall as what it says. The session default is a 640x480 box
    and the floor below is 240px for a terminal's grid — neither belongs to a
    readout, which would sit in half a window of empty glass. `auto` hands the
