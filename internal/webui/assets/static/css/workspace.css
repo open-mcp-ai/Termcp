@@ -802,7 +802,15 @@
   font-size: .72rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em;
 }
 .ext-fw-head .btn { padding: 3px 9px; font-size: .72rem; text-transform: none; letter-spacing: 0; }
-.ext-fw-list { margin-bottom: 8px; }
+.ext-fw-list { margin-bottom: 8px; padding-top: 6px; }
+/* One heading per machine, then its tunnels. The heading is the document's own spelling
+   of the host (`target = "pi"` says `pi`), so the list reads in the same order the file
+   does. */
+.ext-fw-host {
+  margin-top: 6px; padding-bottom: 2px;
+  font: 600 .72rem/1.35 var(--font-mono); color: var(--text-muted);
+}
+.ext-fw-list > .ext-fw-host:first-child { margin-top: 0; }
 .ext-fw-row {
   display: flex; align-items: center; gap: 8px; padding: 4px 0;
   border-bottom: 1px solid var(--border-subtle);
@@ -819,11 +827,6 @@
 .ext-fw-del:hover { color: var(--danger); border-color: var(--danger); }
 .ext-fw-empty {
   padding: 6px 0 2px; font-size: .72rem; color: var(--text-muted); font-style: italic;
-}
-/* What the template box is for, said once and above it. The box itself starts with one
-   line, so it has nothing to explain by example. */
-.ext-toml-hint {
-  margin: 8px 0 4px; font-size: .72rem; color: var(--text-muted); line-height: 1.35;
 }
 /* A boolean's box is a tick, not a field: it is the value, not a control that
    opens one. Everything else previews its value in a button. */

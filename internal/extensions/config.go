@@ -589,17 +589,7 @@ func (e *Extension) Validate() error {
 	// An author must declare what the extension actually does (a command, an mcp url,
 	// exposed file paths, port forwards, or an interactive pty shell). Declaring none
 	// of these is an empty container.
-	hasCapability := e.Command != "" || e.URL != "" || len(e.Paths) > 0 || len(e.Forwards) > 0 || len(e.Exposes) > 0 || e.Mode == "pty"
-	// A CHANNEL LIST IS THAT SAME DECLARATION, one entry at a time (issue #331).
-	if len(e.Channels) > 0 {
-		hasCapability = true
-	}
-	for _, t := range e.Targets {
-		if len(t.Forwards) > 0 {
-			hasCapability = true
-		}
-	}
-	if !hasCapability {
+	if !e.declaresCapability() {
 		return fmt.Errorf("extension declares no capability: explicitly specify at least one of command, url, paths, forward, or mode=pty")
 	}
 	// A via THAT NAMES THE EXTENSION'S OWN CONNECTION IS A NO-OP SPELLED AS A DECISION.
@@ -814,4 +804,22 @@ func (e *Extension) SessionHost() string {
 		return ch.Host(strings.TrimSpace(e.Target))
 	}
 	return strings.TrimSpace(e.Target)
+}
+
+// declaresCapability reports whether the document says what the extension does at all,
+// which is what the save refuses when nothing is declared. The forward editor asks the
+// same question for a narrower reason: the last tunnel it removes may be the last thing
+// in the file, and then the `target` line written for it has nothing left to name.
+func (e *Extension) declaresCapability() bool {
+	// A CHANNEL LIST IS THAT SAME DECLARATION, one entry at a time (issue #331).
+	if e.Command != "" || e.URL != "" || len(e.Paths) > 0 || len(e.Forwards) > 0 ||
+		len(e.Exposes) > 0 || e.Mode == "pty" || len(e.Channels) > 0 {
+		return true
+	}
+	for _, t := range e.Targets {
+		if len(t.Forwards) > 0 {
+			return true
+		}
+	}
+	return false
 }

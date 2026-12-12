@@ -29,7 +29,7 @@ func TestForwardModalPostsTheAddressFieldOfTheDirection(t *testing.T) {
 	}
 	// The session id the dialog remembers is declared with the shell window; the
 	// probe supplies it so the shipped module can run on its own.
-	modal := "var _fwdSessionId = '';\n" + readAssetLF(t, "static/js/forward-modal.js")
+	modal := "var _fwdSessionId = '';\nvar _fwdHostSel = null;\n" + readAssetLF(t, "static/js/forward-modal.js")
 
 	script := `
 const fs = require('fs');
@@ -40,6 +40,7 @@ function makeEl(id) {
            attributes: {},
            setAttribute(k, v) { this.attributes[k] = v; },
            getAttribute(k) { return this.attributes[k]; },
+           remove() {},
            addEventListener() {}, dispatchEvent() {} };
 }
 

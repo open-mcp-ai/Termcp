@@ -253,7 +253,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/extensions/batch", h.handleExportExtensions)
 	mux.HandleFunc("POST /api/extensions/batch", h.handleImportExtensions)
 	mux.HandleFunc("POST /api/extensions/template/forwards", h.handleTemplateForwards)
-	mux.HandleFunc("POST /api/extensions/template/target", h.handleTemplateTarget)
 	mux.HandleFunc("GET /api/extensions/{name}", h.handleGetExtension)
 	mux.HandleFunc("POST /api/extensions/{name}/preview", h.handlePreviewExtension)
 	mux.HandleFunc("PUT /api/extensions/{name}", h.handleUpdateExtension)

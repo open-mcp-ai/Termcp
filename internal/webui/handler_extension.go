@@ -346,32 +346,6 @@ func (h *Handler) handlePreviewExtension(w http.ResponseWriter, r *http.Request)
 	_, _ = w.Write(rendered)
 }
 
-// handleTemplateTarget names the host a single-target template runs on.
-//
-//	POST /api/extensions/template/target
-//	  {"toml": "<document>", "target": "vps"}
-//
-// IT WRITES NOTHING, like the forward editor beside it: the reply is the edited document
-// and saving is still POST/PUT /api/extensions. It exists because `target` is the one key
-// every extension has and the one a person can say in a word — asking them to type it into
-// the TOML box means asking them to learn where it goes and how it is quoted.
-func (h *Handler) handleTemplateTarget(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Toml   string `json:"toml"`
-		Target string `json:"target"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4*extensions.MaxConfigSize)).Decode(&req); err != nil {
-		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	doc, err := extensions.SetTemplateTarget(req.Toml, req.Target)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"toml": doc})
-}
-
 // handleTemplateForwards reads and edits the [[forward]] tables of a template document.
 //
 //	POST /api/extensions/template/forwards
@@ -440,8 +414,9 @@ func (h *Handler) handleTemplateForwards(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// hosts is how the editor tells the two shapes apart: with a [[targets]] list its
-	// tunnels belong to their hosts and the top-level add has nowhere to put one. target
-	// is the single host the other shape names, which the editor shows as a field.
+	// tunnels belong to their hosts, and the picker offers exactly those. target is the
+	// single host the other shape names - the heading its tunnels are grouped under, and
+	// the only choice the picker has before the document names a host at all.
 	writeJSON(w, http.StatusOK, map[string]any{"toml": doc, "forwards": forwards, "hosts": hosts, "target": target})
 }
 

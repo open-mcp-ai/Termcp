@@ -2788,6 +2788,10 @@ var _fwdSessionId = '';
 // Set when the same form is collecting a DECLARATION rather than a live forward: the
 // extension editor passes a callback and gets the fields instead of a POST.
 var _fwdDeclare = null;
+// The host picker the CURRENT open built, or null. Only a declaration has a host to
+// collect, so an open from the session panel leaves this null and the declaration it
+// never produces is the only thing that reads it.
+var _fwdHostSel = null;
 
 /* Language switch: three idempotent redraws of state this module already holds
    (no requests, no window rebuilds). */

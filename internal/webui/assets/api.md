@@ -2514,7 +2514,8 @@ back edited — nothing is stored, and saving is still `POST`/`PUT /api/extensio
 ```
 { "toml": "<document>", "op": "list" }
 { "toml": "<document>", "op": "add",    "forward": { "kind": "local", "local_port": 18080,
-                                                    "remote_host": "db.internal", "remote_port": 5432 } }
+                                                    "remote_host": "db.internal", "remote_port": 5432,
+                                                    "host": "vps" } }
 { "toml": "<document>", "op": "remove", "index": 0 }
 
 Response 200: { "toml": "<the document after the edit>", "forwards": [ … ], "hosts": [] }
@@ -2526,6 +2527,19 @@ Response 200: { "toml": "<the document after the edit>", "forwards": [ … ], "h
 differently, because a top-level `[[forward]]` in a multi-host template has no host to
 belong to and is refused at save time.
 
+**Which host the table belongs to is `forward.host`, and it decides where the table is
+written.** A document that lists its hosts in `[[targets]]` gets the table appended under
+the block whose `host` names it — a `[[targets.forward]]` inside that block, since a
+top-level `[[forward]]` in such a document belongs to no host and is refused at save time.
+A document that names a single host in `target` accepts only that name. A document that
+names none gets `target = "<host>"` written **with** the table, in one appended block: the
+host reads as the heading of the tunnel it was picked for, and the reply is one insertion
+at the end rather than a line on top plus a table at the bottom. Asking for a host the
+document does not have, in a document that already names one, is refused: `target` decides
+which machine the whole template runs on, and rewriting it would move every tunnel already
+in the file — the shape that fits a second host is a `[[targets]]` list, which is written
+in the template text.
+
 The edit is text surgery checked by the parser: the reply's `toml` declares exactly what
 the posted one did plus (or minus) the one table, and any other line — comments, keys this
 layer does not know, the order the author chose — is left alone. A document whose
@@ -2536,24 +2550,6 @@ because appending touches no existing line.
 
 `400` for a document that does not parse (the message is the parser's), an index that is
 not declared, or an `op` other than `list`, `add`, `remove`.
-
-### `POST /api/extensions/template/target`
-
-Names the host a template runs on, in the document itself. Nothing is stored; the reply is
-the edited document and saving is still `POST`/`PUT /api/extensions`.
-
-```
-{ "toml": "<document>", "target": "vps" }
-
-Response 200: { "toml": "<the document with target = \"vps\">" }
-```
-
-The `target` key is replaced wherever it sits before the first table, or added on the
-first line when the document has none; every other line — comments, keys, the order the
-author chose — is left alone, and the result is read back before it is returned. `400`
-for a name that is not an ssh_config profile (the store's own rule), for a template whose
-hosts are a `[[targets]]` list, and for one whose host is a hole (`target = "{{target}}"`):
-none of those can be answered with a single name.
 
 ### `POST /api/extensions`
 

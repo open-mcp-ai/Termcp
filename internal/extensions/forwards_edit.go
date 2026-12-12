@@ -3,6 +3,7 @@ package extensions
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -113,7 +114,13 @@ func templateForwardOf(f ForwardDecl, host string) TemplateForward {
 	}
 }
 
-// AddTemplateForward appends one `[[forward]]` table and returns the new document.
+// AddTemplateForward appends one table and returns the new document.
+//
+// WHERE THE TABLE GOES IS WHAT f.Host ANSWERS. Empty means the top level, which is the
+// only place a single-target template has. A name means that host's [[targets]] entry,
+// because a multi-host template has no single host a top-level table could belong to —
+// the appended table would parse as belonging to nobody, and the save would refuse the
+// document for a reason that has nothing to do with what the caller asked.
 //
 // THE DOCUMENT IS EDITED AS TEXT, not decoded and re-marshalled. A template is somebody's
 // file: it carries comments, an order they chose, and keys this layer knows nothing about
@@ -124,10 +131,6 @@ func templateForwardOf(f ForwardDecl, host string) TemplateForward {
 // one did plus the new table — because text surgery is only correct if the file is laid
 // out the way this expects, and that is a fact about the bytes, not an assumption.
 func AddTemplateForward(doc string, f TemplateForward) (string, error) {
-	have, err := TemplateForwards(doc)
-	if err != nil {
-		return "", err
-	}
 	// THE TABLE IS CHECKED BEFORE IT IS WRITTEN, by the same rule the save applies. The
 	// editor's form cannot produce a forward that fails it, but this route is public: a
 	// caller that asks for `kind = "sideways"` or a SOCKS proxy on 0.0.0.0 would otherwise
@@ -135,16 +138,49 @@ func AddTemplateForward(doc string, f TemplateForward) (string, error) {
 	if err := f.validate(); err != nil {
 		return "", err
 	}
-	// A MULTI-HOST TEMPLATE HAS NO TOP LEVEL TO ADD TO: the appended table would belong to
-	// nobody, and the save would refuse the document for a reason that has nothing to do
-	// with what the caller asked. Say where the tunnel goes instead.
-	if hosts, err := TemplateHosts(doc); err != nil {
+	hosts, err := TemplateHosts(doc)
+	if err != nil {
 		return "", err
-	} else if len(hosts) > 0 {
-		return "", fmt.Errorf("this template declares its tunnels per host (%s): add it under the host it listens for, "+
-			"since a top-level [[forward]] belongs to no host", strings.Join(hosts, ", "))
 	}
-	block, err := renderForwardTable(f)
+	if len(hosts) > 0 {
+		if f.Host == "" {
+			return "", fmt.Errorf("this template declares its tunnels per host (%s): name the host the tunnel "+
+				"listens for, since a top-level [[forward]] belongs to no host", strings.Join(hosts, ", "))
+		}
+		return addForwardUnderHost(doc, f, hosts)
+	}
+	// A DOCUMENT WITH NO [[targets]] HAS ONE HOST, and a tunnel cannot be declared for a
+	// second one without changing what the extension is: `target` names the machine the
+	// whole template runs on, so rewriting it would move every tunnel already in the file.
+	// Naming the host the document does not have yet is the case the picker exists for;
+	// naming a different one is refused with the shape that would fit it.
+	ext, err := Parse([]byte(doc))
+	if err != nil {
+		return "", err
+	}
+	// THE HOST IS THE DOCUMENT'S, AND THE TABLE DOES NOT REPEAT IT.
+	writeHost := ""
+	if f.Host != "" {
+		switch {
+		case ext.Target == "":
+			// THE PICK IS WHAT PUTS THE HOST INTO THE FILE, and it goes in WITH the table:
+			// one press of the button writes one block, at the end, which is where the file
+			// is read to. Putting `target` on line 1 and the tunnel on the last line would
+			// be two edits that only make sense together, and neither of them is the edit
+			// the person asked for.
+			writeHost = f.Host
+		case ext.Target != f.Host:
+			return "", fmt.Errorf("this template runs on %q, so every tunnel in it belongs to that host: a tunnel "+
+				"for %q needs a [[targets]] list naming both, which is written in the template text",
+				ext.Target, f.Host)
+		}
+		f.Host = ""
+	}
+	have, err := TemplateForwards(doc)
+	if err != nil {
+		return "", err
+	}
+	block, err := renderForwardTable(f, "[[forward]]")
 	if err != nil {
 		return "", err
 	}
@@ -155,13 +191,127 @@ func AddTemplateForward(doc string, f TemplateForward) (string, error) {
 		// person reads one.
 		out += "\n\n"
 	}
+	if writeHost != "" {
+		// The host reads as the heading of what follows it, which is what it is.
+		out += "target = " + strconv.Quote(writeHost) + "\n\n"
+	}
 	out += block
 	return verifyForwards(out, append(have, f))
+}
+
+// addForwardUnderHost writes the table into one [[targets]] block, at its end.
+//
+// THE BLOCK IS FOUND BY LINE RANGE, NOT BY SEARCHING FOR THE HOST STRING: a `host = "pi"`
+// can appear inside a comment or a string somewhere else, and the blocks are what the
+// insertion is about. The order of the ranges is the order Parse reports the targets in,
+// so the host's index among them is its index among these.
+func addForwardUnderHost(doc string, f TemplateForward, hosts []string) (string, error) {
+	idx := -1
+	for i, h := range hosts {
+		if h == f.Host {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return "", fmt.Errorf("this template declares no host %q (%s): a tunnel belongs to a host the document "+
+			"already names", f.Host, strings.Join(hosts, ", "))
+	}
+	lines := strings.Split(doc, "\n")
+	ranges := targetBlockRanges(lines)
+	if len(ranges) != len(hosts) {
+		return "", errCannotEditInPlace
+	}
+	block, err := renderForwardTable(f, "[[targets.forward]]")
+	if err != nil {
+		return "", err
+	}
+	start, end := ranges[idx][0], ranges[idx][1]
+	// The blank lines before the next block belong between the two blocks, not to this
+	// one: inserting after them would leave the new table on the far side of the gap.
+	for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	insert := append([]string{""}, strings.Split(strings.TrimRight(block, "\n"), "\n")...)
+	out := append(append(append([]string{}, lines[:end]...), insert...), lines[end:]...)
+	return verifyForwardsUnder(strings.Join(out, "\n"), doc, idx, f)
+}
+
+// verifyForwardsUnder insists the edit added f to one host's tunnels and changed nothing
+// else: the same document, one more tunnel under the host that was asked for.
+func verifyForwardsUnder(out, before string, idx int, f TemplateForward) (string, error) {
+	want, err := Parse([]byte(before))
+	if err != nil {
+		return "", errCannotEditInPlace
+	}
+	got, err := TemplateForwards(out)
+	if err != nil {
+		return "", errCannotEditInPlace
+	}
+	// The new table sits at the end of its own host's run, so the expected list is the
+	// hosts in document order with f appended to the forward list of the one it was
+	// declared for.
+	var expected []TemplateForward
+	for i, t := range want.Targets {
+		for _, fw := range t.Forwards {
+			expected = append(expected, templateForwardOf(fw, t.Host))
+		}
+		if i == idx {
+			expected = append(expected, f)
+		}
+	}
+	if len(got) != len(expected) {
+		return "", errCannotEditInPlace
+	}
+	for i := range got {
+		if got[i] != expected[i] {
+			return "", errCannotEditInPlace
+		}
+	}
+	return out, nil
+}
+
+// targetBlockRanges returns the [start, end) line range of every [[targets]] block, in
+// the order the document declares them. Sub-tables of a block ([[targets.forward]]) are
+// part of it; every other header ends it.
+func targetBlockRanges(lines []string) [][2]int {
+	var out [][2]int
+	start := -1
+	close := func(end int) {
+		if start >= 0 {
+			out = append(out, [2]int{start, end})
+			start = -1
+		}
+	}
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if !isTableHeader(t) {
+			continue
+		}
+		switch {
+		case t == "[[targets]]":
+			close(i)
+			start = i
+		case strings.HasPrefix(t, "[[targets."):
+			// A nested table of the block that is open; it does not end it.
+		default:
+			close(i)
+		}
+	}
+	close(len(lines))
+	return out
 }
 
 // RemoveTemplateForward drops the index-th `[[forward]]` table and returns the new
 // document. The index is the one TemplateForwards reported, which is the order the
 // document declares them in.
+//
+// THE HOST LINE GOES WITH THE TUNNEL IT WAS WRITTEN FOR. A template the picker gave a
+// `target` to holds that line for one reason — the tunnels below it have to be built
+// somewhere — so removing the last of them leaves a line naming a machine nothing runs
+// on. It is removed in the same edit, not left for the person to notice and clean up:
+// they asked to remove the last tunnel. A line that is doing other work stays: a command,
+// a url, a path list or another host's tunnel still needs the host it runs on.
 func RemoveTemplateForward(doc string, index int) (string, error) {
 	have, err := TemplateForwards(doc)
 	if err != nil {
@@ -190,7 +340,68 @@ func RemoveTemplateForward(doc string, index int) (string, error) {
 	}
 	kept := append(append([]string{}, lines[:start]...), lines[end:]...)
 	want := append(append([]TemplateForward{}, have[:index]...), have[index+1:]...)
-	return verifyForwards(strings.Join(kept, "\n"), want)
+	out, err := dropOrphanHost(strings.Join(kept, "\n"))
+	if err != nil {
+		return "", errCannotEditInPlace
+	}
+	return verifyForwards(out, want)
+}
+
+// dropOrphanHost removes the `target` line a document no longer has a use for: a file
+// whose last tunnel has just been removed and which declares nothing else.
+//
+// IT IS THE SAME QUESTION THE SAVE ASKS, which is why the parser answers it. A document
+// that still saves has a reason for its host — a command, a path list, another tunnel —
+// and that reason is not this editor's business. What is, is the one case the editor
+// itself created: a host line written by the picker so that a tunnel could be built, with
+// the tunnel gone and nothing else declared. Such a document is refused at save time, so
+// leaving the line would hand back a file that cannot be saved and no tunnel to blame it
+// on.
+//
+// A [[targets]] BLOCK IS LEFT ALONE. The picker writes a `target` line; it never writes a
+// targets list, so a list is the author's own declaration of which machines the extension
+// runs on — structure they typed, that an empty tunnel count does not give this editor
+// leave to delete.
+func dropOrphanHost(doc string) (string, error) {
+	ext, err := Parse([]byte(doc))
+	if err != nil || ext.Target == "" || ext.declaresCapability() {
+		return doc, nil
+	}
+	return dropTargetLine(doc)
+}
+
+// dropTargetLine removes the `target = …` line and the blank line after it, leaving every
+// comment and key around it where it was.
+//
+// A CANDIDATE COUNTS ONLY IF CUTTING IT IS WHAT REMOVES THE KEY. `target = "pi"` is also
+// a line a description can contain — inside a multi-line string, or inside another table —
+// and cutting there would delete what the author wrote to explain the extension. So each
+// candidate is tried against the parser and kept only when the document no longer declares
+// a target: the file decides which line was the declaration, not this scan.
+func dropTargetLine(doc string) (string, error) {
+	lines := strings.Split(doc, "\n")
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "target") {
+			continue
+		}
+		key, _, ok := strings.Cut(t, "=")
+		if !ok || strings.TrimSpace(key) != "target" {
+			continue
+		}
+		end := i + 1
+		if end < len(lines) && strings.TrimSpace(lines[end]) == "" {
+			end++
+		}
+		kept := append(append([]string{}, lines[:i]...), lines[end:]...)
+		cut := strings.Join(kept, "\n")
+		ext, err := Parse([]byte(cut))
+		if err != nil || ext.Target != "" {
+			continue
+		}
+		return cut, nil
+	}
+	return "", errors.New("no target line")
 }
 
 // verifyForwards parses an edited document and insists it declares want. On success the
@@ -211,8 +422,13 @@ func verifyForwards(doc string, want []TemplateForward) (string, error) {
 	return doc, nil
 }
 
-// forwardTableRanges returns the line range of every `[[forward]]` table, in order, as
+// forwardTableRanges returns the line range of every forward table, in order, as
 // [start, end) over strings.Split(doc, "\n").
+//
+// A FORWARD TABLE IS SPELLED TWO WAYS and both are here: `[[forward]]` at the top level of
+// a one-host template, and `[[targets.forward]]` inside a host's block of a multi-host one.
+// A scan that knew only the first spelling found no tables in a document that declares
+// three, so the count disagreed with the parser and every removal was refused.
 func forwardTableRanges(doc string) [][2]int {
 	lines := strings.Split(doc, "\n")
 	var out [][2]int
@@ -225,7 +441,7 @@ func forwardTableRanges(doc string) [][2]int {
 		if start >= 0 {
 			out = append(out, [2]int{start, i})
 		}
-		if t == "[[forward]]" {
+		if isForwardHeader(t) {
 			start = i
 		} else {
 			start = -1
@@ -235,6 +451,11 @@ func forwardTableRanges(doc string) [][2]int {
 		out = append(out, [2]int{start, len(lines)})
 	}
 	return out
+}
+
+// isForwardHeader reports whether a table header opens a forward table.
+func isForwardHeader(t string) bool {
+	return t == "[[forward]]" || t == "[[targets.forward]]"
 }
 
 // isTableHeader reports whether a trimmed line opens a table.
@@ -248,9 +469,10 @@ func isTableHeader(t string) bool {
 	return strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") && len(t) > 2
 }
 
-// renderForwardTable writes one table in the shape the rest of this package writes:
-// a header, then two-space-indented keys.
-func renderForwardTable(f TemplateForward) (string, error) {
+// renderForwardTable writes one table in the shape the rest of this package writes: a
+// header, then two-space-indented keys. The header is the caller's because it is the one
+// line that says WHERE the table lives — everything below it is the same table either way.
+func renderForwardTable(f TemplateForward, header string) (string, error) {
 	if f.Kind == "" {
 		return "", errors.New("a forward needs a kind: local, remote or dynamic")
 	}
@@ -269,5 +491,24 @@ func renderForwardTable(f TemplateForward) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("render forward table: %w", err)
 	}
-	return string(data), nil
+	// The marshaller writes [[forward]] because that is the only name it was given; the
+	// header is the one place the target of the table is spelled, so it is replaced here
+	// rather than by a second struct that would have to repeat every key.
+	_, rest, ok := strings.Cut(string(data), "\n")
+	if !ok {
+		return "", errors.New("render forward table: the marshaller wrote no keys")
+	}
+	return header + "\n" + rest, nil
+}
+
+// TemplateTarget names the host a document runs on, or "" for a template that declares
+// its hosts as a list. The answer is read from the document rather than restated in the
+// page: the editor groups the tunnels under the host they are built on, and that heading
+// has to be the same string the store will see.
+func TemplateTarget(doc string) (string, error) {
+	ext, err := Parse([]byte(doc))
+	if err != nil {
+		return "", err
+	}
+	return ext.Target, nil
 }

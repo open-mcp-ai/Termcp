@@ -28,7 +28,7 @@ func TestKeepForwardsAsExtensionHandsTheDocumentToTheDialog(t *testing.T) {
 	if err != nil {
 		t.Skip("node not on PATH; cannot exercise the forwards panel")
 	}
-	module := "var _fwdSessionId = '';\n" + readAssetLF(t, "static/js/forward-modal.js")
+	module := "var _fwdSessionId = '';\nvar _fwdHostSel = null;\n" + readAssetLF(t, "static/js/forward-modal.js")
 
 	script := `
 const fs = require('fs');
@@ -39,6 +39,7 @@ function makeEl(id) {
            attributes: {}, focused: false,
            setAttribute(k, v) { this.attributes[k] = v; },
            getAttribute(k) { return this.attributes[k]; },
+           remove() {},
            addEventListener() {}, dispatchEvent() {}, focus() { this.focused = true; } };
 }
 

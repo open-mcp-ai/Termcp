@@ -958,9 +958,9 @@ func TestTheSeededTemplateIsACommentMenu(t *testing.T) {
 	// here, a relative path, a command beside a url (both claim the same channel). Each
 	// block therefore says the one thing that has to be true, in the words its failure uses.
 	for key, want := range map[string]string{
-		"command": "Installed on the host named above, on its PATH",
-		"url":     "leave FROM the host named above",
-		"paths":   "Absolute paths on the host named above",
+		"command": "Installed on that host, on its PATH",
+		"url":     "leave FROM that host",
+		"paths":   "Absolute paths on that host",
 		"mode":    "No program",
 	} {
 		if !strings.Contains(joined, want) {
@@ -1091,7 +1091,6 @@ func TestEveryTemplateKeyIsInTheMenuOrExplained(t *testing.T) {
 	// WHY THE MENU DOES NOT TEACH THIS ONE. Every entry says where a person WOULD find it,
 	// because "not in the menu" is only honest when the answer exists somewhere else.
 	notInTheMenu := map[string]string{
-		"target":       "the Host field above the box writes it (extApplyHost); a line here would be a second copy",
 		"targets":      "the multi-host form, which replaces target; the seed teaches the one-host case a create starts from",
 		"enabled":      "this installation's switch, kept in state.toml — a package that shipped it would lose it on the next pull",
 		"rows":         "the window owns its size; a pty template does not choose one",

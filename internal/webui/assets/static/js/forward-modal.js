@@ -23,6 +23,7 @@
 function openForwardModal(sessionId, opts) {
   _fwdSessionId = sessionId || '';
   _fwdDeclare = (opts && opts.onDeclare) || null;
+  buildForwardHostPicker(opts && opts.hosts, opts && opts.host);
   var err = document.getElementById('modal-forward-err');
   if (err) { err.style.display = 'none'; err.textContent = ''; }
   if (!sessionId && !_fwdDeclare) {
@@ -51,6 +52,59 @@ function openForwardModal(sessionId, opts) {
   }
   showModal('modal-forward');
 }
+/* THE HOST PICKER, WHICH ONLY THE EXTENSION EDITOR SHOWS.
+ *
+ * A live forward is created on the session the panel was opened from, so the host is
+ * already decided and a second control asking for it would be a field with one value. A
+ * declaration is the opposite: it goes into a config file, and where it goes IS the
+ * question — the same tunnel under a different host is a different tunnel. So the row is
+ * built here, on demand, and the dialog that has no hosts to offer never gets it.
+ *
+ * THE OPTIONS ARE THE FILE'S HOSTS, NOT THE CONNECTION LIST. A template runs on the hosts
+ * it names; offering the other machines in ssh_config would let a person pick a host the
+ * document does not have, and the only way to honour that would be to rewrite every
+ * tunnel in it. "internal" is offered when the document names no host at all. */
+function buildForwardHostPicker(hosts, selected) {
+  /* THE SELECT IS REMEMBERED HERE, not found by id at submit time: the row is removed by
+   * the next open that has no hosts to offer, and a stale element found by id would stamp
+   * a later declaration with a host nobody chose this time. Null means this dialog has no
+   * host to collect, which is every open from the session panel. */
+  _fwdHostSel = null;
+  /* THE ROW BELONGS TO THIS OPEN, NOT TO THE ELEMENT: it is removed before the next open
+   * decides whether to build one, or a dialog opened from the session panel would still
+   * show the previous template's picker — with its previous answer in it. */
+  var old = document.getElementById('fw-host-row');
+  if (old) old.remove();
+  /* No hosts means the caller is not the template editor, and the row is not built: the
+   * session panel's dialog has nowhere to write one. Asked first because this is the
+   * common case and it is one comparison, not a DOM walk. */
+  if (!hosts || !hosts.length) return;
+  var body = document.querySelector('#modal-forward .modal-body');
+  if (!body) return;
+  var row = document.createElement('div');
+  row.id = 'fw-host-row';
+  var label = document.createElement('label');
+  label.setAttribute('for', 'fw-host');
+  label.textContent = t('modal.forward.host');
+  var sel = document.createElement('select');
+  sel.id = 'fw-host';
+  hosts.forEach(function (h) {
+    var o = document.createElement('option');
+    o.value = h;
+    o.textContent = h;
+    sel.appendChild(o);
+  });
+  sel.value = selected && hosts.indexOf(selected) >= 0 ? selected : hosts[0];
+  _fwdHostSel = sel;
+  var hint = document.createElement('p');
+  hint.className = 'conn-field-hint';
+  hint.textContent = t('modal.forward.hostHint');
+  row.appendChild(label);
+  row.appendChild(sel);
+  row.appendChild(hint);
+  body.insertBefore(row, body.firstElementChild ? body.firstElementChild.nextSibling : null);
+}
+
 /* A declaration is the same tunnel written in the document's own words (`kind`, not
  * `direction`; the listen address under the name the DIRECTION gives it). The one
  * difference worth keeping is the loopback default: a template that leaves `bind_host`
@@ -191,7 +245,12 @@ if (_fwCreate) _fwCreate.onclick = function () {
     var declare = _fwdDeclare;
     _fwdDeclare = null;
     hideModal('modal-forward');
-    declare(declarationFrom(body));
+    var decl = declarationFrom(body);
+    /* THE PICKED HOST IS PART OF THE DECLARATION: it is what decides which host's tunnels
+     * the table goes under, and dropping it here would file the tunnel under whichever
+     * host the server happened to pick. */
+    if (_fwdHostSel && _fwdHostSel.value) decl.host = _fwdHostSel.value;
+    declare(decl);
     return;
   }
   createForward(body)

@@ -195,6 +195,140 @@ func TestRemoveTemplateForwardTakesOnlyItsOwnLines(t *testing.T) {
 	}
 }
 
+// THE HOST LINE GOES WHEN THE LAST TUNNEL DOES. A template the picker gave a `target` to
+// holds that line so its tunnels have somewhere to be built; removing the last of them
+// leaves a line naming a machine nothing runs on, which is exactly the document the save
+// refuses ("extension declares no capability"). Removing it in the same edit is what makes
+// the button answer the question it was pressed for instead of handing back a file that
+// cannot be saved.
+func TestRemovingTheLastTunnelTakesTheHostLineWithIt(t *testing.T) {
+	// The shape the picker writes: a comment menu, then the host, then the tunnel.
+	doc := "# a menu\n#   command = \"x\"\n\ntarget = \"pi\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 10801\n"
+	out, err := RemoveTemplateForward(doc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "target") {
+		t.Errorf("the host line outlived the tunnel it was written for:\n%s", out)
+	}
+	if !strings.Contains(out, "# a menu") || !strings.Contains(out, "#   command = \"x\"") {
+		t.Errorf("the removal took the comments with it:\n%s", out)
+	}
+	// And what is left is a document, not a fragment: it parses, it just declares nothing.
+	if _, err := Parse([]byte(out)); err != nil {
+		t.Errorf("the cleaned document does not parse: %v\n%s", err, out)
+	}
+}
+
+// AND IT STAYS WHEN THE DOCUMENT STILL HAS SOMETHING TO RUN. A command, a path list or
+// another tunnel all need a host; deleting the line under them would break a document
+// nobody asked to change.
+func TestTheHostLineStaysWhileTheTemplateStillDoesSomething(t *testing.T) {
+	cases := []struct{ name, doc string }{
+		{"a command", "target = \"pi\"\ncommand = \"htop\"\nmode = \"pty\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 10801\n"},
+		{"a second tunnel", "target = \"pi\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 10801\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 10802\n"},
+		{"an expose", "target = \"pi\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 10801\n\n[[expose]]\n  local_port = 9000\n"},
+	}
+	for _, c := range cases {
+		out, err := RemoveTemplateForward(c.doc, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !strings.Contains(out, `target = "pi"`) {
+			t.Errorf("%s: removing a tunnel took the host line the rest of the document needs:\n%s", c.name, out)
+		}
+	}
+}
+
+// THE LINE IS FOUND BY WHAT THE FILE DECLARES, NOT BY ITS SPELLING. A description is
+// free text a person wrote, and it can contain `target = "pi"` — in a multi-line string,
+// or inside another table. A scan for the first line that looks like the declaration would
+// cut the explanation and leave the declaration, which is the worst of both: the file
+// loses what the author wrote and keeps what it was asked to remove.
+func TestTheHostLineIsFoundByTheDeclarationNotTheSpelling(t *testing.T) {
+	doc := "description = \"\"\"\ntarget = \"pi\"\n\"\"\"\n\ntarget = \"pi\"\n\n[[forward]]\n  kind = \"dynamic\"\n  local_port = 1080\n"
+	ext, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.Target != "pi" {
+		t.Fatalf("the document does not read as target = %q", ext.Target)
+	}
+	out, err := RemoveTemplateForward(doc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "description = \"\"\"") || !strings.Contains(out, "\"\"\"") {
+		t.Errorf("the removal cut into the description:\n%s", out)
+	}
+	got, err := Parse([]byte(out))
+	if err != nil {
+		t.Fatalf("the cleaned document does not parse: %v\n%s", err, out)
+	}
+	if got.Target != "" {
+		t.Errorf("the declaration survived: target = %q\n%s", got.Target, out)
+	}
+	if !strings.Contains(out, "target = \"pi\"") {
+		t.Errorf("the line inside the description was deleted:\n%s", out)
+	}
+}
+
+// A [[targets]] BLOCK IS NOT THE PICKER'S TO DELETE. The picker writes a `target` line; a
+// targets list is the author's own statement of which machines the extension runs on, and
+// an empty tunnel count does not make it the editor's to remove.
+func TestRemovingTheLastTunnelLeavesAHandWrittenTargetsList(t *testing.T) {
+	doc := "[[targets]]\n  host = \"pi\"\n\n  [[targets.forward]]\n    kind = \"dynamic\"\n    local_port = 1080\n"
+	out, err := RemoveTemplateForward(doc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "[[targets]]") || !strings.Contains(out, `host = "pi"`) {
+		t.Errorf("the removal deleted a host declaration the author wrote:\n%s", out)
+	}
+	if strings.Contains(out, "local_port") {
+		t.Errorf("the tunnel is still in the document:\n%s", out)
+	}
+}
+
+// A MULTI-HOST DOCUMENT'S TUNNELS ARE SPELLED [[targets.forward]], and the line scan has
+// to know that spelling. It used to know only [[forward]], so a document declaring three
+// tunnels counted zero and every removal was refused as "cannot be edited as a list".
+func TestATunnelInsideATargetsBlockCanBeRemoved(t *testing.T) {
+	doc := `[[targets]]
+  host = "pi"
+
+  [[targets.forward]]
+    kind = "dynamic"
+    local_port = 1080
+
+[[targets]]
+  host = "vps"
+
+  [[targets.forward]]
+    kind = "local"
+    local_port = 5432
+    remote_host = "db"
+    remote_port = 5432
+`
+	out, err := RemoveTemplateForward(doc, 0)
+	if err != nil {
+		t.Fatalf("a [[targets.forward]] could not be removed: %v", err)
+	}
+	got, err := TemplateForwards(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Host != "vps" || got[0].LocalPort != 5432 {
+		t.Fatalf("after removing pi's tunnel the document declares %+v", got)
+	}
+	if !strings.Contains(out, `host = "pi"`) {
+		t.Errorf("removing the tunnel took the host block it lived in:\n%s", out)
+	}
+	if strings.Contains(out, "1080") {
+		t.Errorf("the removed tunnel is still in the document:\n%s", out)
+	}
+}
+
 // CRLF is what a Windows editor writes, and the line scan must not care.
 func TestTemplateForwardEditsSurviveCRLF(t *testing.T) {
 	doc := "target = \"vps\"\r\n\r\n[[forward]]\r\n  kind = \"local\"\r\n  local_port = 18080\r\n  remote_host = \"db\"\r\n  remote_port = 5432\r\n"
@@ -254,7 +388,7 @@ func TestTemplateForwardEditsRefuseADocumentTheyCannotCut(t *testing.T) {
 func TestRenderForwardTableWritesTheShapeTheWriterUses(t *testing.T) {
 	block, err := renderForwardTable(TemplateForward{
 		Kind: "local", BindHost: "0.0.0.0", LocalPort: 8080, RemoteHost: "db", RemotePort: 5432,
-	})
+	}, "[[forward]]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +396,7 @@ func TestRenderForwardTableWritesTheShapeTheWriterUses(t *testing.T) {
 	if block != want {
 		t.Errorf("rendered block =\n%q\nwant\n%q", block, want)
 	}
-	if _, err := renderForwardTable(TemplateForward{}); err == nil {
+	if _, err := renderForwardTable(TemplateForward{}, "[[forward]]"); err == nil {
 		t.Error("a forward with no kind was rendered")
 	}
 
@@ -270,7 +404,7 @@ func TestRenderForwardTableWritesTheShapeTheWriterUses(t *testing.T) {
 	// the encoder writes a zero as a value unless the field is absent: `remote_port = 0` in a
 	// document reads as a destination somebody chose, and it survives being read back (0 ==
 	// absent), so only the text can catch it.
-	dyn, err := renderForwardTable(TemplateForward{Kind: "dynamic", LocalPort: 1080})
+	dyn, err := renderForwardTable(TemplateForward{Kind: "dynamic", LocalPort: 1080}, "[[forward]]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +416,7 @@ func TestRenderForwardTableWritesTheShapeTheWriterUses(t *testing.T) {
 	// And a tunnel that rides another host says so, in the document and back out of it.
 	via, err := renderForwardTable(TemplateForward{
 		Kind: "remote", LocalHost: "127.0.0.1", LocalPort: 9000, RemoteHost: "localhost", RemotePort: 80, Via: "bastion",
-	})
+	}, "[[forward]]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,5 +484,155 @@ func TestAddTemplateForwardWritesOnlyWhatWasChosen(t *testing.T) {
 		if strings.Contains(out, unwanted) {
 			t.Errorf("the appended table carries %q, which was not chosen:\n%s", unwanted, out)
 		}
+	}
+}
+
+// THE HOST THE PERSON PICKED IS THE HOST THE TABLE GOES UNDER. A multi-host template has
+// one block per host and a tunnel belongs to one of them; the alternative was a refusal
+// that told the caller to edit the text, which is the button doing nothing.
+func TestAddTemplateForwardPutsTheTunnelUnderTheChosenHost(t *testing.T) {
+	doc := `description = "one extension, two hosts"
+
+[[targets]]
+host = "pi"
+
+[[targets.forward]]
+kind = "local"
+local_port = 8443
+remote_port = 443
+
+[[targets]]
+host = "vps"
+`
+	out, err := AddTemplateForward(doc, TemplateForward{
+		Kind: "remote", LocalHost: "127.0.0.1", LocalPort: 9000,
+		RemoteHost: "localhost", RemotePort: 80, Host: "vps",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := TemplateForwards(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("after the add the document declares %d tunnels: %+v\n%s", len(got), got, out)
+	}
+	if got[0].Host != "pi" || got[0].LocalPort != 8443 {
+		t.Errorf("pi's tunnel changed: %+v", got[0])
+	}
+	if got[1].Host != "vps" || got[1].Kind != "remote" || got[1].LocalPort != 9000 {
+		t.Errorf("the new tunnel is not under vps: %+v", got[1])
+	}
+	// THE TABLE HAS TO BE INSIDE THE BLOCK, not merely after it: a [[targets.forward]] that
+	// lands between the two [[targets]] headers belongs to the host above it, and only the
+	// text says which header that is.
+	if strings.Index(out, "[[targets.forward]]\n  kind = \"remote\"") < strings.Index(out, "host = \"vps\"") {
+		t.Errorf("the new table was written above the host it belongs to:\n%s", out)
+	}
+}
+
+// The same add into the FIRST host, whose block already has a table: the new one follows
+// it rather than being appended after the second host's.
+func TestAddTemplateForwardAppendsInsideTheFirstHostsBlock(t *testing.T) {
+	doc := `[[targets]]
+host = "pi"
+
+[[targets.forward]]
+kind = "local"
+local_port = 8443
+remote_port = 443
+
+[[targets]]
+host = "vps"
+
+[[targets.forward]]
+kind = "local"
+local_port = 9443
+remote_port = 443
+`
+	out, err := AddTemplateForward(doc, TemplateForward{Kind: "dynamic", LocalPort: 1080, Host: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := TemplateForwards(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TemplateForward{
+		{Kind: "local", LocalPort: 8443, RemotePort: 443, Host: "pi"},
+		{Kind: "dynamic", LocalPort: 1080, Host: "pi"},
+		{Kind: "local", LocalPort: 9443, RemotePort: 443, Host: "vps"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("read %d tunnels, want %d:\n%s", len(got), len(want), out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("tunnel #%d = %+v, want %+v\n%s", i, got[i], want[i], out)
+		}
+	}
+}
+
+// A HOST THE DOCUMENT DOES NOT NAME IS NOT A HOST THIS TEMPLATE RUNS ON: accepting it
+// would need a new [[targets]] entry, which changes where the extension runs rather than
+// where one tunnel goes. The refusal names the hosts the file does have.
+func TestAddTemplateForwardRefusesAHostTheDocumentDoesNotName(t *testing.T) {
+	doc := "[[targets]]\nhost = \"pi\"\n"
+	out, err := AddTemplateForward(doc, TemplateForward{Kind: "dynamic", LocalPort: 1080, Host: "vps"})
+	if err == nil {
+		t.Fatalf("a tunnel was written for a host the template does not name:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "vps") || !strings.Contains(err.Error(), "pi") {
+		t.Errorf("error = %q, want it to name both the asked-for host and the ones the file has", err)
+	}
+}
+
+// THE HOST PICK IS HOW A NEW TEMPLATE GETS ONE. The seed document names no host, so the
+// first tunnel is the moment the answer exists: it is written as `target`, which is the
+// only spelling a one-host template has.
+//
+// AND IT IS WRITTEN WHERE THE TABLE IS, AT THE END. Splicing the host onto line 1 and
+// appending the tunnel to the last line would be two edits that only make sense together:
+// the person presses one button, and the document they are reading changes in two places,
+// neither of them where they are looking. One press writes one block.
+func TestAddTemplateForwardWritesTheHostATemplateDidNotHave(t *testing.T) {
+	out, err := AddTemplateForward("# a comment I want kept\n", TemplateForward{Kind: "dynamic", LocalPort: 1080, Host: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "target = \"pi\"") {
+		t.Errorf("the picked host is not in the document:\n%s", out)
+	}
+	if !strings.Contains(out, "# a comment I want kept") {
+		t.Errorf("the host line was written over the document:\n%s", out)
+	}
+	if !strings.HasPrefix(out, "# a comment I want kept") {
+		t.Errorf("the host was written above the document instead of with the table:\n%s", out)
+	}
+	hostAt := strings.Index(out, "target = \"pi\"")
+	tableAt := strings.Index(out, "[[forward]]")
+	if hostAt < 0 || tableAt < 0 || hostAt > tableAt {
+		t.Errorf("the host does not read as the heading of the table it was picked for:\n%s", out)
+	}
+	ext, err := Parse([]byte(out))
+	if err != nil {
+		t.Fatalf("the edited document does not parse: %v\n%s", err, out)
+	}
+	if ext.Target != "pi" {
+		t.Errorf("the document reads back with target = %q", ext.Target)
+	}
+}
+
+// AND A DIFFERENT HOST IS NOT A REWRITE: `target` names the machine the whole template
+// runs on, so replacing it would move every tunnel already in the file. The message says
+// which shape would hold two hosts instead.
+func TestAddTemplateForwardRefusesToMoveASingleTargetTemplate(t *testing.T) {
+	out, err := AddTemplateForward("target = \"pi\"\n", TemplateForward{Kind: "dynamic", LocalPort: 1080, Host: "vps"})
+	if err == nil {
+		t.Fatalf("a template's host was silently changed:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "pi") || !strings.Contains(err.Error(), "vps") || !strings.Contains(err.Error(), "[[targets]]") {
+		t.Errorf("error = %q, want it to name both hosts and the shape that fits them", err)
 	}
 }

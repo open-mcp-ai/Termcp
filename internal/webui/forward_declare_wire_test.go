@@ -27,27 +27,41 @@ func TestTheForwardFormCanHandBackADeclaration(t *testing.T) {
 	if err != nil {
 		t.Skip("node not on PATH; cannot exercise the forward dialog")
 	}
-	module := "var _fwdSessionId = '';\nvar _fwdDeclare = null;\n" + readAssetLF(t, "static/js/forward-modal.js")
+	module := "var _fwdSessionId = '';\nvar _fwdDeclare = null;\nvar _fwdHostSel = null;\n" + readAssetLF(t, "static/js/forward-modal.js")
 
 	script := `
 const fs = require('fs');
 const vm = require('vm');
 
 function makeEl(id) {
-  return { id: id, style: {}, value: '', textContent: '', disabled: false,
-           attributes: {},
+  const e = { style: {}, value: '', textContent: '', disabled: false,
+           attributes: {}, children: [], firstElementChild: null,
            setAttribute(k, v) { this.attributes[k] = v; },
            getAttribute(k) { return this.attributes[k]; },
-           addEventListener() {}, dispatchEvent() {}, focus() {} };
+           addEventListener() {}, dispatchEvent() {}, focus() {},
+           appendChild(c) { this.children.push(c); return c; },
+           insertBefore(c) { this.children.push(c); return c; },
+           remove() {} };
+  // AN ELEMENT THAT HAS AN ID IS FINDABLE BY IT, which is how the shipped code gets the
+  // picker back: it builds the select, gives it an id, and reads it at submit time.
+  Object.defineProperty(e, 'id', {
+    get() { return e._id; },
+    set(v) { e._id = v; if (v) sandbox.document._els[v] = e; }
+  });
+  if (id) e._id = id;
+  return e;
 }
 
 const sandbox = {
   document: {
     _els: {},
+    created: [],
     getElementById(id) {
       if (!this._els[id]) this._els[id] = makeEl(id);
       return this._els[id];
     },
+    createElement(tag) { const e = makeEl('<' + tag + '>'); this.created.push(e); return e; },
+    querySelector(sel) { return this.getElementById('q:' + sel); },
     querySelectorAll() { return []; },
     addEventListener() {},
   },
@@ -149,6 +163,41 @@ check('an unpicked port reads auto',
 check('a tunnel that rides another host says so',
       label({ kind: 'local', local_port: 18080, remote_host: 'db', remote_port: 5432, via: 'bastion' }) === '-L 127.0.0.1:18080 \u2192 db:5432  (via bastion)',
       label({ kind: 'local', local_port: 18080, remote_host: 'db', remote_port: 5432, via: 'bastion' }));
+
+// A DECLARATION FOR A TEMPLATE ASKS WHICH HOST, and the answer travels with it: the
+// table's place in the document is decided by the host, so a dialog that collected one
+// and dropped it would file the tunnel under whichever host the server guessed.
+function declareFor(hosts, selected, direction, fields) {
+  sandbox.declared.length = 0;
+  sandbox.document.created.length = 0;
+  vm.runInContext("openForwardModal(null, { onDeclare: function (d) { declared.push(d); }, " +
+                  "hosts: " + JSON.stringify(hosts) + ", host: " + JSON.stringify(selected) + " })", sandbox);
+  const dir = el('fw-direction');
+  dir.value = direction;
+  el('fw-remote-host').value = fields.remoteHost || '';
+  el('fw-remote-port').value = fields.remotePort || '';
+  el('fw-local-host').value = '127.0.0.1';
+  el('fw-local-port').value = fields.localPort || '0';
+  el('fw-create').onclick();
+  return sandbox.declared[0];
+}
+
+const twoHosts = declareFor(['pi', 'vps'], 'vps', 'local', { remoteHost: 'db', remotePort: '5432', localPort: '8080' });
+check('the chosen host rides with the declaration', twoHosts && twoHosts.host === 'vps', JSON.stringify(twoHosts));
+const picker = sandbox.document.created.filter(e => e.id === 'fw-host')[0];
+check('the picker offers the hosts the document names',
+      picker && picker.children.map(o => o.value).join(',') === 'pi,vps',
+      picker ? JSON.stringify(picker.children.map(o => o.value)) : 'no picker built');
+check('the picker opens on the host it was given', picker && picker.value === 'vps', picker && picker.value);
+
+const oneHost = declareFor(['pi'], 'pi', 'local', { remoteHost: 'db', remotePort: '5432', localPort: '8080' });
+check('a one-host template still says which host', oneHost && oneHost.host === 'pi', JSON.stringify(oneHost));
+
+// THE SESSION PANEL'S DIALOG HAS NOWHERE TO PUT A HOST, so it is not asked for one: a row
+// with a single meaningless answer is worse than no row, and a host key on a live forward
+// is a field the server does not read.
+const noHosts = declare('local', { remoteHost: 'db', remotePort: '5432', localPort: '8080' });
+check('a live forward carries no host', noHosts && noHosts.host === undefined, JSON.stringify(noHosts));
 
 console.log(bad === 0 ? 'FORWARD DECLARE WIRE OK' : bad + ' wire failure(s)');
 process.exit(bad === 0 ? 0 : 1);
