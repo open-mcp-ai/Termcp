@@ -310,7 +310,7 @@ func (r *Repository) currentRef(name string) (catalogRef, error) {
 			if keyErr != nil && !errors.Is(keyErr, ErrNotInitialized) {
 				return catalogRef{}, keyErr
 			}
-			ref.activated = r.generationActivated(ref, stored)
+			ref.activated = r.generationActivated(ref, stored, st.keyring)
 			return ref, nil
 		}
 	}
@@ -332,7 +332,7 @@ func (r *Repository) currentRef(name string) (catalogRef, error) {
 				if keyErr != nil && !errors.Is(keyErr, ErrNotInitialized) {
 					return catalogRef{}, keyErr
 				}
-				ref.activated = r.generationActivated(ref, stored)
+				ref.activated = r.generationActivated(ref, stored, st.keyring)
 				return ref, nil
 			}
 		}

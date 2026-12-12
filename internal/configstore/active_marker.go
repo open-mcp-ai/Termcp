@@ -132,14 +132,20 @@ func (r *Repository) clearActiveMarker(ref catalogRef) error {
 // can be re-activated with the passphrase, and the host starts inactive after a
 // restart because the derived key is not on disk. A key without one has only the
 // marker, so the marker IS the state and it survives restarts.
-func (r *Repository) generationActivated(ref catalogRef, stored storedKeyring) bool {
+//
+// THE KEYRING IS READ ONCE, NOT RE-READ MID-CALL. It used to call r.snap() again
+// here, and a snapshot taken inside a shutdown (Close publishes a closed snapshot
+// with no keyring at all) made that a nil dereference from a background goroutine
+// — loadRefs already held a snapshot, so this asks that one. A nil keyring simply
+// means the activation key is not in memory, which is what false already said.
+func (r *Repository) generationActivated(ref catalogRef, stored storedKeyring, keyring *Keyring) bool {
 	key, known := storedKeyByID(stored, ref.keyID)
 	if known && keyHasPassphrase(key) {
 		if _, err := r.readActivation(ref); err != nil {
 			return false
 		}
 		// The activation key lives only in memory; after a restart it is gone.
-		_, inMemory := r.snap().keyring.activationKey(ref.keyID, ref.objectID)
+		_, inMemory := keyring.activationKey(ref.keyID, ref.objectID)
 		return inMemory
 	}
 	return r.readActiveMarker(ref)

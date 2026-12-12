@@ -114,8 +114,35 @@ type keyringState struct {
 //
 // A key absent from the map is not lost — it is still in the keyring file, and
 // objects it sealed answer ErrKeyNotLoaded until it is plugged in again.
+//
+// A NIL *Keyring IS A VALID VALUE, and every method must say what it means. The
+// field that holds one is nil whenever this repository has no keychain — no
+// encryption configured, the keychain switched off, or a snapshot published
+// while the process is closing — and the callers do not re-check the field on
+// every line: `r.snap().keyring.key(id)` is a whole sentence, and a snapshot can
+// change between two reads of it. A method that dereferences the receiver before
+// looking at its state turns that ordinary nil into a segfault in a background
+// goroutine, which is how a WebSocket session loop took the whole daemon down
+// (active_marker.go:142 through loadRefs, on a Close racing a Load).
+//
+// So state reads go through loadState, which answers nil for both "no keyring"
+// and "this keyring was destroyed", and each method maps that to the neutral
+// value of its own shape: no key, no count, no activation key, ErrClosed for the
+// ones that return an error.
 type Keyring struct {
 	state atomic.Pointer[keyringState]
+}
+
+// loadState is the one way to read this keyring's published state.
+//
+// It is the nil receiver's answer too, which is why nothing else calls
+// k.state.Load() directly: a missed check there is a panic, and there is no
+// version of that panic a caller can act on.
+func (k *Keyring) loadState() *keyringState {
+	if k == nil {
+		return nil
+	}
+	return k.state.Load()
 }
 
 // NewKeyMaterial returns a fresh 24-word phrase and the Main Key it derives.
@@ -405,10 +432,7 @@ func sealSlot(stored storedKeyring, keyID ID, mnemonic string, provider Provider
 // SealWith encrypts one object under the named Main Key. The key must be plugged:
 // an object sealed by a key nobody holds would be born unreadable.
 func (k *Keyring) SealWith(plaintext []byte, identity Identity, keyID ID, activationKey [32]byte) (*Envelope, error) {
-	if k == nil {
-		return nil, ErrFormat
-	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return nil, ErrClosed
 	}
@@ -427,10 +451,10 @@ func (k *Keyring) SealWith(plaintext []byte, identity Identity, keyID ID, activa
 // activation key is the host's second layer; the caller looks it up (and answers
 // ErrNotActivated when it is missing) because only it knows the host's state.
 func (k *Keyring) Open(envelope *Envelope, activationKey [32]byte) ([]byte, error) {
-	if k == nil || envelope == nil {
+	if envelope == nil {
 		return nil, ErrFormat
 	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return nil, ErrClosed
 	}
@@ -449,10 +473,10 @@ func (k *Keyring) Open(envelope *Envelope, activationKey [32]byte) ([]byte, erro
 // Both keys must be plugged: the old one to unwrap, the new one to seal. The body
 // ciphertext is untouched, because the body key does not depend on the Main Key.
 func (k *Keyring) RewrapTo(envelope *Envelope, newKeyID ID) (*Envelope, error) {
-	if k == nil || envelope == nil || newKeyID.IsZero() {
+	if envelope == nil || newKeyID.IsZero() {
 		return nil, ErrFormat
 	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return nil, ErrClosed
 	}
@@ -481,7 +505,7 @@ DeriveSubkey returns a purpose-separated subkey of a plugged-in Main Key. The
 */
 func (k *Keyring) DeriveSubkey(info string) ([32]byte, error) {
 	var out [32]byte
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return out, ErrClosed
 	}
@@ -500,7 +524,7 @@ func (k *Keyring) DeriveSubkey(info string) ([32]byte, error) {
  */
 func (k *Keyring) DeriveSubkeyFor(keyID ID, info string) ([32]byte, error) {
 	var out [32]byte
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return out, ErrClosed
 	}
@@ -523,10 +547,7 @@ func (k *Keyring) deriveSubkeyWith(st *keyringState, keyID ID, info string) ([32
 
 // StoreID returns the public identity bound to this keyring.
 func (k *Keyring) StoreID() ID {
-	if k == nil {
-		return ID{}
-	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return ID{}
 	}
@@ -537,7 +558,7 @@ func (k *Keyring) StoreID() ID {
 // Store-wide derivations (the legacy sharing address) use it; per-host work
 // always names its own key instead.
 func (k *Keyring) anySealableKey() (ID, bool) {
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return ID{}, false
 	}
@@ -552,10 +573,7 @@ func (k *Keyring) anySealableKey() (ID, bool) {
 
 // key returns one plugged-in Main Key. The caller owns the copy.
 func (k *Keyring) key(id ID) (MainKey, bool) {
-	if k == nil {
-		return MainKey{}, false
-	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return MainKey{}, false
 	}
@@ -564,10 +582,7 @@ func (k *Keyring) key(id ID) (MainKey, bool) {
 }
 
 func (k *Keyring) keysCount() int {
-	if k == nil {
-		return 0
-	}
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return 0
 	}
@@ -575,13 +590,13 @@ func (k *Keyring) keysCount() int {
 }
 
 func (k *Keyring) isClosed() bool {
-	if k == nil {
-		return true
-	}
-	return k.state.Load() == nil
+	return k.loadState() == nil
 }
 
 func (k *Keyring) withState(storeID ID, keys map[ID]MainKey, activation map[ID]map[ID][32]byte) {
+	if k == nil {
+		return
+	}
 	k.state.Store(&keyringState{
 		storeID:    storeID,
 		mainKeys:   keys,
@@ -591,7 +606,10 @@ func (k *Keyring) withState(storeID ID, keys map[ID]MainKey, activation map[ID]m
 
 // withKey publishes this keyring's state with one more key plugged in.
 func (k *Keyring) withKey(id ID, main MainKey) {
-	st := k.state.Load()
+	st := k.loadState()
+	if st == nil {
+		return
+	}
 	keys := make(map[ID]MainKey, len(st.mainKeys)+1)
 	for keyID, material := range st.mainKeys {
 		keys[keyID] = material
@@ -603,7 +621,10 @@ func (k *Keyring) withKey(id ID, main MainKey) {
 // withoutKey publishes this keyring's state with one key unplugged. Its activation
 // keys go with it: they are the second layer of hosts nobody can read now.
 func (k *Keyring) withoutKey(id ID) {
-	st := k.state.Load()
+	st := k.loadState()
+	if st == nil {
+		return
+	}
 	keys := make(map[ID]MainKey, len(st.mainKeys))
 	for keyID, material := range st.mainKeys {
 		if keyID == id {
@@ -626,7 +647,10 @@ func (k *Keyring) withoutKey(id ID) {
 // snapshotKeys returns the ids of the keys currently plugged in. It is a copy, so
 // a caller may range over it while other keys plug or unplug.
 func (k *Keyring) snapshotKeys() map[ID]struct{} {
-	st := k.state.Load()
+	st := k.loadState()
+	if st == nil {
+		return nil
+	}
 	out := make(map[ID]struct{}, len(st.mainKeys))
 	for id := range st.mainKeys {
 		out[id] = struct{}{}
@@ -638,7 +662,7 @@ func (k *Keyring) snapshotKeys() map[ID]struct{} {
 // holds none for it. Callers decide whether "none" is a refusal (a host that needs
 // a passphrase) or the normal case (a key without one).
 func (k *Keyring) activationKey(keyID, objectID ID) ([32]byte, bool) {
-	st := k.state.Load()
+	st := k.loadState()
 	if st == nil {
 		return noActivationKey, false
 	}
@@ -652,7 +676,10 @@ func (k *Keyring) activationKey(keyID, objectID ID) ([32]byte, bool) {
 
 // withActivationKey publishes the state with one host's activation key in memory.
 func (k *Keyring) withActivationKey(keyID, objectID ID, activationKey [32]byte) {
-	st := k.state.Load()
+	st := k.loadState()
+	if st == nil {
+		return
+	}
 	activation := make(map[ID]map[ID][32]byte, len(st.activation)+1)
 	for id, perObject := range st.activation {
 		copied := make(map[ID][32]byte, len(perObject))
@@ -677,7 +704,10 @@ func (k *Keyring) withActivationKey(keyID, objectID ID, activationKey [32]byte) 
 // withoutActivationKeys publishes the state with the named hosts' second layer
 // dropped. Deactivating touches no ciphertext, so this is the whole of it.
 func (k *Keyring) withoutActivationKeys(objects map[ID]struct{}) {
-	st := k.state.Load()
+	st := k.loadState()
+	if st == nil {
+		return
+	}
 	activation := make(map[ID]map[ID][32]byte, len(st.activation))
 	for id, perObject := range st.activation {
 		copied := make(map[ID][32]byte, len(perObject))

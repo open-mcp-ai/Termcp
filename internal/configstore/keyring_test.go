@@ -357,3 +357,105 @@ func TestConcurrentSealAndDestroyRacesSafely(t *testing.T) {
 		t.Fatalf("SealWith after Destroy = %v, want ErrClosed", err)
 	}
 }
+
+// A NIL KEYRING ANSWERS EVERY QUESTION INSTEAD OF CRASHING. The repository holds
+// one in a field that is nil whenever this process has no keychain, and callers
+// read it through a snapshot without re-checking it on each line: a background
+// session loop called activationKey through loadRefs while the daemon was
+// shutting down, and the nil receiver took the whole process with it. The state
+// pointer being nil is the documented "destroyed" case; the receiver being nil
+// is the ordinary "no keychain" one, and both must answer.
+//
+// Every method is listed so that a new one cannot be added without deciding what
+// it means on nil, and the second half repeats the same calls on a keyring that
+// was Destroyed, because that is the other way the state pointer goes nil.
+func TestANilKeyringAnswersInsteadOfPanicking(t *testing.T) {
+	var nilRing *Keyring
+	destroyed := &Keyring{}
+	destroyed.Destroy()
+
+	for name, ring := range map[string]*Keyring{"nil": nilRing, "destroyed": destroyed} {
+		t.Run(name, func(t *testing.T) {
+			if got := ring.StoreID(); !got.IsZero() {
+				t.Errorf("StoreID = %x, want zero", got)
+			}
+			if _, ok := ring.anySealableKey(); ok {
+				t.Error("anySealableKey reported a key")
+			}
+			if _, ok := ring.key(testStoreID()); ok {
+				t.Error("key reported a key")
+			}
+			if got := ring.keysCount(); got != 0 {
+				t.Errorf("keysCount = %d, want 0", got)
+			}
+			if !ring.isClosed() {
+				t.Error("isClosed = false, want true")
+			}
+			if keys := ring.snapshotKeys(); len(keys) != 0 {
+				t.Errorf("snapshotKeys = %v, want none", keys)
+			}
+			if _, ok := ring.activationKey(testStoreID(), filledID(0x20)); ok {
+				t.Error("activationKey reported a key")
+			}
+			if _, err := ring.DeriveSubkey("test"); !errors.Is(err, ErrClosed) {
+				t.Errorf("DeriveSubkey = %v, want ErrClosed", err)
+			}
+			if _, err := ring.DeriveSubkeyFor(testStoreID(), "test"); !errors.Is(err, ErrClosed) {
+				t.Errorf("DeriveSubkeyFor = %v, want ErrClosed", err)
+			}
+			if _, err := ring.SealWith([]byte("x"), Identity{}, testStoreID(), noActivationKey); !errors.Is(err, ErrClosed) {
+				t.Errorf("SealWith = %v, want ErrClosed", err)
+			}
+			if _, err := ring.Open(&Envelope{}, noActivationKey); !errors.Is(err, ErrClosed) {
+				t.Errorf("Open = %v, want ErrClosed", err)
+			}
+			if _, err := ring.RewrapTo(&Envelope{}, testStoreID()); !errors.Is(err, ErrClosed) {
+				t.Errorf("RewrapTo = %v, want ErrClosed", err)
+			}
+			// The mutators are the ones that used to assume a published state.
+			ring.withKey(testStoreID(), MainKey{})
+			ring.withoutKey(testStoreID())
+			ring.withActivationKey(testStoreID(), filledID(0x20), noActivationKey)
+			ring.withoutActivationKeys(map[ID]struct{}{filledID(0x20): {}})
+			// withState is the publishing primitive itself: it reads no state, so on a
+			// nil keyring it must simply do nothing rather than dereference.
+			ring.withState(testStoreID(), nil, nil)
+		})
+	}
+}
+
+// THE MARKER CHECK TOLERATES A KEYRING THAT WENT AWAY. This is the exact frame
+// the daemon died in: `generationActivated` used to re-read the snapshot for the
+// activation key instead of using the one its caller already held, so a Close
+// between the two reads handed it a keyring-less snapshot. It now takes the
+// keyring its caller read, and a nil one means "the activation key is not in
+// memory" — which is what false already said.
+//
+// A host is used that actually reaches that branch: one saved under a key with a
+// passphrase, activated, so its answer comes from the in-memory second layer
+// rather than from the `.adk` on disk.
+func TestTheMarkerCheckToleratesAKeyringThatWentAway(t *testing.T) {
+	body := "host = \"example\"\n"
+	repo, keyID, _ := passphraseRepository(t, 0x61, "alpha", body)
+	if _, err := repo.Activate([]string{"alpha"}, map[ID]string{keyID: testPassphrase}); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	st := repo.snap()
+	if st.keyring == nil {
+		t.Fatal("the fixture has no keyring to take away")
+	}
+	ref, found, err := repo.scanHostDir("alpha", st.keyring.StoreID())
+	if err != nil || !found {
+		t.Fatalf("scanHostDir = %v, %v", found, err)
+	}
+	stored, err := repo.readKeyringFile()
+	if err != nil && !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("readKeyringFile: %v", err)
+	}
+	if !repo.generationActivated(ref, stored, st.keyring) {
+		t.Fatal("an activated host read as inactive through the caller's keyring")
+	}
+	if repo.generationActivated(ref, stored, nil) {
+		t.Error("a host with no keyring in memory reported itself activated")
+	}
+}

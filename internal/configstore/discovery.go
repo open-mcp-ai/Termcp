@@ -199,8 +199,14 @@ func (r *Repository) loadRefs() error {
 	if err != nil && !errors.Is(err, ErrNotInitialized) {
 		return err
 	}
+	// ONE SNAPSHOT FOR THE WHOLE PASS. discoverRefs read the keyring to list the
+	// hosts; asking the snapshot again for each one let a Close landing in between
+	// hand back a keyring-less snapshot mid-loop, which is what crashed the daemon
+	// from a WebSocket goroutine. The keyring is also what the marker check needs,
+	// so the same value answers both questions.
+	keyring := r.snap().keyring
 	for name, ref := range refs {
-		ref.activated = r.generationActivated(ref, stored)
+		ref.activated = r.generationActivated(ref, stored, keyring)
 		refs[name] = ref
 	}
 	r.mutate(func(next *repoSnapshot) { next.refs = refs })
