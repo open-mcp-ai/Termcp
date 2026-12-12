@@ -239,6 +239,23 @@ followed by a bare assertion rather than a check is a bug waiting for a slow
 runner. If you cannot write the check, you do not have a test — you have a
 stopwatch.
 
+That rule has a guard that judges the one thing a text scan can judge: whether a
+sleep is **owned** by a loop or a goroutine. `internal/guard/sleeps_test.go` walks
+up from every `time.Sleep` in a tracked `*_test.go` to the header of the block that
+contains it (by braces, not by a window of nearby lines). Inside a `for` it is a
+poll interval; inside a `go func` it is a producer being slow on purpose; both are
+the fix, not the fault. Anything left over is a test body waiting for a state, and
+the guard refuses it unless it is named in `allowedStandalone` with its reason —
+twelve are, and every one is a producer, a fixture ordering, or a wait for a state
+that does not exist to poll ("a `Take` must be parked first"). A new one cannot
+ride along: adding it means writing down why, which is the review the rule asks for.
+
+The same rule applies to product code, where it is easier to get wrong because it
+hides behind a constant: the extension layer's `probeGrace` is a default, not an
+answer. A program that is not on the machine is refused by reading that it is not
+there (`checkLocalProgram`), because how long a shell takes to fail is a property of
+the machine, and no duration can carry a promise about it.
+
 ## A source-text assertion is not a test of behaviour
 
 Four test files under `internal/webui` read their own package's `.go` files and
