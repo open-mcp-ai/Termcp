@@ -1309,11 +1309,21 @@ func awaitQuiet(t *testing.T, s *Server, handle string) {
 // nothing said so: an assertion that was matching the command instead of its output. The
 // number is printed with each line (`tick 3`), which the command text cannot contain, so a
 // caller's assertion can only be satisfied by output.
+//
+// THE CADENCE IS FAR BELOW THE QUIET WINDOW ON PURPOSE. A pty wait ends when the stream has
+// stood still for `quiet`, and that threshold is learned per channel: twice the widest
+// recent gap, floored at ptyQuietMin (250ms). At 200ms between lines the command's own
+// rhythm sat right at that floor, so on a loaded runner a slow iteration was read as the
+// command finishing — the window closed early, and four tests that assert "output was still
+// arriving when the window ended" failed on macOS while passing everywhere else. 50ms is a
+// fifth of the floor: the gap between two lines cannot be mistaken for silence, and the
+// loop still outlasts every window these tests use.
 func noisyCommand(marker string) string {
 	if runtime.GOOS == "windows" {
-		return "1..40 | ForEach-Object { '" + marker + " ' + $_; Start-Sleep -Milliseconds 200 }"
+		return "1..40 | ForEach-Object { '" + marker + " ' + $_; Start-Sleep -Milliseconds 50 }"
 	}
-	return "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo " + marker + " $i; sleep 0.2; done"
+	return "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; " +
+		"do echo " + marker + " $i; sleep 0.05; done"
 }
 
 // openPty starts a pty channel (a login shell) and returns its handle.
