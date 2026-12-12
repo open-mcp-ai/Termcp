@@ -1452,6 +1452,49 @@ Response 200:
 
 Lists one session's forwards.
 
+### `GET /api/sessions/{id}/forwards/ext`
+
+Renders this session's forwards as an extension template — the Web UI's forwards-as-an-
+extension button in the forwarding panel. It writes nothing: the reply is the document,
+and the extension editor (or `POST /api/extensions`) is where it is read, edited and
+saved.
+
+With no forwards open the reply is still a document — the session's host and no tunnels —
+because the same button is how you start a forward extension without opening a tunnel in
+the session first: the target is the one thing the panel knows and the editor would have
+to guess.
+
+```
+Response 200:
+{ "name": "vps-forwards",            // suggestion; -2, -3 … when that name is taken
+  "target": "vps",                   // the host the tunnels ride
+  "count": 2,                        // 0 = nothing open yet, template has the target only
+  "template": "target = \"vps\"\n\n[[forward]]\n  kind = \"local\"\n  …" }
+
+404 — no such session
+```
+
+With two local tunnels the `template` value is:
+
+```toml
+target = "vps"
+
+[[forward]]
+  kind = "local"
+  local_port = 18080
+  remote_host = "db.internal"
+  remote_port = 5432
+
+[[forward]]
+  kind = "dynamic"
+  bind_host = "0.0.0.0"
+  local_port = 1080
+```
+
+The declaration is rebuilt from the addresses the forwards were BOUND to, so a
+`local_port` the kernel picked appears as the number it got, and a loopback listener is
+written as the default (`bind_host` left out) rather than as `127.0.0.1`.
+
 ### `POST /api/sessions/{id}/forwards`
 
 Creates a forward on a session. The session_id comes from the URL; no `ssh_config`
@@ -2461,6 +2504,56 @@ Nothing is written: the template being previewed is the one in the editor, which
 may not be saved yet, so this is the only way to see the joined document before
 committing to it. It is validated exactly as `GET /api/extensions/{name}` would
 validate a stored one, so a preview cannot approve something the save refuses.
+
+### `POST /api/extensions/template/forwards`
+
+Reads and edits the `[[forward]]` tables of a template **document**, so a form can put a
+tunnel into a template without anyone typing TOML. The document is the body, and it comes
+back edited — nothing is stored, and saving is still `POST`/`PUT /api/extensions`.
+
+```
+{ "toml": "<document>", "op": "list" }
+{ "toml": "<document>", "op": "add",    "forward": { "kind": "local", "local_port": 18080,
+                                                    "remote_host": "db.internal", "remote_port": 5432 } }
+{ "toml": "<document>", "op": "remove", "index": 0 }
+
+Response 200: { "toml": "<the document after the edit>", "forwards": [ … ], "hosts": [] }
+```
+
+`forwards` names the tunnels the document declares, in document order. A tunnel under a
+`[[targets]]` entry carries its `host`; a top-level one does not. `hosts` lists the
+`[[targets]]` hosts, and is empty for the single-target form — the two shapes are edited
+differently, because a top-level `[[forward]]` in a multi-host template has no host to
+belong to and is refused at save time.
+
+The edit is text surgery checked by the parser: the reply's `toml` declares exactly what
+the posted one did plus (or minus) the one table, and any other line — comments, keys this
+layer does not know, the order the author chose — is left alone. A document whose
+`[[forward]]` tables are not one plain block each (a bracketed name inside a multi-line
+string, a table split across a nested sub-table) is refused for `remove` with
+`cannot be edited as a list` rather than cut in the wrong place; `add` still works on it,
+because appending touches no existing line.
+
+`400` for a document that does not parse (the message is the parser's), an index that is
+not declared, or an `op` other than `list`, `add`, `remove`.
+
+### `POST /api/extensions/template/target`
+
+Names the host a template runs on, in the document itself. Nothing is stored; the reply is
+the edited document and saving is still `POST`/`PUT /api/extensions`.
+
+```
+{ "toml": "<document>", "target": "vps" }
+
+Response 200: { "toml": "<the document with target = \"vps\">" }
+```
+
+The `target` key is replaced wherever it sits before the first table, or added on the
+first line when the document has none; every other line — comments, keys, the order the
+author chose — is left alone, and the result is read back before it is returned. `400`
+for a name that is not an ssh_config profile (the store's own rule), for a template whose
+hosts are a `[[targets]]` list, and for one whose host is a hole (`target = "{{target}}"`):
+none of those can be answered with a single name.
 
 ### `POST /api/extensions`
 

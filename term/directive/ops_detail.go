@@ -386,16 +386,6 @@ var ops = []Op{
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
 			"target", "template", "values:json=object", "old-text", "new-text"},
 		Valueless: []string{"trust-unknown-host", "default-approval"},
-		// --restart AND --apply BOTH DESCRIBED THE MECHANISM, NOT THE INTENT, and both are
-		// `apply ext` now: re-read the document and make reality match it — a no-op when
-		// nothing moved, a rebuild when something did. A flag that has to refuse every
-		// other flag to stay honest is a verb asking to be its own word.
-		RetiredFlags: map[string]string{
-			"restart": "--restart is `apply ext <name>`. Same thing, named for what it does: re-read the document and make" +
-				" reality match it, which rebuilds only if something changed.",
-			"apply": "--apply is `apply ext <name>`. It was never an edit — it re-reads the document and changes" +
-				" nothing — so it has a verb of its own, and `apply ext` with no name does every template.",
-		},
 		RestValue: nil,
 		Usage:     "edit host|ext|alias <name> [flags]",
 		Detail:    editDetail},
@@ -2015,8 +2005,7 @@ EVERY ONE OF THESE IS A LINE, BECAUSE term IS THE ONLY TOOL THIS BUILD EXPOSES
 (tools/list answers term alone). The verbs above used to be reachable as an
 action argument on an extension tool, and this page used to say so — but a caller
 has no such parameter to pass, so the sentence sent it looking for a door that is
-not on its client. Where an older message says action=retry, the line is
-apply ext <name>.
+not on its client.
 
 AN EXTENSION IS A DOCUMENT, SO IT HAS NO FIELD FLAGS. There is no --command,
 --url, --allow, --paths, --forwards, --headers, --targets, --args, --notes,

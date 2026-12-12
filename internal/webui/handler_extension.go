@@ -346,6 +346,105 @@ func (h *Handler) handlePreviewExtension(w http.ResponseWriter, r *http.Request)
 	_, _ = w.Write(rendered)
 }
 
+// handleTemplateTarget names the host a single-target template runs on.
+//
+//	POST /api/extensions/template/target
+//	  {"toml": "<document>", "target": "vps"}
+//
+// IT WRITES NOTHING, like the forward editor beside it: the reply is the edited document
+// and saving is still POST/PUT /api/extensions. It exists because `target` is the one key
+// every extension has and the one a person can say in a word — asking them to type it into
+// the TOML box means asking them to learn where it goes and how it is quoted.
+func (h *Handler) handleTemplateTarget(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Toml   string `json:"toml"`
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*extensions.MaxConfigSize)).Decode(&req); err != nil {
+		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	doc, err := extensions.SetTemplateTarget(req.Toml, req.Target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"toml": doc})
+}
+
+// handleTemplateForwards reads and edits the [[forward]] tables of a template document.
+//
+//	POST /api/extensions/template/forwards
+//	  {"toml": "<document>", "op": "list"}
+//	  {"toml": "<document>", "op": "add", "forward": {"kind": "local", ...}}
+//	  {"toml": "<document>", "op": "remove", "index": 0}
+//
+// IT WRITES NOTHING. The document belongs to the editor that posted it, and saving is
+// still POST/PUT /api/extensions: this is the half a textarea cannot do — knowing where
+// one [[forward]] table ends and the next begins — so the port-forward form can put a
+// tunnel into a template without anyone typing TOML.
+//
+// EVERY REPLY CARRIES THE DOCUMENT BACK, including the ones that only listed it: the
+// caller's next request is then about the text the person is looking at, rather than
+// about a copy that drifted from it.
+func (h *Handler) handleTemplateForwards(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Toml    string                      `json:"toml"`
+		Op      string                      `json:"op"`
+		Forward *extensions.TemplateForward `json:"forward"`
+		Index   int                         `json:"index"`
+	}
+	// The body carries a document inside JSON, so quotes and newlines are escaped at
+	// roughly twice their size; the template's own cap is applied by Parse, on the
+	// decoded text.
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*extensions.MaxConfigSize)).Decode(&req); err != nil {
+		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	doc := req.Toml
+	var err error
+	switch req.Op {
+	case "", "list":
+		// Nothing to change: the reply is the list of what the document already says.
+	case "add":
+		if req.Forward == nil {
+			http.Error(w, "add needs a forward", http.StatusBadRequest)
+			return
+		}
+		if doc, err = extensions.AddTemplateForward(doc, *req.Forward); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	case "remove":
+		if doc, err = extensions.RemoveTemplateForward(doc, req.Index); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	default:
+		http.Error(w, "unknown op "+req.Op+": list, add or remove", http.StatusBadRequest)
+		return
+	}
+	forwards, err := extensions.TemplateForwards(doc)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	hosts, err := extensions.TemplateHosts(doc)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	target, err := extensions.TemplateTarget(doc)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// hosts is how the editor tells the two shapes apart: with a [[targets]] list its
+	// tunnels belong to their hosts and the top-level add has nowhere to put one. target
+	// is the single host the other shape names, which the editor shows as a field.
+	writeJSON(w, http.StatusOK, map[string]any{"toml": doc, "forwards": forwards, "hosts": hosts, "target": target})
+}
+
 func (h *Handler) handleGetExtension(w http.ResponseWriter, r *http.Request) {
 	if h.Extensions == nil {
 		writeJSON(w, http.StatusOK, map[string]any{})

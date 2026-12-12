@@ -3,11 +3,13 @@ package webui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
+	"github.com/open-mcp-ai/termcp/internal/extensions"
 	"github.com/open-mcp-ai/termcp/internal/forward"
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
@@ -186,6 +188,73 @@ func (h *Handler) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 	forwardID := fw.ForwardID
 	sess.AttachCleanup(func() { _ = h.ForwardMgr.Close(forwardID) })
 	writeJSON(w, http.StatusCreated, fw)
+}
+
+// handleForwardsAsExtension renders this session's running forwards as an extension
+// template — the panel's "keep these tunnels" step.
+//
+// GET /api/sessions/{id}/forwards/ext
+//
+// IT WRITES NOTHING. The reply is the document, and the extension dialog the panel opens
+// is where it is read, edited and saved. A route that stored the template itself would be
+// a second write path beside that dialog, with its own idea of the name, its own idea of
+// what to do about holes, and no place for a person to look before saving.
+func (h *Handler) handleForwardsAsExtension(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	if h.ForwardMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "forward manager not available"})
+		return
+	}
+	sess := h.Sessions.Get(sessionID)
+	if sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	// THE SAME BUTTON IS BOTH ANSWERS. With tunnels open it keeps them; with none it is
+	// still the shortest way to a forward extension — this session already names the host
+	// they ride, and the editor's own list is where tunnels get added. So an empty session
+	// is a starting point, not a refusal: "no forwards to keep" would be answering a
+	// question the person did not ask.
+	fwds := h.ForwardMgr.ListBySession(sessionID)
+	// WHERE THE TUNNELS BELONG. The target is the host whose connection carries them,
+	// which is the session's own profile — the same name the forward editor labels a new
+	// tunnel with. "internal" is termcp's own machine, and it is a legal target.
+	info := sess.Info()
+	target := info.Name
+	if info.SSHEndpoint == "internal" || target == "" {
+		target = "internal"
+	}
+	template, err := extensions.TemplateFromForwards(target, fwds)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":     freeExtensionName(h, target+"-forwards"),
+		"target":   target,
+		"count":    len(fwds),
+		"template": template,
+	})
+}
+
+// freeExtensionName keeps the suggested name out of a conflict the caller would have to
+// resolve by hand: keeping a second set of tunnels from one host is the ordinary case,
+// and `-2` reads better than a 409.
+//
+// A NAME THAT IS TAKEN BUT UNLOADABLE IS AVAILABLE, which is the same rule the create
+// route applies (NameState's second return): a leftover directory whose file cannot be
+// read is not an extension this would collide with.
+func freeExtensionName(h *Handler, base string) string {
+	if h.Extensions == nil {
+		return base
+	}
+	name := base
+	for i := 2; ; i++ {
+		if taken, loadable := h.Extensions.Store().NameState(name); !taken || !loadable {
+			return name
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
 }
 
 // handleListSessionForwards returns forwards scoped to a single session.
