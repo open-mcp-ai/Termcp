@@ -6,22 +6,46 @@ the enforcement is listed so you can tell a real failure from a stale doc.
 
 ## Branches
 
-- **`dev` is the development line.** One line, rebased, no merge commits: work
-  lands with `git rebase` onto `dev`, never with a merge that drags the other
-  branch's history in.
-- **`main` only receives releases.** It moves when a release PR merges. Do not
-  develop on `main` and do not fast-forward it from `dev`.
-- **The release commit must come back to `dev`.** `make prepare-release` runs on
-  the release branch, and that branch merges to `main`; `dev` then needs the
-  same commit (rebase or cherry-pick it). Skipping this is why `dev` still
-  carried v0.2.7's notes under `## Unreleased` after v0.2.7 shipped, and would
-  have re-shipped them in the next release. Bouncing the commit back is what
-  empties `Unreleased` and brings `server.json` current on the dev line.
-  `TestUnreleasedDoesNotRepeatAPublishedEntry` fails when this is skipped, which
-  it has been twice (v0.2.7, v0.2.8-rc.3) — the paragraph above did not prevent
-  either, so the check is now mechanical. If the test is red, the release commit
-  is on `main` and not on `dev`: cherry-pick it rather than deleting the
-  duplicate entries by hand.
+- **`dev` is the development line, and the release is cut on it.** One line,
+  rebased, no merge commits: work lands with `git rebase` onto `dev`, never with
+  a merge that drags the other branch's history in. `make prepare-release` runs
+  **on `dev`**, so the release commit is part of the line that produced it.
+- **`main` only follows `dev`.** It moves to `dev`'s tip when a release is cut
+  and is never developed on. It carries no commit `dev` does not have.
+- **`main` must be an ancestor of `dev`, always.** That is the invariant the
+  whole procedure exists to keep, and every other rule here is a consequence of
+  it. `main`'s tip is what the last release shipped; a `dev` that contains it
+  can be released by moving `main` forward, and nothing has to be merged.
+
+**Why the invariant, and what breaks without it.** The procedure used to run
+`prepare-release` on a `release/vX.Y.Z` branch, merge that branch into `main`,
+and then bring "the same commit" back to `dev` by rebase or cherry-pick. A
+cherry-pick is not the same commit: it has a new hash, so from that moment
+`main`'s tip is not an ancestor of `dev` and the two lines are parallel. The
+next release then has to be a three-way merge of two lines that both contain
+the same work under different hashes — which is why v0.2.10 opened with a
+`CHANGELOG.md` conflict whose resolution was "keep ours", and why every cycle
+would have produced another one. Measured before the repair: all 21 of `main`'s
+commits had patch-equivalent twins on `dev` (`git cherry dev origin/main` was
+21 × `-`, no `+`), and `git merge-base --is-ancestor origin/main dev` was
+false.
+
+**If the invariant is broken, restore it in one move:**
+
+```
+git rebase origin/main dev   # replays only dev's own commits; a
+                            # patch-equivalent twin is skipped
+```
+
+The tree does not change (check it: `git diff dev@{1} dev` is empty), so this
+is a history repair and not a code change. It rewrites `dev`'s hashes, which is
+why `dev` is the branch that gets rebased and `main` is the branch that does
+not: `main`'s history is what the release tags point into.
+
+`TestUnreleasedDoesNotRepeatAPublishedEntry` is the mechanical half of this: it
+fails when a published entry is still sitting under `## Unreleased`, which is
+what a release commit that never reached `dev` leaves behind. It has been red
+twice (v0.2.7, v0.2.8-rc.3).
 
 ## Ordinary development
 
@@ -65,27 +89,41 @@ continues.
 
 ## Cutting a release
 
-Open a release PR **from a branch named `release/vX.Y.Z`**, or title it
-`release: vX.Y.Z`. For a pre-release the name is the pre-release itself
-(`release/v0.2.8-rc.1`). The name/title is the signal CI uses to require that
-exact version; without a release signal CI cannot tell an ordinary PR from a
-release PR whose metadata was forgotten.
+**On `dev`, not on a branch cut from it.** The release commit has to end up on the
+development line anyway (see Branches), and making it there is what keeps `main`
+an ancestor of `dev` instead of a parallel line.
 
-1. `make prepare-release RELEASE_VERSION=vX.Y.Z` — moves the current Unreleased
-   notes into a dated `## vX.Y.Z — YYYY-MM-DD` section and updates the version
-   and OCI identifier in `server.json`.
+1. `make prepare-release RELEASE_VERSION=vX.Y.Z` **on `dev`** — moves the current
+   Unreleased notes into a dated `## vX.Y.Z — YYYY-MM-DD` section and updates the
+   version and OCI identifier in `server.json`.
 2. Review and edit the notes. They are the release's permanent record — check
    them against `git log <last release>..HEAD`: every user-visible change
    present, nothing that only matters to a developer.
 3. `make check-release RELEASE_VERSION=vX.Y.Z`, then
    `python3 -m unittest discover -s scripts -p '*_test.py'`.
-4. Merge only after the `Test` workflow passes. In GitHub branch protection,
+4. Push `dev` and let the `Test` workflow run on it. In GitHub branch protection,
    require `test (ubuntu-latest)`, `test (macos-latest)` and
    `test (windows-latest)` on both `main` and `dev`. A workflow that merely runs
-   does not prevent merging.
-5. Tag the merged commit `vX.Y.Z`, and bring the release commit back to `dev`
-   (see Branches above). Committing and pushing still require the human approval
-   described in `AGENTS.md`.
+   does not prevent merging. A rehearsal tag is the other option and needs no
+   branch to move (see below).
+5. Tag that same commit `vX.Y.Z`, then move `main` to it:
+
+   ```
+   git push origin vX.Y.Z
+   git push --force-with-lease origin <tagged-commit>:main
+   ```
+
+   `main` moves by fast-forward in the ordinary case — `dev` contains it — so the
+   `--force-with-lease` is there to make a broken invariant fail instead of
+   silently discarding commits. If it does reject, `main` holds something `dev`
+   does not: repair that first (Branches, above), do not force over it.
+
+Committing and pushing still require the human approval described in `AGENTS.md`.
+
+`main` is a pointer to what was shipped, not a second line of development: it
+carries no commit `dev` does not have, and no PR is merged into it. The release
+PR that used to exist between the two branches was a second place for this
+procedure to live, and the place where the branches came apart.
 
 Both tag-triggered workflows check the committed files against the tag before
 building or publishing. They never rewrite `server.json` in the runner — that
@@ -118,21 +156,21 @@ published to the MCP Registry and never moves `:latest`.
 
 **Run the interface alignment pass first** (`docs/agents/interface-alignment.md`): a
 reader with nothing but the termcp tools reproduces what the release can do, and its
-coverage table plus every contradiction it quoted go into the rc's PR. An rc is the first
-build people and agents actually use, so an interface claim that is wrong here becomes a
-habit in the final release.
+coverage table plus every contradiction it quoted go into the rc's notes. An rc is the
+first build people and agents actually use, so an interface claim that is wrong here
+becomes a habit in the final release.
 
-Use it when a release needs real use before it is final. The release branch and
-PR name the exact version being cut: `release/v0.2.8-rc.1` for `v0.2.8-rc.1`,
-and `release/v0.2.8` for the final `v0.2.8`. CI derives the expected version
-from that name and requires the changelog to describe exactly it, so each build
-gets its own branch (`release/v0.2.8-rc.2` for the next rc).
+An rc is cut on `dev` like any other release, so it is the changelog heading and the tag
+that name the build — the branch is the same one everything else lands on.
 
 ```
 make prepare-release RELEASE_VERSION=v0.2.8-rc.1
-# ... edit the rc's notes, run the checks, merge the PR ...
-git tag v0.2.8-rc.1 <merged commit>
+# ... edit the rc's notes, run the checks, push dev ...
+git tag v0.2.8-rc.1 <the commit dev now points at>
 ```
+
+**An rc does not move `main`.** It is an internal build: the pointer keeps naming what
+the last final release shipped, exactly as `server.json` keeps naming that version.
 
 **An rc does not touch `server.json`.** The manifest keeps naming the newest
 final release, because the registry entry and `:latest` are what users install
