@@ -89,7 +89,11 @@ func TestCompoundLineIsRefusedWhileACommandIsStillRunning(t *testing.T) {
 		"timeout": 1,
 	})
 	if v, ok := headerValue(t, first, "Still-Running"); !ok || v != "true" {
-		t.Fatalf("setup: the noisy command did not report Still-Running (got %q, present=%v):\n%s", v, ok, firstLine(first))
+		// THE WHOLE REPLY, because a 409 here is the compound gate refusing the SETUP line and
+		// its message names the evidence it acted on (alt screen, hidden cursor, Still-Running).
+		// Printing only the status line reported "did not report Still-Running" for a refusal
+		// that never ran the command, and the reason sat one line below the message.
+		t.Fatalf("setup: the noisy command did not report Still-Running (got %q, present=%v):\n%s", v, ok, first)
 	}
 
 	got := termText(t, s, map[string]any{

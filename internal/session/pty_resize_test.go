@@ -46,7 +46,12 @@ func TestSession_PtyResizeReachesChild(t *testing.T) {
 	}
 	defer s.Terminate(true, 0)
 
-	time.Sleep(300 * time.Millisecond)
+	// THE SHELL'S FIRST BYTES ARE "IT IS READY", not 300ms: the command below can be typed
+	// into a pty that has not started yet, and then it is typed into nothing.
+	waitFor(t, 15*time.Second, func() bool {
+		out, _, err := s.PrimaryShell().OutputByteRange(0, 1<<20)
+		return err == nil && len(out) > 0
+	}, "the pty shell to produce its first output")
 
 	sizeCmd, marker := testSizeCommand()
 

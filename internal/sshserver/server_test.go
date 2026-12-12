@@ -240,9 +240,9 @@ func TestServer_SignalTerm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Give the process time to start
-	time.Sleep(200 * time.Millisecond)
-
+	// NO WAIT FOR THE PROCESS: an early signal is queued until the handler registers
+	// (TestSignalBeforeHandlerRegisters covers it), so the wait would only be a bet on
+	// the machine — and `Wait` below already waits for the exit itself.
 	if err := session.Signal(ssh.SIGTERM); err != nil {
 		t.Fatalf("signal failed: %v", err)
 	}
@@ -289,8 +289,6 @@ func TestServer_SignalInterrupt(t *testing.T) {
 	if err := session.Start("sleep 30"); err != nil {
 		t.Fatal(err)
 	}
-
-	time.Sleep(200 * time.Millisecond)
 
 	if err := session.Signal(ssh.SIGINT); err != nil {
 		t.Fatalf("signal failed: %v", err)
@@ -397,7 +395,7 @@ func TestServer_PtySession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	// The read loop below waits for the bytes; nothing here has to wait for startup.
 	stdin.Write([]byte(testShellInput("echo test_pty")))
 
 	// Read in a loop until we see "test_pty" or timeout
@@ -516,7 +514,6 @@ func TestServer_PtyEnviron(t *testing.T) {
 	if err := session.Start(ptyShellLine()); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
 	stdin.Write([]byte(testShellInput("echo TERM=$TERM")))
 
 	deadline := time.Now().Add(5 * time.Second)

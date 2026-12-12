@@ -112,7 +112,8 @@ func TestStart_PtyMode(t *testing.T) {
 	sh, shArgs := ptyShellCmd()
 	es := dialAndStart(t, srv, sh, shArgs, true, 24, 80)
 
-	time.Sleep(200 * time.Millisecond)
+	// NO WAIT FOR STARTUP: bytes typed before the shell reads stdin sit unread, and the
+	// read loop below is what the assertion is about.
 	es.Stdin.Write([]byte(testShellInput("echo pty_test")))
 
 	// Loop-read until we see the expected output
@@ -158,7 +159,6 @@ func TestStart_Signal(t *testing.T) {
 	command, args := longRunningCommand()
 	es := dialAndStart(t, srv, command, args, false, 24, 80)
 
-	time.Sleep(200 * time.Millisecond) // let server process start
 	if err := es.Signal("TERM"); err != nil {
 		t.Fatalf("Signal failed: %v", err)
 	}
@@ -295,7 +295,6 @@ func TestStart_PtyModeEmptyCommandUsesServerShell(t *testing.T) {
 	srv := startTestSSHServer(t)
 	es := dialAndStart(t, srv, "", nil, true, 24, 80)
 	defer es.Close()
-	time.Sleep(200 * time.Millisecond)
 	es.Stdin.Write([]byte(testShellInput("echo server_shell_ok")))
 	buf := make([]byte, 4096)
 	var out string

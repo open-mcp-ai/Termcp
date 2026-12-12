@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -125,14 +126,21 @@ func TestHighVolumePtyReadAndGrep(t *testing.T) {
 	h := openPty(t, s)
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	// Run 100 iterations of fast output
-	termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{
-		// POSIX while, not seq: this test runs on the Windows CI too.
-		"i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo burst-line-$i; done",
-	}})
+	// A PTY RUNS THIS HOST'S LOGIN SHELL, so the loop has to be written in that shell's
+	// language. The POSIX loop is a PARSE ERROR in PowerShell — it printed nothing at all —
+	// which is how this test passed for as long as its only assertion was "the read
+	// answered 2xx": zero lines is also a 204.
+	burst := "i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo burst-line-$i; done"
+	if runtime.GOOS == "windows" {
+		burst = `1..100 | ForEach-Object { "burst-line-$_" }`
+	}
+	termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{burst}})
 
-	// Give the shell a moment to produce
-	time.Sleep(300 * time.Millisecond)
+	// WAIT FOR THE LAST LINE, not for a moment to pass. The hundredth line is the only
+	// arrival that proves the other ninety-nine are there, and a pty shell still loading
+	// its profile only delays it — the loop keeps asking until the answer is the state it
+	// wants, so a slow machine costs iterations and nothing else.
+	waitForContent(t, s, h, "burst-line-100")
 
 	// Read with grep-limit
 	got := termText(t, s, map[string]any{"cmd": "read " + h + " --grep burst-line- --grep-limit 5"})

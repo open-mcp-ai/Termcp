@@ -451,9 +451,11 @@ func TestHTTPErrorIsTerminal(t *testing.T) {
 		t.Errorf("stderr does not mention the status: %q", stderr)
 	}
 
-	// A notification has no id, so it must produce no stdout message at all.
+	// A notification has no id, so it must produce no stdout message at all. NO WAIT IS
+	// NEEDED TO SEE IT NOT HAPPEN: Run has already returned (waitDead above), so no read
+	// loop and no reply writer is left that could add a line — a fixed 100ms only asked
+	// whether the machine was slow enough for a goroutine that no longer exists.
 	h.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	time.Sleep(100 * time.Millisecond)
 	lines := 0
 	for line := range strings.SplitSeq(h.out.String(), "\n") {
 		if strings.TrimSpace(line) != "" {
@@ -630,9 +632,18 @@ func TestSSEUnreachableEndpointIsTerminal(t *testing.T) {
 
 // blockingWriter never returns from Write, which is what a client that stopped
 // reading its stdout pipe looks like from inside the bridge.
-type blockingWriter struct{ release chan struct{} }
+type blockingWriter struct {
+	entered chan struct{} // closed by the first Write, so a test can wait for it
+	release chan struct{}
+	once    sync.Once
+}
 
 func (w *blockingWriter) Write(b []byte) (int, error) {
+	w.once.Do(func() {
+		if w.entered != nil {
+			close(w.entered)
+		}
+	})
 	<-w.release
 	return len(b), nil
 }
@@ -647,7 +658,7 @@ func (w *blockingWriter) Write(b []byte) (int, error) {
 func TestWriteOutDoesNotQueueBehindAStalledClient(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
-	w := &blockingWriter{release: release}
+	w := &blockingWriter{release: release, entered: make(chan struct{})}
 
 	b := &bridge{
 		cfg:    Config{Out: w, Err: io.Discard},
@@ -656,10 +667,11 @@ func TestWriteOutDoesNotQueueBehindAStalledClient(t *testing.T) {
 	}
 	b.outTok <- struct{}{}
 
-	// First write takes the token and blocks inside Write.
+	// First write takes the token and blocks inside Write. BEING INSIDE WRITE IS A STATE
+	// the writer reports itself, so the second write cannot start before the first is
+	// stuck — the 50ms that used to sit here only promised that it probably was.
 	go b.writeOut([]byte(`{"id":1}`))
-	// Give it a moment to be inside Write.
-	time.Sleep(50 * time.Millisecond)
+	<-w.entered
 
 	// The second write must give up rather than wait for the first forever.
 	done := make(chan struct{})

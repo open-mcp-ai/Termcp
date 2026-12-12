@@ -277,7 +277,10 @@ func TestForwardDialogRebindsItsSessionOnEveryOpen(t *testing.T) {
 	open := between(t, fm, "function openForwardModal(", "\n}")
 	// The binding must come before the no-session early return, so both paths set it.
 	bind := strings.Index(open, "_fwdSessionId = sessionId")
-	bail := strings.Index(open, "if (!sessionId) {")
+	// The early return is for a dialog that has NEITHER a session to post to NOR a
+	// declaration to hand back; a declaration needs no session at all, which is the whole
+	// reason the extension editor can reuse this form.
+	bail := strings.Index(open, "if (!sessionId && !_fwdDeclare) {")
 	if bind < 0 {
 		t.Fatal("openForwardModal no longer binds the session it was opened for")
 	}

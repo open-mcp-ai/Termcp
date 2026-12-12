@@ -577,16 +577,24 @@ func TestExpiryHoldsWithoutAWaitCallerPinsIssue216(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// NO WAITER. This is the whole point: the public path returns immediately.
-	time.Sleep(80 * time.Millisecond)
-
-	got, err := q.Get(id)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.State != approval.Expired {
-		t.Fatalf("state after the window closed = %s, want %s; expiry must not depend on a waiter",
-			got.State, approval.Expired)
+	// NO WAITER — AND THE WINDOW IS A STATE, NOT A SLEEP. The request has to expire on its own
+	// after the 40ms timeout, so the test polls the state that timeout must produce; the
+	// deadline bounds a failure. Sleeping 80ms instead was a bet that this machine would take
+	// at least that long to get here, and on a fast one the state was still `pending`.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := q.Get(id)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.State == approval.Expired {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state after the window closed = %s, want %s; expiry must not depend on a waiter",
+				got.State, approval.Expired)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// A late approval must be refused, not executed.

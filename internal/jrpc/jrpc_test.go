@@ -304,8 +304,12 @@ func TestHTTPChannelSilentlyHandlesUnsupportedGET(t *testing.T) {
 		t.Fatalf("call failed: %v", err)
 	}
 
-	// Wait briefly to confirm no panic, busy-loop, or hang.
-	time.Sleep(100 * time.Millisecond)
+	// A SECOND CALL IS THE STATE: if the first one left the channel wedged, busy-looping or
+	// half-read, this call cannot come back — and it cannot hang either, because the context
+	// bounds it. Sleeping 100ms only asked whether a goroutine had panicked yet.
+	if _, err := ch.Call(ctx, map[string]any{"id": 2, "method": "initialize"}); err != nil {
+		t.Fatalf("a second call on the same channel must be served: %v", err)
+	}
 }
 
 // SSH path is covered where it is built (internal/mcp), and this package is about the

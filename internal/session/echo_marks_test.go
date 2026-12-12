@@ -183,7 +183,22 @@ func TestSubmittedLineBecomesOneInputSpan(t *testing.T) {
 	if err := cs.SendTerminalBytes([]byte(testInteractiveOutputCommand(marker)), false); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// THE ECHOED COMMAND IS THE STATE: pressing enter before the shell has the bytes would
+	// submit half a line, so wait until what was typed is visible in the transcript.
+	echoDeadline := time.Now().Add(15 * time.Second)
+	for {
+		out, _, err := cs.OutputByteRange(0, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), marker) {
+			break
+		}
+		if time.Now().After(echoDeadline) {
+			t.Fatalf("the typed command never reached the shell: %q", string(out))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err := cs.PressKey("enter", 1); err != nil {
 		t.Fatal(err)
 	}

@@ -102,16 +102,25 @@ func TestReadScreenTailCountsRows(t *testing.T) {
 	termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{`echo OLD""ROW`}, "timeout": 5})
 	termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{`echo NEW""ROW`}, "timeout": 5})
 	screenUntil(t, s, h, "NEWROW")
+	// BEFORE TWO READS OF THE SAME SCREEN ARE COMPARED, THE PRODUCER HAS TO BE QUIET (see
+	// screenSettled). It was not, and the comparison drifted: a shell repaints its prompt
+	// in more than one write, so `--tail 1` and `--tail 8` could land on either side of a
+	// repaint — observed once in a full-package run as "`--tail 8` lost OLDROW", with the
+	// row that was three rows up simply not painted yet.
+	screenSettled(t, s, h)
 
 	one := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 1", "timeout": 0})
 	if v, ok := headerValue(t, one, "Screen-Rows"); !ok || v != "1" {
-		t.Fatalf("--tail 1 reported Screen-Rows=%q (present=%v), want 1:\n%s", v, ok, firstLine(one))
+		t.Fatalf("--tail 1 reported Screen-Rows=%q (present=%v), want 1:\n%s", v, ok, one)
 	}
 
 	wide := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 8", "timeout": 0})
 	for _, want := range []string{"OLDROW", "NEWROW"} {
 		if !strings.Contains(wide, want) {
-			t.Fatalf("--tail 8 lost %s, which is inside the last eight rows:\n%s", want, firstLine(wide))
+			// THE WHOLE REPLY: the count comes from the Screen-Rows header and the rows are
+			// the body, so firstLine said only "200 OK" and left the reader guessing whether
+			// the screen was short or the roll-up was wrong.
+			t.Fatalf("--tail 8 lost %s, which is inside the last eight rows:\n%s", want, wide)
 		}
 	}
 }

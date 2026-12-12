@@ -60,13 +60,28 @@ func TestTransportPoolAcquireReleasesAndLingers(t *testing.T) {
 	}
 	rel3()
 
-	// Wait past the linger period: entry must expire
-	time.Sleep(80 * time.Millisecond)
-
-	// Fourth acquire must dial a new client
-	c4, rel4, err := pool.Acquire(ctx, "hostA", dialer)
-	if err != nil {
-		t.Fatalf("Acquire 4: %v", err)
+	// THE NEW CLIENT IS THE STATE. The pool's contract IS a duration ("entries live 50ms past
+	// the last release"), so time has to pass — but the test does not have to assert that
+	// 80ms was enough of it. It keeps asking until a different client comes back, and the
+	// deadline bounds a failure. Asking sooner than the window would refresh it, so the
+	// interval is the window plus a margin.
+	var c4 *ssh.Client
+	var rel4 func()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, rel, err := pool.Acquire(ctx, "hostA", dialer)
+		if err != nil {
+			t.Fatalf("Acquire 4: %v", err)
+		}
+		if got != c1 {
+			c4, rel4 = got, rel
+			break
+		}
+		rel()
+		if time.Now().After(deadline) {
+			t.Fatal("the transient client was never expired, so the linger never ended")
+		}
+		time.Sleep(60 * time.Millisecond)
 	}
 	defer rel4()
 	if c4 == c1 {

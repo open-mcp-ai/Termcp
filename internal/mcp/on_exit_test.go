@@ -126,8 +126,24 @@ func TestOneShotDefaultKeepsTheContainerRunning(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	// Give the auto-close path a chance to fire before declaring it absent.
-	time.Sleep(500 * time.Millisecond)
+	// THE CONTAINER STAYING USABLE IS THE BARRIER. "It did not close" is a claim about
+	// something that must not happen, and no wait proves a negative — but the policy fires
+	// on the shell's exit, so a session that was going to close has already decided by the
+	// time a NEW channel on it succeeds. Opening one is the state a closed container cannot
+	// be in, and it leaves the status assertion below with something real behind it.
+	sess := s.sessMgr.Get(sid)
+	if sess == nil {
+		t.Fatalf("on_exit=keep must leave the container, but it is gone")
+	}
+	extraArgs := make([]string, 0, 4)
+	for _, a := range testShellEchoArgs("still-usable") {
+		extraArgs = append(extraArgs, a.(string))
+	}
+	extra, err := sess.CreateChildShell(testShell(), extraArgs, false, 0, 0, "after-exit")
+	if err != nil {
+		t.Fatalf("on_exit=keep must leave the container usable after its shell exits: %v", err)
+	}
+	defer sess.CloseChildShell(extra.ID)
 
 	infoRes, _ := s.handleGetSessionInfo(context.Background(), makeRequest(map[string]any{"session_id": sid}))
 	if txt := infoRes.Content[0].Text; !strings.Contains(txt, `"status":"running"`) {

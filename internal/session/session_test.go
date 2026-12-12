@@ -351,12 +351,17 @@ func TestSession_SendInputAfterExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.PrimaryShell().SendTerminalBytes([]byte(testShellInput("exit")), false)
+	sh := s.PrimaryShell()
+	sh.SendTerminalBytes([]byte(testShellInput("exit")), false)
 
-	time.Sleep(1 * time.Second)
+	// WAIT FOR THE EXIT, NOT FOR A SECOND TO PASS. `exit` ends the process; a second is
+	// a guess about how long that takes on the machine running this test, and the
+	// channel's own transport is the fact the guess was standing in for.
+	if !waitFor(t, 30*time.Second, func() bool { return !sh.Alive() }, "the shell to exit after `exit`") {
+		t.Fatal("the shell never exited")
+	}
 
-	err = s.PrimaryShell().SendTerminalBytes([]byte("should fail"), true)
-	if err == nil {
+	if err := sh.SendTerminalBytes([]byte("should fail"), true); err == nil {
 		t.Fatal("expected error sending input to exited process")
 	}
 }
@@ -372,7 +377,13 @@ func TestSession_NaturalExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(2 * time.Second)
+	// WAIT FOR THE SHELL TO END, NOT FOR TWO SECONDS TO PASS: the claim is about what
+	// the CONTAINER does when a shell exits, and the shell's own transport is when that
+	// happened.
+	sh := s.PrimaryShell()
+	if !waitFor(t, 30*time.Second, func() bool { return !sh.Alive() }, "the shell to exit on its own") {
+		t.Fatal("the shell never exited")
+	}
 
 	// Shell exit does not tear down the session — the session container
 	// stays alive for potential new shells (applies to both internal and remote).
@@ -481,7 +492,16 @@ func TestManager_MarkAllDead(t *testing.T) {
 	// removed from the registry (disconnect ≠ delete).
 	mgr.MarkAllDead()
 
-	time.Sleep(500 * time.Millisecond)
+	// A MARK IS A STATE THE SESSIONS CARRY, so wait for them to carry it rather than
+	// for half a second to pass.
+	waitFor(t, 30*time.Second, func() bool {
+		for _, s := range mgr.ListAll() {
+			if s.Status != api.SessionExited {
+				return false
+			}
+		}
+		return true
+	}, "every session to be marked dead")
 
 	all := mgr.ListAll()
 	if len(all) != 2 {
@@ -638,8 +658,6 @@ func TestSession_ReadOutputWithMaxBytes(t *testing.T) {
 	}
 	defer s.Terminate(true, 0)
 
-	time.Sleep(200 * time.Millisecond)
-
 	// Generate predictable output longer than maxBytes
 	longText := strings.Repeat("ABCDEFGHIJ", 100) // 1000 bytes
 	cmd := testInteractiveOutputCommand(longText)
@@ -647,13 +665,20 @@ func TestSession_ReadOutputWithMaxBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait for output to accumulate
-	time.Sleep(500 * time.Millisecond)
-
+	// WAIT FOR THE OUTPUT, NOT FOR IT TO HAVE HAD TIME TO ARRIVE. The read is what the
+	// test is about, so the read is the wait: it returns the first bytes the shell
+	// wrote, whenever the shell gets round to writing them.
 	maxBytes := 100
-	output, err := s.ReadOutput(context.Background(), 500*time.Millisecond, true, 0, maxBytes)
-	if err != nil {
-		t.Fatal(err)
+	var output string
+	if !waitFor(t, 60*time.Second, func() bool {
+		out, rerr := s.ReadOutput(context.Background(), 200*time.Millisecond, true, 0, maxBytes)
+		if rerr != nil || len(out) == 0 {
+			return false
+		}
+		output = out
+		return true
+	}, "the shell to write the long line") {
+		t.Fatal("the shell never wrote anything")
 	}
 
 	if len(output) > maxBytes {
@@ -766,7 +791,8 @@ func TestManager_CloseInternalChildShellKeepsParentSession(t *testing.T) {
 		t.Fatal("expected child shell to be removed")
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	// The child is gone, which is the last thing closing it does: whatever that did to
+	// the container has already happened, so the claims below need no padding.
 	if mgr.Get(s.ID) == nil {
 		t.Fatal("expected parent session to remain registered after closing child shell")
 	}
@@ -801,15 +827,16 @@ func TestManager_CloseChildShellNotResurrectedAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
 
 	found, err := m.CloseChildShell(child.ID)
 	if err != nil || !found {
 		t.Fatalf("close child shell: found=%v err=%v", found, err)
 	}
-	time.Sleep(200 * time.Millisecond)
 
-	// Session stays running (PTY container is reusable); shell is gone locally.
+	// Session stays running (PTY container is reusable); shell is gone locally. Wait for
+	// it to be gone rather than for a moment to pass, so the claim about the container
+	// is made after the close has finished.
+	waitFor(t, 30*time.Second, func() bool { return s.GetChildShell(child.ID) == nil }, "the closed shell to leave the session")
 	if got := m.Get(s.ID).Info().Status; got != api.SessionRunning {
 		t.Fatalf("pty session must stay running after closing a child shell, got %q", got)
 	}
@@ -871,7 +898,9 @@ func TestManager_CloseLastPipeShellStaysRunning(t *testing.T) {
 	if err := s.CloseChildShell(s.PrimaryShellID()); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// WAIT FOR THE CLOSE TO FINISH, then ask the container what it is: the claim is about
+	// the state the container is left in, not about a moment in time.
+	waitFor(t, 30*time.Second, func() bool { return len(s.SnapshotShells()) == 0 }, "the closed shell to leave the snapshot")
 	if got := m.Get(s.ID).Info().Status; got != api.SessionRunning {
 		t.Fatalf("pipe session must stay running after its last shell is closed, got %q", got)
 	}
@@ -896,7 +925,7 @@ func TestManager_CloseLastPTYShellStaysRunning(t *testing.T) {
 	if err := s.CloseChildShell(s.PrimaryShellID()); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 30*time.Second, func() bool { return len(s.ShellsForView()) == 0 }, "the closed shell to leave the view")
 	if got := m.Get(s.ID).Info().Status; got != api.SessionRunning {
 		t.Fatalf("pty session must stay running after its last shell is closed, got %q", got)
 	}
@@ -1017,7 +1046,6 @@ func TestArchiveChildShellKeepsTheRecordAndDeleteErasesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
 
 	if found, err := m.ArchiveChildShell(archived.ID); err != nil || !found {
 		t.Fatalf("archive child shell: found=%v err=%v", found, err)
@@ -1025,7 +1053,12 @@ func TestArchiveChildShellKeepsTheRecordAndDeleteErasesIt(t *testing.T) {
 	if found, err := m.CloseChildShell(erased.ID); err != nil || !found {
 		t.Fatalf("close child shell: found=%v err=%v", found, err)
 	}
-	time.Sleep(300 * time.Millisecond)
+
+	// Both are out of the live map: a stopped channel must not come back as a tab. Wait
+	// for the two to leave rather than for them to have had time to.
+	waitFor(t, 30*time.Second, func() bool {
+		return s.GetChildShell(archived.ID) == nil && s.GetChildShell(erased.ID) == nil
+	}, "both shells to leave the live map")
 
 	// Both are out of the live map: a stopped channel must not come back as a tab.
 	if s.GetChildShell(archived.ID) != nil {

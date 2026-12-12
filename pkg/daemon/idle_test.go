@@ -46,10 +46,15 @@ func TestIdleWatcherHeldByOpenConnection(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	ts, fired := newIdleServer(t, 50*time.Millisecond, func(http.ResponseWriter, *http.Request) {
+	// Built here rather than through newIdleServer so the watcher's own state is readable:
+	// the claim below is a fact about it, not about how long this machine took.
+	fired := make(chan struct{})
+	w := NewIdleWatcher(50*time.Millisecond, func() { close(fired) })
+	ts := httptest.NewServer(w.Track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		close(entered)
 		<-release
-	})
+	})))
+	t.Cleanup(ts.Close)
 
 	go func() {
 		resp, err := http.Get(ts.URL)
@@ -59,7 +64,15 @@ func TestIdleWatcherHeldByOpenConnection(t *testing.T) {
 	}()
 	<-entered
 
-	time.Sleep(300 * time.Millisecond) // several times the timeout
+	// AN OPEN REQUEST IS THE STATE: while one is in flight the countdown is disarmed, so there
+	// is no timer that could fire — that is what "the connection holds it off" means, and it
+	// is readable. Sleeping "several times the timeout" only proved this machine is slow
+	// enough for a goroutine that was never started not to run.
+	if st := w.state.Load(); st == nil || st.inFlight == 0 {
+		t.Fatalf("the open request is not counted as in flight: %+v", st)
+	} else if st.timer != nil {
+		t.Fatal("a countdown is armed while a request is in flight")
+	}
 	select {
 	case <-fired:
 		t.Fatal("countdown fired while a connection was still open")
@@ -112,7 +125,10 @@ func TestIdleWatcherActivityResetsCountdown(t *testing.T) {
 }
 
 func TestIdleWatcherDisabled(t *testing.T) {
-	ts, fired := newIdleServer(t, 0, func(http.ResponseWriter, *http.Request) {})
+	fired := make(chan struct{})
+	w := NewIdleWatcher(0, func() { close(fired) })
+	ts := httptest.NewServer(w.Track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+	defer ts.Close()
 
 	resp, err := http.Get(ts.URL)
 	if err != nil {
@@ -120,7 +136,14 @@ func TestIdleWatcherDisabled(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	time.Sleep(300 * time.Millisecond)
+	// NO TIMER IS THE STATE. The request path publishes idleness even when the watcher is
+	// disabled, so the state is there — what is absent is the timer that could fire, and
+	// saying so is a fact about the watcher rather than about this machine's speed. Sleeping
+	// 300ms to watch nothing happen proved only that a goroutine that was never started had
+	// not run yet.
+	if st := w.state.Load(); st != nil && st.timer != nil {
+		t.Fatalf("a disabled watcher armed a countdown: %+v", *st)
+	}
 	select {
 	case <-fired:
 		t.Fatal("disabled countdown fired")

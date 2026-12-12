@@ -522,7 +522,15 @@ func TestTheSameStateIsNotAnnouncedTwice(t *testing.T) {
 	first := len(stateFrames(sess))
 
 	s.PublishExtensionStatus()
-	time.Sleep(200 * time.Millisecond)
+
+	// THE PUBLISHER'S OWN STATE IS THE BARRIER. A publish is deliberately asynchronous (a
+	// sweep must not hold up a reconcile) and coalesces requests, so "no frame arrived" can
+	// only be read after the pass that would have produced one has finished — and the
+	// server says exactly when that is: not busy, nothing pending. Waiting a fixed 200ms
+	// instead measured the machine, not the claim.
+	waitFor(t, "the publisher to finish the pass it was asked for", func() bool {
+		return !s.extPublishBusy.Load() && !s.extPublishPending.Load()
+	})
 	if got := len(stateFrames(sess)); got != first {
 		t.Fatalf("the same state was announced %d times; only a change is news", got)
 	}

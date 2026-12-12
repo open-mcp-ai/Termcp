@@ -96,8 +96,8 @@ func TestASilentChannelIsNeverHandedOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Let the window pass without touching it, and give the walk a turn to reap.
-	time.Sleep(120 * time.Millisecond)
+	// THE INSTANCE BEING GONE IS THE STATE, and the loop below waits for exactly that: the
+	// 50ms window has to pass, but the reaping is what the test is about, not the waiting.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		r.Sync(t.Context(), "")
@@ -413,8 +413,52 @@ func TestABrokenProgramIsNotOfferedAsAvailable(t *testing.T) {
 	for _, f := range st.Failures {
 		reason += f.Reason + " "
 	}
-	if !strings.Contains(reason, "executable file not found") && !strings.Contains(reason, "no such file") && !strings.Contains(reason, "command not found") {
+	if !strings.Contains(reason, "executable file not found") && !strings.Contains(reason, "no such file") &&
+		!strings.Contains(reason, "command not found") && !strings.Contains(reason, "no such program") {
 		t.Errorf("the failure should carry the program's own message, got %q", reason)
+	}
+}
+
+// TestAMissingProgramIsRefusedWithoutWaiting is the clock half of the same
+// guarantee, and it is the reason checkLocalProgram exists.
+//
+// probeGrace is how long a start gets to prove the process can stay alive, which is
+// a duration — and a duration is where this answer used to live. A pipe-mode channel
+// runs through a shell, so a program that is not there still costs whatever the shell
+// costs to start; on a box running a browser, an editor and a game the shell took
+// longer than the grace, the extension answered `available`, and the test above
+// failed once in five runs. Raising the number is not a fix: it moves the bet, it
+// does not remove it.
+//
+// So the wait is taken away completely. With probeGrace at a nanosecond nothing has
+// had time to die, nothing has had time to start — the only thing left that can
+// answer is the read of whether the program exists, which is exactly the point.
+func TestAMissingProgramIsRefusedWithoutWaiting(t *testing.T) {
+	r := startReconciler(t)
+	r.probeGrace = time.Nanosecond
+	t.Cleanup(func() { r.probeGrace = probeGrace })
+
+	ext := Extension{Mode: "pipe"}
+	ext.Name = "bad"
+	ext.Target = "internal"
+	ext.Command = "nosuchprogram-xyz"
+	ext.Args = []string{"serve"}
+	mustSave(t, r.store, &ext)
+
+	st, err := r.Acquire("bad", 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status == StatusAvailable {
+		t.Fatalf("with no wait at all the answer came from the clock, not from the machine: %s with shell %q",
+			st.Status, st.ShellID)
+	}
+	reason := ""
+	for _, f := range st.Failures {
+		reason += f.Reason + " "
+	}
+	if !strings.Contains(reason, "no such program") {
+		t.Errorf("the refusal should name the fact it was decided on, got %q", reason)
 	}
 }
 
@@ -432,9 +476,26 @@ func TestTouchExtendsTheWindow(t *testing.T) {
 	if st.ShellID == "" {
 		t.Fatal("no channel")
 	}
-	time.Sleep(250 * time.Millisecond)
+	// THE REPORTED SILENCE IS THE CLOCK THE REAPER READS, so the test drives that number:
+	// just short of the 400ms window, touch, then again just short of it. Two reads, not two
+	// sleeps — a loaded machine only costs extra polls.
+	waitForSilence := func(atLeast int64) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if cur, _ := r.Status("touchy"); cur.IdleForMs >= atLeast {
+				return
+			}
+			if time.Now().After(deadline) {
+				cur, _ := r.Status("touchy")
+				t.Fatalf("the reported silence never reached %d ms: %d ms", atLeast, cur.IdleForMs)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitForSilence(250)
 	r.Touch(st.ShellID, "")
-	time.Sleep(250 * time.Millisecond)
+	waitForSilence(250)
 	if cur, _ := r.Status("touchy"); cur.Instances == 0 {
 		t.Fatalf("the window was not extended by use: %+v", cur)
 	}
@@ -465,11 +526,21 @@ func TestDrivingAChannelResetsTheReportedSilence(t *testing.T) {
 	if st.ShellID == "" {
 		t.Fatal("no channel")
 	}
-	time.Sleep(300 * time.Millisecond)
-	before, _ := r.Status("clocked")
-	if before.IdleForMs < 250 {
-		t.Fatalf("the clock did not move before the touch: %d ms", before.IdleForMs)
+	// THE REPORTED SILENCE IS THE STATE: the clock is what the extension reports, so the test
+	// asks for a number that has moved past 250ms instead of sleeping 300ms and hoping the
+	// read lands after it.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if cur, _ := r.Status("clocked"); cur.IdleForMs >= 250 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cur, _ := r.Status("clocked")
+			t.Fatalf("the reported silence never moved past 250ms: %d ms", cur.IdleForMs)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	before, _ := r.Status("clocked")
 	// THE BOUND IS THE TIME THAT ACTUALLY PASSED, NOT A NUMBER OF MILLISECONDS.
 	//
 	// The report is built AFTER the touch, so the silence it names is however long the

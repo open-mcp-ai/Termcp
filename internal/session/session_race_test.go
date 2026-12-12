@@ -67,7 +67,12 @@ func TestRace_ConcurrentSendInput(t *testing.T) {
 	}
 	defer s.Terminate(true, 0)
 
-	time.Sleep(300 * time.Millisecond)
+	// READY IS A STATE, NOT A DURATION: the sends below race each other, not the shell's
+	// start, so wait for the shell to have said something before racing them.
+	waitFor(t, 15*time.Second, func() bool {
+		out, _, err := s.PrimaryShell().OutputByteRange(0, 1<<20)
+		return err == nil && len(out) > 0
+	}, "the pty shell to produce its first output")
 
 	var wg sync.WaitGroup
 	errCount := int64(0)
@@ -95,7 +100,10 @@ func TestRace_SendInputDuringTerminate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 15*time.Second, func() bool {
+		out, _, err := s.PrimaryShell().OutputByteRange(0, 1<<20)
+		return err == nil && len(out) > 0
+	}, "the pty shell to produce its first output")
 
 	var wg sync.WaitGroup
 	errCount := int64(0)
@@ -118,7 +126,10 @@ func TestRace_SendInputDuringTerminate(t *testing.T) {
 	}()
 	wg.Wait()
 
-	time.Sleep(200 * time.Millisecond)
+	// THE SESSION LEAVING "RUNNING" IS THE TEARDOWN'S STATE: `Info` after a force-terminate
+	// must still answer, and it can only be asked once the terminate has taken effect.
+	waitFor(t, 10*time.Second, func() bool { return s.Info().Status != api.SessionRunning },
+		"the session to leave running after terminate")
 	info := s.Info()
 	if info.ID == "" {
 		t.Fatal("expected session to still exist")
@@ -145,7 +156,8 @@ func TestRace_ConcurrentTerminate(t *testing.T) {
 	}
 	wg.Wait()
 
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 10*time.Second, func() bool { return s.Info().Status != api.SessionRunning },
+		"the session to leave running after concurrent terminates")
 	info := s.Info()
 	if info.ID == "" {
 		t.Fatal("expected session to still exist after concurrent terminate")
@@ -161,7 +173,10 @@ func TestRace_ConcurrentReadWrite(t *testing.T) {
 	}
 	defer s.Terminate(true, 0)
 
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 15*time.Second, func() bool {
+		out, _, err := s.PrimaryShell().OutputByteRange(0, 1<<20)
+		return err == nil && len(out) > 0
+	}, "the pty shell to produce its first output")
 
 	var wg sync.WaitGroup
 

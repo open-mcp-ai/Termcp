@@ -6,6 +6,7 @@ package mcp
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // SCREEN-TOP MUST NAME THE FIRST ROW RETURNED. It was computed as total-rows, so a caller
@@ -25,20 +26,6 @@ func TestScreenTopNamesTheFirstReturnedRow(t *testing.T) {
 	// the comparison then fails on the shift rather than on the coordinate it is about.
 	screenSettled(t, s, h)
 
-	got := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 3", "timeout": 0})
-	topStr, ok := headerValue(t, got, "Screen-Top")
-	if !ok {
-		t.Fatalf("no Screen-Top header:\n%s", firstLine(got))
-	}
-	rowsStr, _ := headerValue(t, got, "Screen-Rows")
-	totalStr, _ := headerValue(t, got, "Screen-Total")
-	if rowsStr == "" || totalStr == "" {
-		t.Fatalf("missing Screen-Rows/Screen-Total:\n%s", firstLine(got))
-	}
-
-	// Reading again from the reported top must return the same rows, in the same order.
-	again := termText(t, s, map[string]any{
-		"cmd": "read " + h + " --screen --top " + topStr + " --rows " + rowsStr, "timeout": 0})
 	body := func(text string) string {
 		_, b, _ := strings.Cut(text, "\n\n")
 		return b
@@ -54,9 +41,37 @@ func TestScreenTopNamesTheFirstReturnedRow(t *testing.T) {
 		}
 		return strings.Join(lines, "\n")
 	}
-	if trim(body(got)) != trim(body(again)) {
-		t.Fatalf("Screen-Top=%s does not name the first returned row; re-reading from it gave different rows:\n--- tail ---\n%s\n--- page ---\n%s",
-			topStr, trim(body(got)), trim(body(again)))
+
+	// Reading again from the reported top must return the same rows, in the same order.
+	//
+	// THE SHELL REPAINTS ITS PROMPT WHILE THIS IS READ, and the two reads are two commands:
+	// `connect internal` opens the login shell, which redraws its prompt under the marker,
+	// and a redraw landing between the reads blanks a row the first one had - the mismatch
+	// is then about the repaint rather than about the coordinate this test is named for.
+	// Polling makes that a state instead of a coin flip: a Screen-Top that names the wrong
+	// row disagrees on every attempt, so the deadline only bounds how long a real failure
+	// takes to report.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 3", "timeout": 0})
+		topStr, ok := headerValue(t, got, "Screen-Top")
+		if !ok {
+			t.Fatalf("no Screen-Top header:\n%s", firstLine(got))
+		}
+		rowsStr, _ := headerValue(t, got, "Screen-Rows")
+		totalStr, _ := headerValue(t, got, "Screen-Total")
+		if rowsStr == "" || totalStr == "" {
+			t.Fatalf("missing Screen-Rows/Screen-Total:\n%s", firstLine(got))
+		}
+		again := termText(t, s, map[string]any{
+			"cmd": "read " + h + " --screen --top " + topStr + " --rows " + rowsStr, "timeout": 0})
+		if trim(body(got)) == trim(body(again)) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Screen-Top=%s does not name the first returned row; re-reading from it gave different rows:\n--- tail ---\n%s\n--- page ---\n%s",
+				topStr, trim(body(got)), trim(body(again)))
+		}
 	}
 }
 

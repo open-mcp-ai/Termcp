@@ -557,7 +557,10 @@ func TestTermWindowAppliesToGeneratedReplies(t *testing.T) {
 func TestTermTotalBytesLimitAcrossSlots(t *testing.T) {
 	s := newTestServer(t)
 	h := openPipe(t, s, "seq 1 5000")
-	time.Sleep(300 * time.Millisecond)
+	// WAIT FOR THE PIPE TO HAVE WRITTEN ENOUGH TO CAP, not for 300ms to pass: the
+	// reply's byte budget is what this test measures, so the state is bytes on the
+	// channel, and --from-line is a position that does not consume them.
+	waitFor(t, "the pipe to write its first numbers", func() bool { return len(readWholeChannel(t, s, h, nil)) > 200 })
 	cmd := "read " + h + "; read " + h + "; read " + h
 	res := termCall(t, s, map[string]any{"cmd": cmd, "total_bytes_limit": float64(64), "timeout": float64(1)})
 	text := toolResultText(res)
@@ -954,21 +957,17 @@ func TestTermPayloadIsNotRewritten(t *testing.T) {
 	h := openPipe(t, s, "sh '"+script+"'")
 	// Read the whole stream, not a window of it: this test is about the bytes that
 	// reached the shell, and a window would only prove they appear early.
+	// BOTH LINES ARE THE STATE. Reading until one of them appears and then sleeping to
+	// give the other a chance is a bet on how long a login shell takes to start; reading
+	// until BOTH are there is the state itself, and the deadline only bounds a failure.
 	text := ""
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		text += termText(t, s, map[string]any{"cmd": "read " + h, "timeout": float64(2)})
-		// Only the expected bytes end the loop: "Status: exited" can appear on a
-		// window that raced the exit, while the final line is still unread.
-		if strings.Contains(text, "a  b") {
+		if strings.Contains(text, "a  b") && strings.Contains(text, "42") {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-	if !strings.Contains(text, "42") {
-		// A login shell may not have finished starting; read the window it produced.
-		time.Sleep(500 * time.Millisecond)
-		text = termText(t, s, map[string]any{"cmd": "read " + h, "timeout": float64(5)})
 	}
 	if !strings.Contains(text, "42") {
 		t.Errorf("the shell did not expand the arithmetic, so the payload was rewritten:\n%s", text)

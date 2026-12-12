@@ -276,8 +276,9 @@ func TestRESTApproveExecutesTheQueuedInput(t *testing.T) {
 	queueViaMCPPath(t, e.sess, e.shellID, marker, true)
 	pendingID := onlyPendingID(t, e.sess)
 
-	// Before approval the marker must not be in the output.
-	time.Sleep(300 * time.Millisecond)
+	// A PENDING ENTRY IS THE STATE THAT SAYS THE BYTES ARE HELD. Approving is the only thing
+	// that releases them (onlyPendingID above found the entry still queued), so the marker
+	// cannot be in the output — waiting 300ms to watch it not appear measured this machine.
 	if out := readSessionOutput(e.sess); strings.Contains(out, marker) {
 		t.Fatalf("input ran before approval:\n%s", out)
 	}
@@ -313,7 +314,8 @@ func TestRESTRejectIsFailClosed(t *testing.T) {
 		t.Fatalf("reject = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	// THE REJECT RETURNED 200, so the queue no longer holds the request and nothing is left
+	// that could write the marker; waiting 500ms to watch it not appear measured this machine.
 	if out := readSessionOutput(e.sess); strings.Contains(out, marker) {
 		t.Errorf("a rejected request executed anyway:\n%s", out)
 	}

@@ -409,8 +409,6 @@ func TestHandleStartSendPressKeyRead(t *testing.T) {
 	sessionID := m["session_id"].(string)
 	shellID := m["shell_id"].(string)
 
-	time.Sleep(300 * time.Millisecond)
-
 	// PowerShell cold-start under ConPTY can exceed 300ms on slow CI runners;
 	// input typed before the shell is ready may be dropped. Retry the line
 	// until the marker appears so this asserts behavior, not startup speed.
@@ -447,25 +445,28 @@ func TestHandleListMessages(t *testing.T) {
 	m := parseResult(t, startResult)
 	sessionID := m["session_id"].(string)
 
-	time.Sleep(500 * time.Millisecond)
-
 	// The transcript is a byte log with a status index, so listing returns spans
 	// (status + offsets), not message payloads.
-	listReq := makeRequest(map[string]any{
-		"session_id": sessionID,
-	})
-	listResult, err := s.handleListMessages(context.Background(), listReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	listM := parseResult(t, listResult)
-	spans, ok := listM["spans"].([]any)
-	if !ok {
-		t.Fatalf("expected spans in the result, got %v", listM)
-	}
-	if len(spans) == 0 {
-		t.Fatal("expected at least one span for a session that produced output")
+	//
+	// WAIT FOR THE TRANSCRIPT TO HAVE SOMETHING IN IT, not for half a second to pass:
+	// the listing is the state, so ask it until it answers with a span.
+	var listM map[string]any
+	var spans []any
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		listReq := makeRequest(map[string]any{"session_id": sessionID})
+		listResult, lerr := s.handleListMessages(context.Background(), listReq)
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		listM = parseResult(t, listResult)
+		if sp, ok := listM["spans"].([]any); ok && len(sp) > 0 {
+			spans = sp
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session never produced a span to list: %v", listM)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	first := spans[0].(map[string]any)
 	if first["status"] != string(api.LogOutput) {
@@ -508,8 +509,6 @@ func TestHandleSendInput_ReturnsImmediately(t *testing.T) {
 	m := parseResult(t, startResult)
 	sessionID := m["session_id"].(string)
 	shellID := m["shell_id"].(string)
-
-	time.Sleep(300 * time.Millisecond)
 
 	// Run a command whose own runtime is far below the budget: if send_input were
 	// waiting for it, the elapsed time would be dominated by the sleep, not by the
@@ -565,8 +564,6 @@ func TestHandleReadOutput_ContextCancelled(t *testing.T) {
 	sessionID := m["session_id"].(string)
 	shellID := m["shell_id"].(string)
 
-	time.Sleep(300 * time.Millisecond)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(200 * time.Millisecond)
@@ -609,7 +606,9 @@ func TestHandleSendInput_ExitedShell(t *testing.T) {
 	m := parseResult(t, startResult)
 	shellID := m["shell_id"].(string)
 
-	time.Sleep(2 * time.Second)
+	// WAIT FOR THE SHELL TO BE GONE, not for two seconds to pass: the command is
+	// `-c done`, so its exit is the state this test is about.
+	waitForShellToExit(t, s, shellID)
 
 	sendReq := makeRequest(map[string]any{
 		"shell_id": shellID,
@@ -830,8 +829,6 @@ func TestHandleReadOutput_ReturnsSessionStatus(t *testing.T) {
 	m := parseResult(t, startResult)
 	sessionID := m["session_id"].(string)
 	shellID := m["shell_id"].(string)
-
-	time.Sleep(300 * time.Millisecond)
 
 	readReq := makeRequest(map[string]any{
 		"shell_id": shellID,

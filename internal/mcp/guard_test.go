@@ -554,9 +554,28 @@ func TestGuardBatchRefusalStopsTheWrite(t *testing.T) {
 		t.Fatal("the batch was not refused")
 	}
 
-	// Give a leaked write time to reach the log, then read it back. A pipe child
-	// records no echo, so anything in the transcript came from an actual write.
-	time.Sleep(200 * time.Millisecond)
+	// A WRITE THAT IS ALLOWED IS THE ORDERING WITNESS. The claim is that nothing reached
+	// the restricted shell, and "nothing happened" cannot be waited for; what can is the
+	// next write the same handler performs — when its bytes are in the transcript, the
+	// refused one has already had its chance. A pipe child records no echo, so anything in
+	// either transcript came from an actual write.
+	if res, err := withLogging("shell_input", s.handleSendInput, s)(context.Background(), makeRequest(map[string]any{
+		"shell_id": plainShell,
+		"text":     "echo LANDED_ALLOWED\n",
+	})); err != nil || res.IsError {
+		t.Fatalf("the allowed write must go through: err=%v res=%v", err, res)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		landed, _, _ := s.sessMgr.OutputByteRange(plainID, plainShell, 0, 1<<20)
+		if strings.Contains(string(landed), "LANDED_ALLOWED") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the allowed write never reached the plain shell, so nothing proves the order")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	out, _, err := s.sessMgr.OutputByteRange(locked.ID, lockedShell, 0, 1<<20)
 	if err != nil {
 		t.Fatalf("read output: %v", err)

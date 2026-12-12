@@ -40,17 +40,37 @@ func TestFlagsThatOnlyMatterServerSide(t *testing.T) {
 	})
 
 	t.Run("read-raw-skips-sanitising", func(t *testing.T) {
-		h := openPty(t, s)
+		// A PIPE, NOT A PTY: the subject is the READ FLAG, and a pipe runs the command
+		// itself — no login shell, no profile to load, so the escape sequence is on the
+		// channel in milliseconds. Compared against a pty, the wait here is about bytes
+		// rather than about however long PowerShell takes to start on a loaded machine.
+		h := openPipe(t, s, "printf 'a\\033[31mb\\n'")
 		defer termText(t, s, map[string]any{"cmd": "close " + h})
-		termText(t, s, map[string]any{"cmd": "run " + h + " $1", "args": []any{"printf 'a\\033[31mb\\n'"}})
-		time.Sleep(150 * time.Millisecond)
 
-		plain := termText(t, s, map[string]any{"cmd": "read " + h})
-		raw := termText(t, s, map[string]any{"cmd": "read " + h + " --raw"})
-		// --raw keeps the escape sequence; the default strips it. Without a case like
-		// this, a --raw that did nothing would look exactly like correct behaviour.
-		if strings.Contains(plain, "\x1b[31m") && strings.Contains(raw, "\x1b[31m") {
-			t.Errorf("--raw made no difference to the escape sequence")
+		// THE ESCAPE BYTE IS THE STATE, and --offset is a position, so asking does not
+		// consume it. Waiting 150ms instead was a bet on how long printf takes on a loaded
+		// machine; the byte can only come from the command's output, never from the echo.
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			raw := termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0 --raw"})
+			if strings.Contains(raw, "\x1b[31m") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the escaped bytes never reached the channel: %q", raw)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+
+		plain := termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0"})
+		raw := termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0 --raw"})
+		// --raw keeps the escape sequence; the default strips it. Asserted in both
+		// directions, so a --raw that did nothing cannot look like correct behaviour.
+		if strings.Contains(plain, "\x1b[31m") {
+			t.Errorf("the default read kept the escape sequence: %q", plain)
+		}
+		if !strings.Contains(raw, "\x1b[31m") {
+			t.Errorf("--raw dropped the escape sequence: %q", raw)
 		}
 	})
 

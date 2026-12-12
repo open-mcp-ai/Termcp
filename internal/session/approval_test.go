@@ -256,8 +256,12 @@ func TestApprovedInputReachesTheShell(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before approval, the marker must not appear: the bytes were never written.
-	time.Sleep(300 * time.Millisecond)
+	// THE PENDING ENTRY IS THE STATE THAT SAYS THE BYTES ARE HELD: the gate has the request,
+	// the shell was never written to, and approving is the only thing that releases it. The
+	// 300ms that used to sit here watched nothing arrive and measured this machine.
+	if _, err := q.Get(id); err != nil {
+		t.Fatalf("the gated request is not in the queue: %v", err)
+	}
 	if out := drainOutput(s); strings.Contains(out, marker) {
 		t.Fatalf("input reached the shell before approval:\n%s", out)
 	}

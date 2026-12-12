@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +27,7 @@ import (
 // cannot finish until the stall elapses, so the caller has a window in which to
 // give up — and, once it has, a window in which the dial would otherwise
 // complete successfully and register a session nobody asked for.
-func stallingSSHServer(t *testing.T, stall time.Duration) (host, port string, stop func()) {
+func stallingSSHServer(t *testing.T, stall time.Duration) (host, port string, accepted <-chan struct{}, stop func()) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -46,12 +48,18 @@ func stallingSSHServer(t *testing.T, stall time.Duration) (host, port string, st
 	if err != nil {
 		t.Fatal(err)
 	}
+	// THE TCP CONNECTION EXISTING IS A STATE, and it is the one the cancel has to interrupt:
+	// it says the dial reached this server (and so reached the stall). Without it the test
+	// could only sleep and hope the connect had happened.
+	connected := make(chan struct{})
+	var acceptOnce sync.Once
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
+			acceptOnce.Do(func() { close(connected) })
 			go func() {
 				time.Sleep(stall)
 				sconn, chans, reqs, err := sshstd.NewServerConn(c, cfg)
@@ -81,7 +89,7 @@ func stallingSSHServer(t *testing.T, stall time.Duration) (host, port string, st
 		}
 	}()
 	h, p, _ := net.SplitHostPort(ln.Addr().String())
-	return h, p, func() { ln.Close() }
+	return h, p, connected, func() { ln.Close() }
 }
 
 // Issue #79, first half: a connect that is still dialing is visible and
@@ -100,7 +108,7 @@ func stallingSSHServer(t *testing.T, stall time.Duration) (host, port string, st
 // accepts. A test that pointed at an unreachable host would pass even with the
 // bug, since the dial would fail on its own and register nothing.
 func TestCanceledSessionRequestLeavesNoSession(t *testing.T) {
-	host, port, stop := stallingSSHServer(t, 1200*time.Millisecond)
+	host, port, dialed, stop := stallingSSHServer(t, 1200*time.Millisecond)
 	defer stop()
 
 	dir := t.TempDir()
@@ -125,15 +133,16 @@ func TestCanceledSessionRequestLeavesNoSession(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 
+	before := runtime.NumGoroutine()
 	served := make(chan struct{})
 	go func() {
 		mux.ServeHTTP(rr, req)
 		close(served)
 	}()
 
-	// Let the dial get past the TCP connect and into the stall, then close the
-	// pending window: this is the browser aborting its fetch.
-	time.Sleep(300 * time.Millisecond)
+	// The connect landing on the server IS the stall: wait for that, then close the pending
+	// window — this is the browser aborting its fetch.
+	<-dialed
 	cancel()
 
 	select {
@@ -142,9 +151,12 @@ func TestCanceledSessionRequestLeavesNoSession(t *testing.T) {
 		t.Fatal("the handler did not return after its request was canceled; the dial is not interruptible")
 	}
 
-	// Give the stalled dial time to complete. Without the fix it does exactly
-	// that, so this wait is what turns the race into a reliable failure.
-	time.Sleep(2 * time.Second)
+	// THE DIAL UNWINDING IS THE BARRIER. The bug this pins is a continuation that runs after
+	// the handler returned, so "no session was registered" can only be read once nothing is
+	// left running that could register one — and the goroutine count says exactly that. A
+	// fixed two seconds asserted that the stalled dial had had time to finish; this asserts
+	// that it is gone, which is the state the fix is about.
+	waitFor(t, func() bool { return runtime.NumGoroutine() <= before })
 
 	if got := sessMgr.ListAll(); len(got) != 0 {
 		for _, s := range got {

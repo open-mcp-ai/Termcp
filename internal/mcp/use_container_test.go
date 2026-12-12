@@ -143,7 +143,17 @@ func TestARunWhileClosingIsRefused(t *testing.T) {
 
 	// A long-running command holds the container open so the close cannot fulfil.
 	go s.runWithArgs("run use internal $1", "sleep 5")
-	time.Sleep(500 * time.Millisecond)
+	// WAIT FOR THE COMMAND TO BE RUNNING, not for half a second to pass: `close --later`
+	// only defers when there is work to wait for, so the state that matters is a running
+	// shell in the container, not the container's existence.
+	waitFor(t, "the long-running command to start", func() bool {
+		for _, c := range useContainers(t, s) {
+			if sess := s.sessMgr.Get(c.ID); sess != nil && len(sess.ShellsForView()) > 0 {
+				return true
+			}
+		}
+		return false
+	})
 
 	containers := useContainers(t, s)
 	if len(containers) != 1 {

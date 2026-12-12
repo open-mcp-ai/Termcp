@@ -60,8 +60,9 @@ func TestSession_PtyChildShellsAreIndependent(t *testing.T) {
 		}
 		sh.readerID, _ = sh.cs.RegisterReader()
 	}
-	time.Sleep(300 * time.Millisecond)
-
+	// NO WAIT FOR STARTUP: `drain` below discards whatever noise is there, and `askSize`
+	// re-sends until the shell answers — that loop is what waits for a shell that is slow
+	// to come up, so 300ms before it only slowed down a shell that was already ready.
 	drain := func(sh *shell) string {
 		out, _, _, _ := sh.cs.ReadTerminalStream(context.Background(), sh.readerID, 200*time.Millisecond, true, 0, 0, nil)
 		return out

@@ -3,7 +3,6 @@ package mcp
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestARolledBackWindowSaysSo.
@@ -21,7 +20,11 @@ func TestARolledBackWindowSaysSo(t *testing.T) {
 	// The escapes are doubled so the SHELL's printf makes the bytes: a lone 0xE4 in the
 	// command line is not valid UTF-8, and the parser refuses the command before it runs.
 	h := openPipe(t, s, "printf 'AB\\344\\270\\255TAIL'")
-	time.Sleep(400 * time.Millisecond)
+	// WAIT FOR THE BYTES, NOT FOR 400MS TO PASS: the read below is what the test is
+	// about, and --from-line is a position, so asking does not consume them.
+	waitFor(t, "the printf to write its bytes", func() bool {
+		return strings.Contains(termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0", "timeout": float64(2)}), "TAIL")
+	})
 
 	got := termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0", "bytes_limit": 4, "timeout": 2})
 	if !strings.Contains(got, "Trimmed: bytes 2-3 withheld") {
@@ -55,7 +58,9 @@ func TestAFragmentAtTheEndOfTheStreamIsNotPromisedAway(t *testing.T) {
 	// "AB" then the first byte of a 3-byte character, and nothing more: the stream ends
 	// inside a character.
 	h := openPipe(t, s, "printf 'AB\\344'")
-	time.Sleep(400 * time.Millisecond)
+	waitFor(t, "the printf to write its first bytes", func() bool {
+		return strings.Contains(termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0", "timeout": float64(2)}), "AB")
+	})
 
 	got := termText(t, s, map[string]any{"cmd": "read " + h + " --offset 0", "timeout": 2})
 	if !strings.Contains(got, "Trimmed: bytes 2-2 withheld") {

@@ -134,10 +134,10 @@ func TestManager_DeletePurgesMessages(t *testing.T) {
 	if m.Get(id) != nil {
 		t.Fatal("expected session removed from registry after delete")
 	}
-	time.Sleep(200 * time.Millisecond)
-	if store.HasPersistedHistory(id) {
-		t.Fatal("expected persisted history removed after delete")
-	}
+	// THE FILE BEING GONE IS THE STATE, and it is what the assertion is about: the purge
+	// runs on its own goroutine, so waiting for 200ms measured the machine instead.
+	waitFor(t, 10*time.Second, func() bool { return !store.HasPersistedHistory(id) },
+		"persisted history to be removed after delete")
 }
 
 // A DEAD session is persisted as a manifest and reconstructed as a read-only

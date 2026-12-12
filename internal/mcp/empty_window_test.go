@@ -71,11 +71,19 @@ func TestOutputArrivingAfterTheWindowIsStillReadable(t *testing.T) {
 	// banner. The sibling test above establishes the same precondition for the same reason.
 	awaitPtyReady(t, s, h)
 
-	termText(t, s, map[string]any{
-		"cmd":     "run " + h + " $1",
+	// THE SETUP IS "THE COMMAND IS RUNNING", NOT "A LINE WAS SENT". A compound line is
+	// refused on a channel whose last run reported Still-Running (#311) — right for a
+	// caller that cannot see the screen, wrong here: this test waited for the stream to go
+	// quiet, so it does know. `--force` says so, and asserting the reply keeps a refusal
+	// from being reported as late output that never arrived.
+	run := termText(t, s, map[string]any{
+		"cmd":     "run " + h + " --force $1",
 		"args":    []any{"sleep 0.4; echo LATE-269"},
 		"timeout": 0.05,
 	})
+	if !strings.Contains(run, "TERM/1 2") {
+		t.Fatalf("the late-output command was not accepted:\n%s", run)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		got := termText(t, s, map[string]any{"cmd": "read " + h, "timeout": 1})
