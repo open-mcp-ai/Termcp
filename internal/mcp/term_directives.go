@@ -1104,18 +1104,6 @@ func (s *Server) directiveKey(ctx context.Context, stmt directive.Statement, win
 	return []envelope.Slot{{Code: 204, Headers: map[string]string{"Path": stmt.Path}}}
 }
 
-// ptyPoll is how often the wait asks the stream how long it is. The wait is a
-// poll rather than a subscribe because the length is already tracked per channel
-// and asking for it is cheaper than registering a second reader that would then
-// swallow bytes meant for `read`.
-//
-// IT IS ALSO THE RESOLUTION OF THE LEARNED THRESHOLD: a gap is measured between
-// two polls, so a real gap is under-reported by up to one ptyPoll. That is the
-// safe direction (the threshold comes out slightly tight, and ptyQuietFactor's
-// margin absorbs it), but it means a threshold cannot honestly go below this —
-// which is why ptyQuietMin sits at 100ms and not at the poll interval.
-const ptyPoll = 20 * time.Millisecond
-
 // pipeQuiet is how long a pipe's stream must stand still before a wait on a
 // resident process calls the command done.
 //

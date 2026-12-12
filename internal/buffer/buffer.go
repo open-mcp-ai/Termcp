@@ -137,6 +137,19 @@ func (b *Buffer) wakeAll() {
 	}
 }
 
+// Wake returns a channel that is closed on the next change to this buffer: a write, a
+// close, or a reader being added, dropped or moved.
+//
+// IT IS THE EVENT, NOT A POLL (the same channel waitForData selects on). A caller that
+// wants to know when output arrives takes this BEFORE it looks at the log, then waits:
+// a write either landed before the capture (so the look it just did saw the bytes) or
+// closes the captured channel (so the wait ends). Taking it after the look misses a
+// write in between, which is the whole reason that order is written down here.
+//
+// The caller must be prepared for a wake it did not ask about: a reader being
+// unregistered closes this too, so a wait is a loop that re-checks its condition.
+func (b *Buffer) Wake() <-chan struct{} { return b.wakeGen() }
+
 // NewReader registers a new independent reader that only observes writes after registration.
 func (b *Buffer) NewReader() (int, error) {
 	b.beginWrite()

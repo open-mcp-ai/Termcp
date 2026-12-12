@@ -125,6 +125,20 @@ func (s *Session) HasMoreOutput(readerID int) bool {
 	return s.buf.HasMore(readerID)
 }
 
+// OutputChanges is the channel that closes when this shell's stream changes: bytes
+// arrived, the stream was sealed, or a reader moved. A caller waiting for output takes it
+// before it measures the stream and then selects on it — see buffer.Wake.
+//
+// NIL MEANS "NO SUCH SIGNAL", which is a shell whose buffer is gone (a closed session read
+// through the log). A caller selecting on a nil channel waits forever, so it must bound
+// the wait with its own deadline.
+func (cs *ChildShell) OutputChanges() <-chan struct{} {
+	if cs.buf == nil {
+		return nil
+	}
+	return cs.buf.Wake()
+}
+
 // ReaderCursor returns the reader's current byte position in the retained buffer.
 func (s *Session) ReaderCursor(readerID int) int64 {
 	if s.buf == nil {

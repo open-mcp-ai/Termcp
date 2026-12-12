@@ -116,7 +116,8 @@ func TestBuffer_CloseWakesReaders(t *testing.T) {
 		close(done)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	// NO WAIT HERE: whether the reader is parked or has not reached Read yet, closing
+	// the buffer is the state it will find, and io.EOF is the answer either way.
 	b.Close()
 
 	select {
@@ -276,7 +277,8 @@ func TestBuffer_UnregisterWakesReader(t *testing.T) {
 		done <- err
 	}()
 
-	time.Sleep(50 * time.Millisecond)
+	// NO WAIT HERE: Unregister is the state, parked or not — a reader that has not
+	// started yet finds the reader already gone and reports ErrReader just the same.
 	b.Unregister(r)
 
 	select {
@@ -736,7 +738,12 @@ func TestBuffer_WaitCostsNoExtraGoroutine(t *testing.T) {
 
 		close(release)
 		b.Close()
-		time.Sleep(50 * time.Millisecond)
+		// WAIT FOR THE GOROUTINES TO BE GONE, not for a moment to pass: the next case
+		// measures the process's goroutine count against this one's baseline, so
+		// "settled" is a state and the deadline is only how long a failure takes.
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && runtime.NumGoroutine() > base+slack; {
+			time.Sleep(2 * time.Millisecond)
+		}
 
 		if peak <= waiters+slack {
 			return // good: one goroutine per waiter
@@ -785,7 +792,6 @@ func TestBuffer_UnregisterWakesPromptly(t *testing.T) {
 		_, err := b.Read(context.Background(), r, 10*time.Second, 0)
 		errCh <- err
 	}()
-	time.Sleep(80 * time.Millisecond)
 	b.Unregister(r)
 	select {
 	case err := <-errCh:
@@ -816,7 +822,8 @@ func TestBuffer_WriteWakesWithData(t *testing.T) {
 		d, err := b.Read(context.Background(), r, 10*time.Second, 0)
 		ch <- res{string(d), err}
 	}()
-	time.Sleep(80 * time.Millisecond)
+	// NO WAIT HERE: the byte is the state. A reader parked before the write wakes on
+	// it; one that arrives after finds it buffered. Both return "woken".
 	_ = b.Write([]byte("woken"))
 	select {
 	case got := <-ch:
@@ -825,5 +832,45 @@ func TestBuffer_WriteWakesWithData(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Write did not wake the waiter")
+	}
+}
+
+// Wake IS THE EVENT THE WAITS SELECT ON, and it has to be impossible to lose a write.
+//
+// The rule is the ordering: a caller takes the channel BEFORE it looks at the log. A write
+// that happened first is in the bytes that look sees; a write that happens after closes
+// the channel the caller holds. Taking it after the look leaves a window where both can
+// miss, which is the bug this pins — the channel must be closed by a write that lands
+// between the capture and the wait.
+func TestBuffer_WakeCannotLoseAWriteBetweenCaptureAndWait(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		b := New(1024)
+		wake := b.Wake()
+		// THE RACE THE ORDERING EXISTS FOR: the write happens after the capture and
+		// before the select below.
+		if err := b.Write([]byte("x")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		select {
+		case <-wake:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("iteration %d: a write between the capture and the wait did not close "+
+				"the captured channel", i)
+		}
+		b.Close()
+	}
+}
+
+// A CLOSE IS A CHANGE TOO: a waiter parked on a channel that will never produce another
+// byte has to be told, or it waits out its whole window on a stream that already said it
+// was over.
+func TestBuffer_WakeFiresOnClose(t *testing.T) {
+	b := New(1024)
+	wake := b.Wake()
+	b.Close()
+	select {
+	case <-wake:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing the buffer did not wake a waiter")
 	}
 }

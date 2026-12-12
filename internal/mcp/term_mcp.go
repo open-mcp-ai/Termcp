@@ -254,7 +254,22 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 	// call open for frames × window.
 	var doc map[string]any
 	var body string
+	// A LABELLED LOOP, because the deadline below ends the WAIT and not merely the
+	// select: an unlabelled `break` there leaves the loop running, which reads the
+	// channel one more time after the window has already run out.
+polls:
 	for {
+		// THE WAKE IS TAKEN BEFORE THE READ, for the reason buffer.Wake states: a read
+		// cannot see bytes written after it, and a wake captured after a write has
+		// already closed the channel this loop would wait on. Before the capture the
+		// bytes are in the read; after it they close the captured channel.
+		//
+		// IT USED TO SLEEP AND RE-READ instead, 40 times a second for the caller's whole
+		// window — the same defect the `--until` wait had (term_until.go), on the other
+		// path that answers with timeout=0. The signal already existed: the shell's output
+		// buffer closes a channel on every write, which is what the cursor read has always
+		// waited on.
+		wake, _ := s.outputWake(handle)
 		res, fail := s.callTool(ctx, "shell_output", argsOf(
 			"shell_id", handle, "offset", float64(from),
 			"max_bytes", float64(window), "timeout", float64(0), "strip_ansi", false))
@@ -276,7 +291,9 @@ func (s *Server) mcpRecvFrameOnce(ctx context.Context, stmt directive.Statement,
 		select {
 		case <-ctx.Done():
 			return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: ctx.Err().Error()})
-		case <-time.After(recvPollInterval):
+		case <-wake:
+		case <-time.After(time.Until(deadline)):
+			break polls
 		}
 	}
 	// rawLen, not len(body): the window's byte span is what the next read's offset
@@ -466,13 +483,6 @@ func frameID(frame string) string {
 	}
 	return strings.TrimSpace(string(*env.ID))
 }
-
-// How often one recv looks again, while it waits.
-//
-// The WAIT is the caller's window (see mcpRecvFrame); this is only the interval, so a
-// frame that arrives mid-window is handed over as soon as it lands rather than at the
-// next whole second.
-const recvPollInterval = 25 * time.Millisecond
 
 // defaultRecvWindow is how long a recv waits when the caller named no window.
 //

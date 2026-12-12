@@ -1,9 +1,13 @@
 package mcp
 
 import (
+	"context"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-mcp-ai/termcp/term/directive"
 )
@@ -178,4 +182,165 @@ func TestReadWithoutUntilDoesNotWait(t *testing.T) {
 	if strings.Contains(got, "NEVER-WAITED-FOR") {
 		t.Fatalf("a read without --until waited for later output:\n%s", got)
 	}
+}
+
+// A WAIT THAT HAS SEEN NOTHING NEW DOES NOT LOOK AGAIN.
+//
+// The stream is append-only and the matcher is a pure function of the bytes it can see,
+// so an unchanged size cannot produce a different answer. It used to ask anyway: every
+// twenty milliseconds re-read the identical window and re-ran the identical regex, which is exactly
+// when a wait lasts longest — a command still running, a prompt that never comes.
+// A live report showed a 660-second `--until prompt` spending 33,000 identical
+// shell_output calls, and, because every inner call logs, 66,000 log lines: it read as an
+// infinite loop and was really one wait disbelieving its own answer.
+//
+// COUNTING THE INNER CALLS IS THE ASSERTION, because that is what the report was about:
+// the cost of the wait is the number of reads it makes, and the log line is one per read.
+func TestAStalledWaitDoesNotReadAgain(t *testing.T) {
+	s := newTestServer(t)
+	h := openPty(t, s)
+	defer termText(t, s, map[string]any{"cmd": "close " + h})
+	awaitPtyReady(t, s, h)
+
+	cap := withCapturedLogger(t)
+	// A predicate that cannot match, so the ONLY thing that can end a look is the guard.
+	w := &untilWatch{spec: &untilSpec{raw: "never", re: regexp.MustCompile("NEVER-APPEARS-ANYWHERE")}}
+	ctx := context.Background()
+	// FROM ZERO, so the first look has bytes to read whatever the shell has printed.
+	start := int64(0)
+
+	look := func() (size int64, reads int) {
+		t.Helper()
+		before, ok := s.outputSizeFor(h)
+		if !ok {
+			t.Fatalf("the channel went away: %s", h)
+		}
+		readsBefore := countShellOutputReads(cap, h)
+		matched, ok := s.matchUntil(ctx, h, start, w)
+		if !ok {
+			t.Fatalf("the look at %s could not read the channel at all", h)
+		}
+		if matched {
+			t.Fatalf("a predicate that cannot match reported a match")
+		}
+		if after, ok := s.outputSizeFor(h); !ok || after != before {
+			// The shell spoke during the look, so this attempt is not the observation this
+			// test is about. Report it as "moved" and let the caller try again.
+			return -1, 0
+		}
+		return before, countShellOutputReads(cap, h) - readsBefore
+	}
+
+	// THE FIRST LOOK IS THE ONE THAT ESTABLISHES THE SIZE, so it is allowed to read: it has
+	// bytes it has never seen. Everything after it is the property.
+	size, firstReads := look()
+	deadline := time.Now().Add(20 * time.Second)
+	for size < 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the shell kept talking during every look, so no still stream was ever observed")
+		}
+		size, firstReads = look()
+	}
+	if firstReads == 0 {
+		t.Fatalf("the first look read nothing, so there was no window for the guard to skip")
+	}
+
+	for {
+		size2, reads := look()
+		if size2 < 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("the shell kept talking during every look, so no still stream was ever observed")
+			}
+			continue
+		}
+		if size2 != size {
+			// The stream grew, so a read is the honest answer. Adopt the new size and ask again.
+			size = size2
+			if reads == 0 {
+				t.Fatalf("the stream grew from %d to %d and the look made no read at all", size, size2)
+			}
+			continue
+		}
+		if reads != 0 {
+			t.Fatalf("a look over a stream that had not grown made %d inner read(s); "+
+				"those are the bytes it already read, so the answer cannot have changed", reads)
+		}
+		return
+	}
+}
+
+// countShellOutputReads counts the reads one channel's inner shell_output calls made, which
+// is what the log records and what a stalled wait used to produce 50 of per second.
+func countShellOutputReads(cap *captureHandler, handle string) int {
+	n := 0
+	for _, r := range cap.snapshot() {
+		if r.Message != "tool call start" {
+			continue
+		}
+		if v, ok := attrValue(r, "tool"); !ok || v.String() != "shell_output" {
+			continue
+		}
+		if v, ok := attrValue(r, "shell_id"); !ok || v.String() != handle {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// THE WAIT IS AN EVENT, NOT AN INTERVAL, and this is the test that says so.
+//
+// The defect it replaces: a `--until` wait asked "have the bytes arrived" by sleeping and
+// reading again, 50 times a second for the caller's whole window. Nine hundred and sixty
+// looks over sixteen minutes, all of them answered by the same 774 bytes. The shell's
+// output buffer already closes a channel on every write, so the question has an answer
+// that arrives by itself — this asserts the wait is woken BY the bytes rather than by a
+// timer, and that it wakes promptly instead of on a schedule.
+//
+// THE ASSERTION IS THE LATENCY, and it is a state rather than a duration in the sense that
+// matters: a wait that polls fast also scores well here, but a wait that polls slowly (or
+// backs off to 3 s, or is under a loaded runner) cannot. What bounds it below is the
+// opposite mistake — a wait that does not block at all, spinning through looks.
+func TestTheWaitWakesOnTheBytesNotOnATimer(t *testing.T) {
+	s := newTestServer(t)
+	h := openPty(t, s)
+	defer termText(t, s, map[string]any{"cmd": "close " + h})
+	awaitPtyReady(t, s, h)
+
+	// A command that says nothing for a full second and then says the marker. A polling
+	// wait at any interval above the evidence's own delay answers late; an event-driven
+	// one answers when the byte lands.
+	const quiet = 1200 * time.Millisecond
+	silent := quietThenMarker("LATE-MARKER", quiet)
+	start := time.Now()
+	got := termText(t, s, map[string]any{
+		"cmd":     "run " + h + " --until LATE-MARKER $1",
+		"args":    []any{silent},
+		"timeout": 20,
+	})
+	if !strings.Contains(got, "Completion: matched") {
+		t.Fatalf("the marker arrived and the wait did not report matching it: %s", got)
+	}
+	elapsed := time.Since(start)
+	// THE EVIDENCE APPEARS AT `quiet`; a wait woken by it costs a scheduling hop. The
+	// allowance is generous on purpose (a shared runner is several times slower than a
+	// laptop) and still under any interval a backoff would have grown into: a wait that
+	// had backed off to 3 s finds this marker at ~3 s, which is why that is the number
+	// the allowance has to stay below.
+	if elapsed > quiet+1500*time.Millisecond {
+		t.Errorf("the marker landed %v into the run and the reply took %v, so the wait was "+
+			"not woken by the bytes", quiet, elapsed)
+	}
+}
+
+// quietThenMarker is a command that prints nothing for a while and then one line.
+//
+// THE DELAY IS THE MEASUREMENT, so it has to be a real silence: a command that prints
+// immediately would be found by the very first look and prove nothing about the wait.
+func quietThenMarker(marker string, quiet time.Duration) string {
+	ms := quiet.Milliseconds()
+	if runtime.GOOS == "windows" {
+		return "Start-Sleep -Milliseconds " + strconv.FormatInt(ms, 10) + "; echo " + marker
+	}
+	return "sleep " + strconv.FormatFloat(quiet.Seconds(), 'f', 3, 64) + "; echo " + marker
 }

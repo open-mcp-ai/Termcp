@@ -521,38 +521,37 @@ func (s *Server) awaitWindow(ctx context.Context, handle string, win termArgs, s
 	tracker.noteUsed(quiet)
 	deadline := time.Now().Add(limit)
 	last := start
-	var still time.Time
+	// THE TWO ENDINGS ARE TWO CLOCKS, and neither needs a poll. A chunk arriving ends
+	// the wait when the reply is full; `grew` is when the stream last spoke, so "still
+	// for a quiet window" is grew+quiet and is waited for on a timer rather than
+	// discovered by asking the stream how long it is.
+	var grew time.Time
 	var prevChunk time.Time
-	ticker := time.NewTicker(ptyPoll)
-	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		// THE WAKE IS TAKEN BEFORE THE LOOK, which is the only ordering that cannot lose
+		// a write (buffer.Wake states the rule): a look cannot see bytes written after
+		// it, and a wake captured after a write has closed the channel already.
+		wake, live := s.outputWake(handle)
+		if !live {
+			// The channel went away under the wait; the read that follows reports it
+			// in the caller's own vocabulary instead of "nothing arrived".
 			return false
-		case <-ticker.C:
 		}
 		// THE WINDOW IS CHECKED FIRST, because after it the two outcomes are not
 		// equally worth reporting: the deadline is a fact, "quiet" is an inference.
-		// The quiet branch sat above this line, so a tick that woke after the window
-		// and saw a still stream answered "quiet" — the header that means "my window
-		// ran out" was suppressed by exactly the race it exists to resolve, and on a
-		// loaded machine the last chunk can be an entire quiet window old.
 		if !time.Now().Before(deadline) {
 			return true
 		}
 		now, ok := s.outputSizeFor(handle)
 		if !ok {
-			// The channel went away under the wait; the read that follows reports it
-			// in the caller's own vocabulary instead of "nothing arrived".
 			return false
 		}
-		switch {
-		case now != last:
+		if now != last {
 			if !prevChunk.IsZero() {
 				tracker.observe(time.Since(prevChunk))
 			}
-			prevChunk = time.Now()
-			last, still = now, time.Time{}
+			prevChunk, grew = time.Now(), time.Now()
+			last = now
 			// THE REPLY CANNOT GROW, SO WAITING BUYS NOTHING.
 			//
 			// The space window is a limit on how much enters the caller's context, so once
@@ -565,16 +564,23 @@ func (s *Server) awaitWindow(ctx context.Context, handle string, win termArgs, s
 			if win.BytesLimit > 0 && now-start >= int64(win.BytesLimit) {
 				return true
 			}
-		case now <= start:
-			// Nothing has been said yet. Silence before the first byte is not
-			// completion, it is a command that has not started talking; only the
-			// window can end this wait.
-		default:
-			if still.IsZero() {
-				still = time.Now()
-			} else if time.Since(still) >= quiet {
-				return false
+		} else if now > start && !grew.IsZero() && time.Since(grew) >= quiet {
+			// SILENCE AFTER BYTES, which is as close to "done" as a terminal gets. Before
+			// the first byte it is not an ending at all: a command that has not started
+			// talking looks exactly like one that said nothing.
+			return false
+		}
+		next := deadline
+		if !grew.IsZero() {
+			if q := grew.Add(quiet); q.Before(next) {
+				next = q
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }
@@ -632,16 +638,13 @@ func (s *Server) awaitExit(ctx context.Context, handle string, win termArgs, sta
 		return
 	}
 	deadline := time.Now().Add(limit)
-	ticker := time.NewTicker(ptyPoll)
-	defer ticker.Stop()
 	last := start
-	var still time.Time
+	// THE SAME TWO CLOCKS AS awaitWindow, with the pipe's shorter silence: a chunk
+	// arriving is noticed by the buffer's own signal, and "still for pipeQuiet" is a
+	// timer set from the chunk that started it.
+	var grew time.Time
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+		wake, _ := s.outputWake(handle)
 		cs, bad := s.requireShell(handle)
 		if bad != nil || cs.Info().Status != api.SessionRunning {
 			return
@@ -650,20 +653,25 @@ func (s *Server) awaitExit(ctx context.Context, handle string, win termArgs, sta
 		if !ok {
 			return
 		}
-		switch {
-		case now != last:
-			last, still = now, time.Time{}
-		case now <= start:
-			// Nothing said yet. Only the window can end this wait.
-		default:
-			if still.IsZero() {
-				still = time.Now()
-			} else if time.Since(still) >= pipeQuiet {
-				return
-			}
+		if now != last {
+			last, grew = now, time.Now()
+		} else if now > start && !grew.IsZero() && time.Since(grew) >= pipeQuiet {
+			return
 		}
 		if !time.Now().Before(deadline) {
 			return
+		}
+		next := deadline
+		if !grew.IsZero() {
+			if q := grew.Add(pipeQuiet); q.Before(next) {
+				next = q
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }

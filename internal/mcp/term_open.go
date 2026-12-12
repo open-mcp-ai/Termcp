@@ -211,23 +211,32 @@ func (s *Server) awaitShellReady(ctx context.Context, handle string, budget time
 	}
 	deadline := time.Now().Add(budget)
 	for {
+		// THE WAKE IS TAKEN BEFORE THE LOOK, or a chunk landing between them would be
+		// waited out until the budget expired (buffer.Wake states the ordering rule).
+		wake := src.Live.OutputChanges()
 		// THE SOURCE'S LENGTH, so the wait sees the byte as soon as the RECORD does.
-		// The buffer is a cache of the log and is behind it for a few microseconds per
-		// chunk; polling the cache made `open` occasionally answer "the shell has not
-		// spoken" about a shell whose output a `read` would have returned. And the
-		// number this waits on has to be the one `Content-Range` reports, or the two
-		// answers describe the same stream differently.
+		// The buffer is a cache of the log; the length it reports here is the larger of
+		// the two, so a wake from the cache cannot arrive before the RECORD has the byte
+		// shell_output.go writes the log first, and the log is what Content-Range counts.
 		if n, err := src.Len(); err == nil && n > 0 {
 			return true
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			return false
 		}
-		// TEN MILLISECONDS is a compromise on purpose: `ReadTerminalStream` would block
-		// until the bytes arrive, but it reads through a registered reader cursor, and
-		// creating one here would be state that exists for a wait. Polling a counter has
-		// no such cost.
-		time.Sleep(10 * time.Millisecond)
+		// THE SHELL SAYS SO ITSELF, rather than being asked every 10ms: its output buffer
+		// closes a channel on every write (buffer.Wake), which is the signal the wait
+		// wants and the one `read`'s cursor already uses. The previous version polled a
+		// counter instead, on the reasoning that a blocking read would need a registered
+		// reader cursor — true of ReadTerminalStream, but a wake channel is not a reader
+		// and costs no state.
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Until(deadline)):
+			return false
+		case <-wake:
+		}
 	}
 }
 

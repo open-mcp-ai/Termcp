@@ -206,12 +206,44 @@ type untilWatch struct {
 	echoText string
 	matched  bool
 	exitCode *int
+	// lastSize is the channel size the previous attempt already looked at.
+	//
+	// THE SAME BYTES CANNOT ANSWER DIFFERENTLY, and without this the wait asked
+	// anyway: every 20ms it re-read the identical window and re-ran the identical
+	// regex. A stalled stream (a command that is still running, a prompt that never
+	// comes) is exactly when a wait lasts longest, so the cost landed on the one
+	// case the wait exists for: a 660-second `--until prompt` spent 33,000 identical
+	// shell_output calls, and since every inner call logs, 66,000 log lines — a
+	// support report that looks like an infinite loop and is really one wait
+	// disbelieving its own answer. The stream is append-only, so an unchanged size
+	// means unchanged bytes: there is nothing to look at again.
+	lastSize int64
+	peeked   bool
 }
 
 // peekWindow bounds how much is fetched for one match attempt. A marker is a handful
 // of bytes, and the echo of a command can be long, so a sliding tail covers both
 // without re-reading a whole scrollback on every poll.
 const peekWindow = 4096
+
+// outputWake returns the channel that closes when this handle's stream changes.
+//
+// IT IS AN EVENT, NOT AN INTERVAL. The bytes arrive on a pipe this process reads, so
+// "has anything arrived" is a question the reader can be TOLD the answer to — and it
+// already is: the shell's output buffer closes a channel on every write, and the cursor
+// read has selected on it since before this wait existed (buffer.Wake). This wait asked
+// the same question by polling a size instead, which cost a timer wakeup per interval for
+// the whole caller's window and could only learn what the buffer was about to say anyway.
+//
+// NIL, FALSE means there is no signal to wait for: the channel is gone. A nil channel in a
+// select blocks forever, which is correct — the caller's own deadline ends that wait.
+func (s *Server) outputWake(handle string) (<-chan struct{}, bool) {
+	cs, bad := s.requireShell(handle)
+	if bad != nil {
+		return nil, false
+	}
+	return cs.OutputChanges(), true
+}
 
 // awaitUntil waits for the caller's evidence, bounded by the caller's window.
 //
@@ -222,8 +254,20 @@ func (s *Server) awaitUntil(ctx context.Context, handle string, win termArgs, st
 	limit := time.Duration(win.TimeoutSeconds * float64(time.Second))
 	// A ZERO WINDOW IS A SNAPSHOT, not a wait: `timeout: 0` already means "do not
 	// block" everywhere else, so it means the same here — look once, answer honestly.
-	deadline := time.Now().Add(limit)
+	deadline := time.Time{}
+	if limit > 0 {
+		deadline = time.Now().Add(limit)
+	}
 	for {
+		// THE WAKE IS TAKEN BEFORE THE LOOK, which is the only ordering that cannot lose
+		// a write: a look cannot see bytes written after it, and a wake captured after
+		// the write has already closed the channel this loop would wait on. Both sides
+		// of the race are covered — before the capture it is in the look, after it it
+		// closes the captured channel (buffer.Wake states the same rule for its readers).
+		wake, live := s.outputWake(handle)
+		if !live {
+			return false
+		}
 		if matched, ok := s.matchUntil(ctx, handle, start, w); ok && matched {
 			return true
 		}
@@ -233,7 +277,9 @@ func (s *Server) awaitUntil(ctx context.Context, handle string, win termArgs, st
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(ptyPoll):
+		case <-wake:
+		case <-time.After(time.Until(deadline)):
+			return false
 		}
 	}
 }
@@ -247,6 +293,10 @@ func (s *Server) matchUntil(ctx context.Context, handle string, start int64, w *
 	if !ok || now <= start {
 		return false, true
 	}
+	if w.peeked && now == w.lastSize {
+		return false, true
+	}
+	w.peeked, w.lastSize = true, now
 	// THE ECHO PASS READS FROM THE START, EVERY LATER PASS READS THE TAIL. The line
 	// the caller typed is at the start and only matters until its newline is seen;
 	// after that the interesting bytes are always the newest ones, so the fetch stays

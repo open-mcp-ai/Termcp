@@ -35,12 +35,14 @@ const ptyQuiet = 500 * time.Millisecond
 // that makes the common case slower is not one, so the learner is only trusted in
 // the direction the constant is known to be wrong.
 //
-// ptyQuietMin is that shortening's floor. It is deliberately above ptyPoll, the
-// interval the gaps are sampled at: a shell's start-up echo can arrive in bursts
-// 5-50ms apart, and a floor at the sampling resolution would mistake the pause
-// between two lines of a looping command for the end of its output. 250ms was
-// chosen against the commands that surfaced this — a PowerShell loop printing
-// every 200ms must still be reported Still-Running after a 1s window.
+// ptyQuietMin is that shortening's floor. Gaps are measured exactly now (the wait is
+// woken by each chunk, so a gap is the difference between two arrivals and not a
+// multiple of a poll interval), which removes the resolution argument the floor used
+// to rest on — but not the reason for it: a shell's start-up echo arrives in bursts
+// 5-50ms apart, and a floor near that would mistake the pause between two lines of a
+// looping command for the end of its output. 250ms was chosen against the commands
+// that surfaced this — a PowerShell loop printing every 200ms must still be reported
+// Still-Running after a 1s window.
 //
 // There is no safe floor for an arbitrary pty command: a terminal gives no
 // completion signal, so the threshold is always a bet that the stream is quiet
