@@ -1,4 +1,4 @@
-.PHONY: build build-api build-debug test test-linux test-stress clean dist sync-assets prepare-release check-release
+.PHONY: build build-api build-debug test test-linux test-stress crosscheck clean dist sync-assets prepare-release check-release
 
 # Plain `make` must keep meaning "build the release binary" (GNU make otherwise
 # picks the first target in the file as the default goal).
@@ -75,6 +75,27 @@ test:
 	# shared runner under -race is several times slower and a timeout there names no
 	# failing test.
 	go test ./... -count=1 -shuffle=on $(race_flag) -timeout 600s
+
+# THE PLATFORMS CI BUILDS, COMPILED HERE, because `go test` only compiles the one you
+# are sitting at.
+#
+# A shared backoff loop read `renameBackoff << attempt`, and that constant was an
+# untyped 0 on POSIX and a time.Duration on Windows. Both spellings were fine on their
+# own; the difference made `wait` an int on Linux, so `time.Sleep(wait)` stopped
+# compiling there — while the whole tree built, tested and ran green on the Windows
+# checkout that wrote it. The failure belongs to CI, which is where it was found, but
+# there is no reason to learn it from a red run several minutes in: `vet` type-checks
+# the test files too, so one command covers what the three jobs cover.
+#
+# It is `vet` and not `build` because build stops at the first package that fails and
+# says nothing about the tests; this reports every error on every platform at once.
+CROSS_GOOS ?= linux darwin windows
+crosscheck:
+	@set -e; for os in $(CROSS_GOOS); do \
+		printf '  %-8s ' "$$os"; \
+		if out=$$(GOOS=$$os CGO_ENABLED=0 go vet ./... 2>&1); then echo ok; \
+		else echo FAILED; echo "$$out"; exit 1; fi; \
+	done
 
 # Scheduling perturbation for the races -race cannot see (filesystem/lifecycle:
 # -cpu=1 interleaves teardown with background writers the way a loaded CI runner
