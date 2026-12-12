@@ -46,11 +46,14 @@ func TestScreenTopNamesTheFirstReturnedRow(t *testing.T) {
 	//
 	// THE SHELL REPAINTS ITS PROMPT WHILE THIS IS READ, and the two reads are two commands:
 	// `connect internal` opens the login shell, which redraws its prompt under the marker,
-	// and a redraw landing between the reads blanks a row the first one had - the mismatch
-	// is then about the repaint rather than about the coordinate this test is named for.
-	// Polling makes that a state instead of a coin flip: a Screen-Top that names the wrong
-	// row disagrees on every attempt, so the deadline only bounds how long a real failure
-	// takes to report.
+	// and a redraw landing between the reads blanks a row the first one had. What is
+	// compared is therefore the ROW Screen-Top NAMES, not the page's bytes: a page also
+	// carries the prompt below it, and on a themed shell that prompt paints in pieces, so
+	// two reads of the same page can differ in rows this test never asked about.
+	//
+	// Polling makes the remaining repaint race a state rather than a coin flip: a Screen-Top
+	// that names the wrong row disagrees on every attempt (its first row is blank, or is
+	// somebody else's), so the deadline only bounds how long a real failure takes to report.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		got := termText(t, s, map[string]any{"cmd": "read " + h + " --screen --tail 3", "timeout": 0})
@@ -65,7 +68,14 @@ func TestScreenTopNamesTheFirstReturnedRow(t *testing.T) {
 		}
 		again := termText(t, s, map[string]any{
 			"cmd": "read " + h + " --screen --top " + topStr + " --rows " + rowsStr, "timeout": 0})
-		if trim(body(got)) == trim(body(again)) {
+		first := func(b string) string {
+			lines := strings.Split(trim(b), "\n")
+			if len(lines) == 0 {
+				return ""
+			}
+			return strings.TrimSpace(lines[0])
+		}
+		if want, gotFirst := first(body(got)), first(body(again)); want != "" && want == gotFirst {
 			return
 		}
 		if time.Now().After(deadline) {

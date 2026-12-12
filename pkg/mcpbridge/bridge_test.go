@@ -367,7 +367,22 @@ func TestServerNotificationsReachClient(t *testing.T) {
 	h.send(initMessage)
 	h.waitFor(5*time.Second, hasID(1))
 
-	mcpSrv.NotifyAll(context.Background(), "notifications/files/updated", map[string]any{"uri": "test://watch"})
+	// THE NOTIFICATION NEEDS A LISTENER, NOT A CLOCK. A streamable session has nowhere to
+	// put an unsolicited frame until its GET stream is open, and the bridge opens that
+	// stream in its own goroutine after the initialize reply — so publishing once right
+	// after the reply is a race the frame loses, silently, on a loaded runner. NotifyAll
+	// reports how many sessions it reached, which is the state this test was waiting for.
+	pubDeadline := time.Now().Add(10 * time.Second)
+	for {
+		if n := mcpSrv.NotifyAll(context.Background(), "notifications/files/updated",
+			map[string]any{"uri": "test://watch"}); n > 0 {
+			break
+		}
+		if time.Now().After(pubDeadline) {
+			t.Fatal("the bridge never opened its listening stream")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	h.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 
 	var sawNotification, sawReply bool

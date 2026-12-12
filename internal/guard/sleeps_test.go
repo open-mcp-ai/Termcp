@@ -116,6 +116,12 @@ func TestTestWaitsAreStatesNotDurations(t *testing.T) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(name)))
+		if os.IsNotExist(err) {
+			// DELETED BUT NOT YET COMMITTED: git ls-files reads the index, and a file the
+			// worktree no longer has is not source to scan. Failing here would report a
+			// staging state as a wait-rule violation.
+			continue
+		}
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}

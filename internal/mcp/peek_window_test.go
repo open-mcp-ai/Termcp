@@ -58,17 +58,39 @@ func TestAFullWindowEndsTheWait(t *testing.T) {
 	// noisy command is a coin toss. The window filling is a fact about the RANGE: the span
 	// the reply covers is exactly the caller's byte_limit, which cannot happen by accident
 	// and does not depend on what the stream did in the microseconds after the read.
-	if !statusLineIs(got, "206") && !statusLineIs(got, "200") {
-		t.Fatalf("a reply about bytes has to say how it went:\n%s", got)
-	}
+	//
+	// AND THE WINDOW CAN FILL WITH THE PTY'S OWN ECHO, which renders to nothing: the line
+	// typed here is long, PowerShell repaints it while it is typed, and those bytes arrived
+	// before the command had run — 385 of them in 19ms on a loaded runner. The wait ended
+	// correctly (the reply could not grow), and the read then answered 204 because a window
+	// of pure control sequences has no text in it. That is the same fact in the reply's own
+	// headers — `bytes */T` with `Input-At` says T-Input-At bytes came past since the cursor
+	// — so both shapes are read the same way rather than the echo being waited out.
 	rng := regexp.MustCompile(`Content-Range: bytes (\d+)-(\d+)/(\d+)`).FindStringSubmatch(got)
-	if rng == nil {
-		t.Fatalf("a partial reply has to say which bytes it covered:\n%s", got)
-	}
-	lo, _ := strconv.Atoi(rng[1])
-	hi, _ := strconv.Atoi(rng[2])
-	if span := hi - lo + 1; span != 200 {
-		t.Fatalf("the window is the caller's 200 bytes and the reply covers %d (%s):\n%s", span, rng[0], got)
+	empty := regexp.MustCompile(`Content-Range: bytes \*/(\d+)`).FindStringSubmatch(got)
+	switch {
+	case rng != nil:
+		if !statusLineIs(got, "206") && !statusLineIs(got, "200") {
+			t.Fatalf("a reply that carries bytes has to say how it went:\n%s", got)
+		}
+		lo, _ := strconv.Atoi(rng[1])
+		hi, _ := strconv.Atoi(rng[2])
+		if span := hi - lo + 1; span != 200 {
+			t.Fatalf("the window is the caller's 200 bytes and the reply covers %d (%s):\n%s", span, rng[0], got)
+		}
+	case empty != nil && statusLineIs(got, "204"):
+		// The window filled and none of it was text. The reply names the bytes anyway.
+		total, _ := strconv.Atoi(empty[1])
+		inputAt := headerValueOr(got, "Input-At", "")
+		at, err := strconv.Atoi(inputAt)
+		if err != nil {
+			t.Fatalf("a 204 has to say where the window started (Input-At=%q):\n%s", inputAt, got)
+		}
+		if covered := total - at; covered < 200 {
+			t.Fatalf("the window is the caller's 200 bytes and %d came past the cursor:\n%s", covered, got)
+		}
+	default:
+		t.Fatalf("a reply about bytes has to say which bytes it covered:\n%s", got)
 	}
 	// THE WAIT HAS TO END ON THE WINDOW, NOT ON THE CLOCK, and that contrast is the whole
 	// assertion: finishing inside the caller's window is what tells the two apart. Tighter
