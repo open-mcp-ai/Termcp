@@ -306,6 +306,11 @@ function renderExtensionGrid(rows) {
     if (ext.targets && ext.targets.length) facts = facts.concat(ext.targets);
     return facts.some(function (v) { return v && String(v).toLowerCase().indexOf(extNeedle) >= 0; });
   });
+  /* Bucket by group, name order kept inside each bucket. With no grouped
+     extension this hands the same list back and the plate is laid out as before. */
+  if (typeof groupsArrange === 'function') {
+    list = groupsArrange('extension', list, function (ext) { return ext.name; });
+  }
   /* The column is permanent in the markup (.ext-on is on the frame from the
      start), so an empty list is laid out exactly like a full one and the empty
      state is where the first extension is created from — a panel that
@@ -357,6 +362,10 @@ function renderExtensionGrid(rows) {
        not it is already where it belongs, and a move can drop the focus the reader
        left on it. */
     var want = prev ? prev.nextSibling : grid.firstChild;
+    /* A group header is not a card's place: stepping over it is what keeps a
+       grouped plate from moving every card on every frame. The headers are put
+       back where they belong by groupsDecorate below. */
+    while (want && want.classList && want.classList.contains('group-header')) want = want.nextSibling;
     if (node !== want) grid.insertBefore(node, want);
     prev = node;
     draw[name] = true;
@@ -369,6 +378,9 @@ function renderExtensionGrid(rows) {
     if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
     delete _extCards[name];
   });
+  if (typeof groupsDecorate === 'function') {
+    groupsDecorate(grid, 'extension', '.ext-card', 'data-ext-name');
+  }
   /* THE PLATE'S WORDS ARE ITS EMPTY STATE, so they go the moment a card exists —
      the same rule the archive applies to its own sentence. The element stays in
      the DOM (it is part of the plate) and is toggled, never re-created: a node
@@ -876,6 +888,12 @@ onLangChange(function () {
   if (_extRows) renderExtensionGrid(_extRows);
   extRepaintWindows();
 });
+
+/* Groups arrive on their own request, after the first frame as often as before
+   it, so the plate repaints from the rows it already holds when they change. */
+if (typeof onGroupsChange === 'function') {
+  onGroupsChange(function () { if (_extRows) renderExtensionGrid(_extRows); });
+}
 
 /* ---- One card per extension: a window, and the configuration behind it --------
  * A card click opens the extension's card — its status — as a window, the kind a

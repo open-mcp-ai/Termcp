@@ -2458,3 +2458,46 @@
   .drawer-close { width: 28px; height: 52px; }
   .workspace-sessions .conn-tile.sess-tile { width: 132px; padding: 9px 6px 7px; }
 }
+
+/* ---- Group headers (groups.js) ----------------------------------------------
+   A header is a SIBLING of the rows it titles, in all three lists: extension
+   cards, host cards and archive rows. Nothing is nested, so every rule the grids
+   already have keeps selecting what it selected, and a list with no groups has no
+   header in it at all.
+
+   `width: 100%` and no flex-basis is what lets one rule serve three containers.
+   In the two wrapping card grids a full-width item takes a line to itself, which
+   is the break between buckets; in the archive's column it is simply the row's
+   width. `flex: 0 0 100%` would be right for the first two and wrong for the
+   third, where the main axis is vertical and 100% would mean the column's height. */
+.group-header {
+  flex: 0 0 auto; width: 100%; min-width: 0;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font: 600 .7rem/1.4 var(--font-mono); letter-spacing: .04em;
+  cursor: pointer; user-select: none;
+  transition: background .12s ease, color .12s ease;
+}
+.group-header:hover { background: var(--bg-card-hover); color: var(--text-primary); }
+.group-header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The same chevron the column triggers use: down while open, turned to point at
+   the name while folded. */
+.group-header-caret { flex: 0 0 auto; display: inline-flex; transition: transform .12s ease; }
+.group-header[aria-expanded="false"] .group-header-caret { transform: rotate(-90deg); }
+.group-header-name {
+  flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* The leftovers are not a group somebody named, and the header says so. */
+.group-header.is-ungrouped .group-header-name { font-weight: 400; font-style: italic; }
+.group-header-count {
+  flex: 0 0 auto; margin-left: auto; padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-faint); font-weight: 400; font-variant-numeric: tabular-nums;
+}
+/* A folded group's rows. Scoped to the grids' children because the page has no
+   general `.hidden` rule, and `!important` because the rows set their own
+   `display` (the archive row is a flex box) at a specificity a theme may raise. */
+.conn-grid > .hidden { display: none !important; }

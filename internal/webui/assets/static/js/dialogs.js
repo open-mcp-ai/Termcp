@@ -359,6 +359,8 @@ function focusNodeCard(name) {
     if (cards[i].getAttribute('data-conn-name') === name) { card = cards[i]; break; }
   }
   if (!card) return;
+  /* A card inside a folded group has no box to scroll to. */
+  if (typeof groupsReveal === 'function') groupsReveal(card);
   card.classList.add('node-focus');
   if (typeof card.scrollIntoView === 'function') {
     try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { card.scrollIntoView(false); }
@@ -429,7 +431,12 @@ function renderConnGrid(connections, bannerMsg) {
   var connNeedle = gridSearchNeedle(grid);
   grid.innerHTML = '';
   renderNodeRail(connections);
-  (connections || []).sort(function(a, b) {
+  /* Bucketed by group after the column's own sort and filter, so each bucket
+     keeps that order. With no grouped host the list comes back as it went in. */
+  var arrange = (typeof groupsArrange === 'function')
+    ? function (list) { return groupsArrange('host', list, function (c) { return c.name; }); }
+    : function (list) { return list; };
+  arrange((connections || []).sort(function(a, b) {
     if (a.kind === 'internal') return -1;
     if (b.kind === 'internal') return 1;
     return (a.name || '').localeCompare(b.name || '');
@@ -440,7 +447,7 @@ function renderConnGrid(connections, bannerMsg) {
     if (!connNeedle) return true;
     return [c.name, nodeProtocol(c), nodeAddress(c), c.kind]
       .some(function (v) { return v && String(v).toLowerCase().indexOf(connNeedle) >= 0; });
-  }).forEach(function (c) {
+  })).forEach(function (c) {
     var tile = document.createElement('div');
     var info = nodeSessionInfo(c.name);
     var isInternal = c.kind === 'internal';
@@ -620,6 +627,9 @@ function renderConnGrid(connections, bannerMsg) {
     empty.className = 'sess-plate-empty';
     empty.textContent = t('nethub.empty');
     grid.appendChild(empty);
+  }
+  if (typeof groupsDecorate === 'function') {
+    groupsDecorate(grid, 'host', '.conn-tile[data-conn-name]', 'data-conn-name');
   }
 
   /* The "Add Host" control is not part of this list any more: it is a fixed
@@ -866,3 +876,11 @@ onLangChange(function () { renderConnGrid(window._lastConnections || [], connBan
  * the answer was already here, and asking the server again only added a frame in
  * which the eye and the list disagreed. */
 onMaskChange(function () { renderConnGrid(window._lastConnections || [], connBannerText()); });
+
+/* Groups arrive on their own request; the column repaints from the hosts it
+   already holds. Before the first host list there is nothing to regroup. */
+if (typeof onGroupsChange === 'function') {
+  onGroupsChange(function () {
+    if (window._lastConnections) renderConnGrid(window._lastConnections, connBannerText());
+  });
+}

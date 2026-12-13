@@ -867,6 +867,12 @@ function renderArchiveRows(region, all) {
      frame — a ledger whose rows move under the pointer is not a ledger. Sorted by
      the moment each session ended, newest first. */
   rows.sort(compareArchiveRows);
+  /* Bucketed by group AFTER the sort, so each bucket is still newest-first. Keyed
+     by session id, which is what a session group's members are. With no grouped
+     session the ledger comes back in the order it went in. */
+  if (typeof groupsArrange === 'function') {
+    rows = groupsArrange('session', rows, function (s) { return s.id; });
+  }
   if (rows.length === 0) {
     /* An empty archive says what it holds rather than showing a blank strip: the
        column is collapsed by default, so the one time it is opened with nothing
@@ -1014,6 +1020,11 @@ function renderArchiveRows(region, all) {
     });
     grid.appendChild(row);
   });
+  /* Before the rail is counted and the ticks are repainted: a folded row is
+     still a row, still counted and still selectable, only not laid out. */
+  if (typeof groupsDecorate === 'function') {
+    groupsDecorate(grid, 'session', '.archive-row', 'data-sid');
+  }
   /* The rail's count is refreshed here rather than left to the observer that
      watches this grid: an observer fires on a later task, so the number would
      lag the list by a frame — visible as a rail that still reads the previous
@@ -1403,4 +1414,14 @@ function syncWindowTabs(win, shells) {
 
 /* Language switch: re-render the tiles from the snapshot in memory (no request). */
 onLangChange(function () { renderSessionGrid(''); });
+
+/* Groups arrive on their own request. Only the ledger is redrawn, not
+   renderSessionGrid: that also rewrites the session banner, and a group refresh
+   must not clear a "reconnecting" notice someone is reading. */
+if (typeof onGroupsChange === 'function') {
+  onGroupsChange(function () {
+    var all = sessionsWithPending();
+    _sessionRegions.forEach(function (region) { renderArchiveRows(region, all); });
+  });
+}
 
