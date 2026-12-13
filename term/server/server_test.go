@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,47 @@ func post(t *testing.T, ts *httptest.Server, body string) (int, map[string]any, 
 		t.Fatalf("decode %q: %v", body, err)
 	}
 	return resp.StatusCode, out, resp.Header.Get("X-Termcp-Text")
+}
+
+func TestWriteEnvelopeTextHeaderLimit(t *testing.T) {
+	const limit = 4096
+	reply := envelope.Reply{Slots: []envelope.Slot{{Code: 200, Headers: map[string]string{"Path": "input a1f3:1 "}, Body: "ok"}}}
+	padding := strings.Repeat("A", limit-len(server.EscapeHeader(reply.Text())))
+	// Place the first byte of an escape or rune at the very end of the preview.
+	prefix, _, _ := strings.Cut(server.EscapeHeader(reply.Text()), `\n\nok`)
+	boundary := strings.Repeat("A", limit-len(prefix)-1)
+	for _, tc := range []struct {
+		name, input string
+		wantLength  int
+	}{
+		{"small", "hi", 0},
+		{"exact", padding, 0},
+		{"large", strings.Repeat("A", 100<<10), limit},
+		{"escape", boundary + "\n", limit - 1},
+		{"utf8", boundary + "\u754c", limit - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "input a1f3:1 " + tc.input
+			reply.Slots[0].Headers["Path"] = path
+			full := server.EscapeHeader(reply.Text())
+			rec := httptest.NewRecorder()
+			server.WriteEnvelope(rec, http.StatusOK, reply)
+			h := rec.Result().Header
+			text := h.Get("X-Termcp-Text")
+			if tc.wantLength == 0 {
+				if text != full || h.Get("X-Termcp-Truncated") != "" || h.Get("X-Termcp-Text-Length") != "" {
+					t.Error("short reply changed or marked truncated")
+				}
+			} else if len(text) != tc.wantLength || !strings.HasPrefix(full, text) ||
+				h.Get("X-Termcp-Truncated") != "true" || h.Get("X-Termcp-Text-Length") != strconv.Itoa(len(full)) {
+				t.Errorf("preview length %d, truncated %q, full length %q (want %d)", len(text), h.Get("X-Termcp-Truncated"), h.Get("X-Termcp-Text-Length"), len(full))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["Path"] != path || body["body"] != "ok" {
+				t.Fatalf("JSON did not preserve the full input and body (decode error: %v)", err)
+			}
+		})
+	}
 }
 
 // The claim the whole extraction rests on: a Handler and a Grammar are enough.
