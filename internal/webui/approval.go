@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -81,8 +80,7 @@ func (h *Handler) handleSessionApproval(w http.ResponseWriter, r *http.Request) 
 
 	case http.MethodPatch:
 		var body approvalModeBody
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		if !decodeJSONBody(w, r, &body, maxJSONBody) {
 			return
 		}
 		if !body.Enabled {
@@ -199,8 +197,8 @@ func (h *Handler) handleApprovalDecision(w http.ResponseWriter, r *http.Request)
 	var body approvalDecisionBody
 	// An empty body is fine: a decision is the click itself, and a rejection
 	// without a reason is still a decision.
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+	if r.Body != nil && r.Body != http.NoBody && !decodeJSONBody(w, r, &body, maxJSONBody) {
+		return
 	}
 
 	q, sess := h.queueForApproval(id)

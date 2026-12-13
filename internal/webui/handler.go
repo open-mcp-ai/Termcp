@@ -141,7 +141,7 @@ type Handler struct {
 
 // Register mounts /api/... and / (HTML/CSS/JS via embed.FS + http.FileServer).
 // Call after MCP routes (/sse, /message) so those paths are not shadowed.
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(root *http.ServeMux) {
 	if h.Sessions != nil {
 		h.Sessions.SetSessionListListener(h.sessionHub().broadcast)
 		// Approval transitions are pushed as payloads (unlike the list hub's
@@ -189,6 +189,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		h.Extensions.Store().AddOnChange(moved)
 		h.Extensions.SetOnChange(moved)
 	}
+	mux := http.NewServeMux()
+	root.Handle("/api/", noStoreAPI(mux))
 	// Build metadata
 	mux.HandleFunc("GET /api/version", h.handleVersion)
 	// Who is attached to this instance: MCP clients and Web UI tabs. Not the SSH
@@ -337,7 +339,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/files/mkdir", h.handleMakeDir)
 
 	if uiEmbedded {
-		mux.Handle("/", embeddedStaticServer())
+		root.Handle("/", embeddedStaticServer())
 	} else {
 		// Pure-API build (go build -tags no_webui): the browser UI is neither
 		// embedded nor routed. The one agent document stays on its own path;
@@ -345,8 +347,27 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		// a document any more — `help ext` carries it, and a guide the tool can
 		// reach cannot go stale against the tool it describes.
 		docs := embeddedStaticServer()
-		mux.Handle("/api.md", docs)
+		root.Handle("/api.md", docs)
 	}
+}
+
+// Mounted only on /api/. Static assets keep their own cache policy.
+func noStoreAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+const maxJSONBody = 1 << 20
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 func atoiDefault(s string, def int) int {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,16 @@ func immediateExitCommand() (string, []string) {
 // removal.
 func startReconciler(t *testing.T) *Reconciler {
 	t.Helper()
+	r := newStoppedTestReconciler(t)
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Stop() })
+	return r
+}
+
+func newStoppedTestReconciler(t *testing.T) *Reconciler {
+	t.Helper()
 	srv := sshserver.New()
 	// The in-process MCP bridge is what an extension with a url runs on its
 	// channel (production registers it at startup, see main.go), so every test
@@ -59,12 +71,69 @@ func startReconciler(t *testing.T) *Reconciler {
 		}
 		srv.Stop()
 	})
-	r := NewReconciler(NewStore(dir), sessMgr, msgMgr, sshconfig.NewStore(dir), forward.NewForwardManager())
-	if err := r.Start(t.Context()); err != nil {
-		t.Fatal(err)
+	return NewReconciler(NewStore(dir), sessMgr, msgMgr, sshconfig.NewStore(dir), forward.NewForwardManager())
+}
+
+func TestStartProbeCASRetry(t *testing.T) {
+	// Keep the background walk out of the race between the two explicit asks.
+	r := newStoppedTestReconciler(t)
+	ext := Extension{}
+	ext.Name, ext.Target, ext.Command = "worker", "internal", testShellCommand()
+	mustSave(t, r.store, &ext)
+	st := r.stateFor(ext.Name, ext.Target)
+	st.setRun(t.Context())
+	st.setGroup(groupKey(&ext))
+	r.group(groupKey(&ext), &ext)
+	var arrivals atomic.Int32
+	ready := make(chan struct{})
+	st.beforeCAS = func(d *extStateData) {
+		if d.status == StatusProbing && arrivals.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Error("probe contenders did not both reach CAS")
+		}
 	}
-	t.Cleanup(func() { r.Stop() })
-	return r
+	var starts atomic.Int32
+	r.SetOnChange(func(string) {
+		if st.load().status == StatusProbing {
+			starts.Add(1)
+		}
+	})
+	var callers sync.WaitGroup
+	for range 2 {
+		callers.Go(func() { r.startProbe(t.Context(), ext.Name, ext.Target) })
+	}
+	callers.Wait()
+	r.probes.Wait()
+	if starts.Load() != 1 {
+		t.Errorf("probe starts = %d, want 1", starts.Load())
+	}
+	sess := r.sessMgr.Get(st.sessionOf())
+	if sess == nil || len(sess.ListChildShells()) != 1 {
+		t.Fatalf("want one child shell, status=%s failures=%v", st.load().status, st.load().failures)
+	}
+}
+
+func TestReapDueCASRetryAfterRenew(t *testing.T) {
+	st := &extState{}
+	st.addExtra("session", "shell", "worker", "fp")
+	st.update(func(d *extStateData) {
+		d.extra = stampUse(d.extra, func(extraChannel) bool { return true }, time.Now().Add(-time.Hour))
+	})
+	renewed := false
+	st.beforeCAS = func(d *extStateData) {
+		// Publish the renewal after selection but before removal commits.
+		if !renewed && d.closedShellID == "shell" {
+			renewed = st.renew("shell")
+		}
+	}
+	r := &Reconciler{}
+	if n := r.reapDue("worker", st, time.Minute); n != 0 || !renewed || st.instanceCount() != 1 || !st.load().closedAt.IsZero() {
+		t.Fatalf("reaped=%d renewed=%v remaining=%v closed=%v", n, renewed, st.extraShells(), st.load().closedAt)
+	}
 }
 
 // wantExtension asks for an on-demand extension, which is what any caller does

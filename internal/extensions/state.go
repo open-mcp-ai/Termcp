@@ -25,7 +25,8 @@ type extState struct {
 	extName string
 	target  string
 
-	data atomic.Pointer[extStateData]
+	data      atomic.Pointer[extStateData]
+	beforeCAS func(*extStateData) // Test barrier, set before sharing the state.
 
 	// asked records that a reconcile has been requested for this state, so the first
 	// reader of a template nobody has looked at can ask for one exactly once.
@@ -162,15 +163,29 @@ func (st *extState) load() *extStateData {
 // update publishes a new record built from the current one. Slices are copied on
 // append by the caller: a snapshot that was handed out must never change.
 func (st *extState) update(fn func(d *extStateData)) {
+	st.updateClaim(func(d *extStateData) bool {
+		fn(d)
+		return true
+	})
+}
+
+// updateClaim retries fn on a fresh snapshot after a lost CAS. Returning false
+// abandons the update. Rebuild any captured outputs on each attempt.
+func (st *extState) updateClaim(fn func(d *extStateData) bool) bool {
 	for {
 		cur := st.data.Load()
 		var next extStateData
 		if cur != nil {
 			next = *cur
 		}
-		fn(&next)
+		if !fn(&next) {
+			return false
+		}
+		if st.beforeCAS != nil {
+			st.beforeCAS(&next)
+		}
 		if st.data.CompareAndSwap(cur, &next) {
-			return
+			return true
 		}
 	}
 }
@@ -256,16 +271,14 @@ func (st *extState) recordClosed(sessionID, shellID, reason string) {
 // this extension's.
 func (st *extState) renewSession(sessionID string) bool {
 	now := time.Now()
-	matched := false
-	st.update(func(d *extStateData) {
+	return st.updateClaim(func(d *extStateData) bool {
 		if d.sessionID != sessionID && !anyInstanceOn(d, sessionID) {
-			return
+			return false
 		}
-		matched = true
 		d.lastUse = now
 		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.sessionID == sessionID }, now)
+		return true
 	})
-	return matched
 }
 
 // changed reports whether the template differs from the one this extension was
@@ -450,6 +463,7 @@ func (st *extState) addExtra(sessionID, shellID, label, fp string) {
 func (st *extState) dropInstancesOnSession(sessionID string) []string {
 	var dropped []string
 	st.update(func(d *extStateData) {
+		dropped = nil
 		kept := make([]extraChannel, 0, len(d.extra))
 		for _, ex := range d.extra {
 			if ex.sessionID == sessionID {
@@ -472,8 +486,7 @@ func (st *extState) dropInstancesOnSession(sessionID string) []string {
 // (dogfood on #183).
 func (st *extState) renew(shellID string) bool {
 	now := time.Now()
-	matched := false
-	st.update(func(d *extStateData) {
+	return st.updateClaim(func(d *extStateData) bool {
 		found := false
 		for _, ex := range d.extra {
 			if ex.shellID == shellID {
@@ -482,13 +495,12 @@ func (st *extState) renew(shellID string) bool {
 			}
 		}
 		if !found {
-			return
+			return false
 		}
 		d.extra = stampUse(d.extra, func(ex extraChannel) bool { return ex.shellID == shellID }, now)
 		d.lastUse = now
-		matched = true
+		return true
 	})
-	return matched
 }
 
 // stampUse returns the instances with the matching ones stamped, as a NEW slice.
@@ -512,20 +524,18 @@ func stampUse(src []extraChannel, keep func(extraChannel) bool, now time.Time) [
 
 // dropExtra forgets one instance and reports whether it had it.
 func (st *extState) dropExtra(shellID string) bool {
-	found := false
-	st.update(func(d *extStateData) {
+	return st.updateClaim(func(d *extStateData) bool {
 		for i, ex := range d.extra {
 			if ex.shellID == shellID {
 				next := make([]extraChannel, 0, len(d.extra)-1)
 				next = append(next, d.extra[:i]...)
 				next = append(next, d.extra[i+1:]...)
 				d.extra = next
-				found = true
-				return
+				return true
 			}
 		}
+		return false
 	})
-	return found
 }
 
 // dueExtras removes and returns the instances whose silence has run out, and
@@ -549,6 +559,7 @@ func (st *extState) dueExtras(limit time.Duration, reason string) []string {
 	now := time.Now()
 	var due []string
 	st.update(func(d *extStateData) {
+		due = nil
 		kept := make([]extraChannel, 0, len(d.extra))
 		for _, ex := range d.extra {
 			// A channel-less instance is the connection, and the connection is kept for
@@ -616,8 +627,7 @@ func instanceCount(d *extStateData) int {
 // belongs to the channel, so it is written together with the removal that makes it
 // news.
 func (st *extState) retireExtra(sessionID, shellID, reason string) bool {
-	found := false
-	st.update(func(d *extStateData) {
+	return st.updateClaim(func(d *extStateData) bool {
 		idx := -1
 		for i, ex := range d.extra {
 			if ex.shellID == shellID {
@@ -626,9 +636,8 @@ func (st *extState) retireExtra(sessionID, shellID, reason string) bool {
 			}
 		}
 		if idx < 0 {
-			return
+			return false
 		}
-		found = true
 		next := make([]extraChannel, 0, len(d.extra)-1)
 		next = append(next, d.extra[:idx]...)
 		next = append(next, d.extra[idx+1:]...)
@@ -638,8 +647,8 @@ func (st *extState) retireExtra(sessionID, shellID, reason string) bool {
 		d.closedSessionID, d.closedShellID, d.closedReason = sessionID, shellID, reason
 		d.status = StatusUnavailable
 		settle(d)
+		return true
 	})
-	return found
 }
 
 // settleLocked applies the runtime-status rule to the instances that are left and
@@ -763,6 +772,7 @@ type channelRun struct {
 func (st *extState) setSideRuns(runs []channelRun) []string {
 	var stale []string
 	st.update(func(d *extStateData) {
+		stale = nil
 		for _, old := range d.sideRuns {
 			keep := false
 			for _, n := range runs {
@@ -810,15 +820,13 @@ func (st *extState) sideShell(name string) string {
 // detachFrom forgets the attachment when it is the one named, and reports whether
 // it was.
 func (st *extState) detachFrom(sessionID string) bool {
-	matched := false
-	st.update(func(d *extStateData) {
+	return st.updateClaim(func(d *extStateData) bool {
 		if d.sessionID != sessionID {
-			return
+			return false
 		}
-		matched = true
 		d.sessionID, d.shellID, d.forwards = "", "", nil
+		return true
 	})
-	return matched
 }
 
 // mark sets the status, and counts a recovery when one happens (issue #325).
@@ -862,6 +870,7 @@ func (st *extState) scheduleBackoff() (time.Duration, bool) {
 	var step time.Duration
 	ok := false
 	st.update(func(d *extStateData) {
+		step, ok = 0, false
 		if d.consecutive > maxAutoRetries {
 			d.autoRetry = false
 			d.readyAt = time.Time{}

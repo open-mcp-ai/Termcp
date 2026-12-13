@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,8 +69,7 @@ func (h *Handler) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		LocalHost  string `json:"local_host"` // -R: what the target listens on
 		LocalPort  int    `json:"local_port"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+	if !decodeJSONBody(w, r, &req, maxJSONBody) {
 		return
 	}
 
