@@ -79,7 +79,7 @@ func TestSoakChannelAndForwardChurn(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			cmd := fmt.Sprintf("open %s forward --local-port 0 --remote-host 127.0.0.1 --remote-port 22", sid)
+			cmd := fmt.Sprintf("open %s forward --remote-host 127.0.0.1 --remote-port 22", sid)
 			out := termText(t, s, map[string]any{"cmd": cmd})
 			if !strings.HasPrefix(out, "TERM/1 2") {
 				errCh <- fmt.Errorf("open forward %d: %s", idx, out)

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -314,13 +315,25 @@ func TestSession_ResizePty(t *testing.T) {
 	}
 	defer s.Terminate(true, 0)
 
-	if err := s.PrimaryShell().ResizePty(50, 120); err != nil {
+	if err := s.PrimaryShell().ResizePty(40, 120); err != nil {
 		t.Fatalf("ResizePty failed: %v", err)
 	}
 
 	info := s.PrimaryShell().Info()
-	if info.Rows != 50 || info.Cols != 120 {
-		t.Fatalf("expected 50x120, got %dx%d", info.Rows, info.Cols)
+	if info.Rows != 40 || info.Cols != 120 {
+		t.Fatalf("expected 40x120, got %dx%d", info.Rows, info.Cols)
+	}
+	sizes := [][2]int{{0, 80}, {-1, 80}, {80, 0}, {100000, 100000}, {40, 4097}, {4097, 80}}
+	if large, err := strconv.Atoi("4294967320"); err == nil {
+		sizes = append(sizes, [2]int{large, 80})
+	}
+	for _, size := range sizes {
+		if err := s.PrimaryShell().ResizePty(size[0], size[1]); err == nil {
+			t.Errorf("accepted invalid size %v", size)
+		}
+		if after := s.PrimaryShell().Info(); after.Rows != info.Rows || after.Cols != info.Cols {
+			t.Fatalf("rejected size %v changed dimensions to %dx%d", size, after.Rows, after.Cols)
+		}
 	}
 }
 

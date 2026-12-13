@@ -265,8 +265,8 @@ func TestEveryForwardDirectionIsReachable(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	for _, tc := range []struct{ flag, body string }{
-		{"", "--local-port 0 --remote-host 127.0.0.1 --remote-port 22"},
-		{"--dynamic", "--local-port 0"},
+		{"", "--remote-host 127.0.0.1 --remote-port 22"},
+		{"--dynamic", ""},
 		// A remote forward binds the port on the TARGET, so 0 ("any free port") is
 		// rejected there — the caller has to pick the number it wants published. That
 		// number cannot be a constant: the suite runs shuffled, in parallel, on a runner
@@ -303,7 +303,7 @@ func TestForwardIsAddressedTheSameWayEverywhere(t *testing.T) {
 	sid := strings.SplitN(h, ":", 2)[0]
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --local-port 0 --remote-host 127.0.0.1 --remote-port 22"})
+	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --remote-host 127.0.0.1 --remote-port 22"})
 	id := ""
 	for _, line := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(line, "forward_id:"); ok {
@@ -393,7 +393,7 @@ func TestCloseWithAForwardIDDoesNotTerminateTheSession(t *testing.T) {
 	sid := strings.SplitN(h, ":", 2)[0]
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
-	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --local-port 0 --remote-host 127.0.0.1 --remote-port 22"})
+	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --remote-host 127.0.0.1 --remote-port 22"})
 	id := ""
 	for _, line := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(line, "forward_id:"); ok {

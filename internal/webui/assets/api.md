@@ -1093,7 +1093,7 @@ Bidirectional real-time channel.
 | `watch_add` | `id` | Subscribe to terminal output and request a `watch_ready` acknowledgement |
 | `watch_remove` | `id` | Unsubscribe |
 | `input` | `id`, `d`(string), `nl` | Send keystrokes (dropped for a session in review mode — see §11) |
-| `resize` | `id`, `rows`, `cols` | Change PTY size |
+| `resize` | `id`, `rows`, `cols` | Change PTY size (1-4096 per dimension) |
 
 **Server → Client:**
 
@@ -1428,7 +1428,8 @@ never as a raw byte, so a reviewer reads `Ctrl+C` instead of an invisible
 
 Resize a shell's PTY window (path id is **shell_id**). TUI programs re-layout on the
 next redraw. Only a `pty` shell has a window to resize: a `pipe` shell has no TTY and
-the request is rejected with `409`.
+the request is rejected with `409`. Both `rows` and `cols` must be integers from
+1 to 4096. Invalid dimensions return `400` and leave the size unchanged.
 
 ```
 Request:  { "rows": 40, "cols": 120 }
@@ -2771,6 +2772,21 @@ A FRAME IS EXEMPT FROM THE WINDOW, because half a frame is not a smaller answer:
 | `vars` | Named values for `$NAME` in `cmd`. The same mechanism as `args` under another spelling — the position decides the insertion, never which table named the value — so a `$NAME` that is the whole payload and a `$1` that is the whole payload behave identically, INCLUDING the value rule: **a string is sent verbatim, every other JSON value as its compact JSON text**, so a frame can be `vars: {"F": {"jsonrpc":"2.0"}}` as well as `args: {"F": {…}}`. Prefer `args` for a frame when the call is a peer call: that is the spelling the pages and the practice list use, and one shape for one job is easier to get right than two. Every name must be referenced by cmd: an unused entry is refused before anything runs, and so is a `$NAME` this table does not define. **These values ARE recorded in the server log**, which is what makes the log a faithful record of the call: a value that must not be written down belongs in `secrets` instead |
 | `secrets` | Named values for `$NAME` in `cmd`, expanded exactly like `vars` and refused on the same rules (unused names, undefined names, one name in both tables). The ONE difference is the record: the server log names which secrets were passed and never writes their values, and a reply echoes the reference `$NAME` rather than the value — while `vars` is logged and echoed verbatim. That is the whole mechanism — there is no pattern matching and no guessing, because a redactor that recognises `-p` and misses `--password` is worse than none: it reports safety it does not have. So a caller that does not want a value on disk says so by where it puts it. Note that a secret expanded into a command line is still echoed back by the remote shell, and that echo is the channel's own transcript — the terminal cannot be asked to hide what it printed |
 <!-- END termdoc: args -->
+
+Numeric arguments inside `cmd` use inclusive integer ranges. Omit an optional
+argument for its default. Out-of-range values return `400`.
+
+| Directive | Argument | Range | Default |
+| --- | --- | --- | --- |
+| Directory read | `--limit` | 1-10000 | 200 entries |
+| Directory read | `--depth` | 1-10 | 1 level for listings, 5 for searches |
+| File search | `--grep-limit` | 1-5000 | 200 matches |
+| File search | `--context` | 0-20 | 0 lines per side |
+| `notify` | `--for` (`duration_seconds`) | 1-86400 | 10 seconds, or `--sticky` until dismissed |
+| PTY creation and `resize` | `rows`, `cols` | 1-4096 each | 24 by 80 on creation. `resize` requires both |
+| Host creation and edits | `--port`, `--jump-port` | 1-65535 | 22 on creation |
+| Host creation and edits | `--dial-timeout-seconds` | 1-600 | 30 seconds on creation. The handler applies the same range to `jump_dial_timeout_seconds` |
+| `open` forward | `--local-port`, `--remote-port` | 1-65535 | Omit `--local-port` for a free local or dynamic listener. Remote forwarding requires both ports |
 
 The window parameters are identical to the tool's, with the same names and the
 same defaults — they bound what comes back, never what the command does.

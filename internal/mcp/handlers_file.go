@@ -54,6 +54,27 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 		return toolError(CodeInvalidArgument, "%s", "session_id required"), nil
 	}
 
+	limit, err := boundedInt(args, argBound{"limit", 200, 1, 10000})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
+	// A listing shows one level. A search walks a tree by default.
+	defaultDepth := 1
+	if getString(args, "pattern", "") != "" || getString(args, "name", "") != "" {
+		defaultDepth = 5
+	}
+	depth, err := boundedInt(args, argBound{"depth", defaultDepth, 1, 10})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
+	contextLines, err := boundedInt(args, argBound{"context", 0, 0, maxSearchContext})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
+	grepLimit, err := boundedInt(args, argBound{"grep_limit", 200, 1, maxSearchMatches})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 	sftpCli, releaseTransport, bad := s.sftpClientContext(ctx, sessionID)
 	if bad != nil {
 		return bad, nil
@@ -98,7 +119,7 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 	// answer shape this project refuses to ship. It now means the same thing on a file as
 	// on a directory — match the lines, render `path:line:text` — and `--name` answers the
 	// other question, "which paths are called this".
-	if slot, searched := s.fileSearch(ctx, sftpCli, args, sessionID, remotePath, charset, mode); searched {
+	if slot, searched := s.fileSearch(ctx, sftpCli, args, sessionID, remotePath, charset, mode, limit, depth, contextLines, grepLimit); searched {
 		return slot, nil
 	}
 
@@ -114,8 +135,8 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 		// a repository with a checked-in dependency tree does not arrive whole.
 		if errors.Is(err, filesftp.ErrIsDirectory) {
 			// ONE LEVEL BY DEFAULT, because "what is in this directory" is the question a
-			// listing answers; a SEARCH is the one that walks (see searchDepth).
-			listing, lerr := sftpCli.ListDir(remotePath, dirLimit(args), dirDepth(args))
+			// listing answers; a SEARCH is the one that walks.
+			listing, lerr := sftpCli.ListDir(remotePath, limit, depth)
 			if lerr != nil {
 				return fileErr(lerr, remotePath), nil
 			}
@@ -136,7 +157,7 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 // to go. Silently ignoring the mode would answer the search and drop the mode, which is the
 // failure this function exists to end.
 func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[string]any,
-	sessionID, remotePath, charset, mode string) (*mcp.CallToolResult, bool) {
+	sessionID, remotePath, charset, mode string, limit, depth, contextLines, grepLimit int) (*mcp.CallToolResult, bool) {
 	pattern := getString(args, "pattern", "")
 	nameGlob := getString(args, "name", "")
 	fileGlob := getString(args, "glob", "")
@@ -158,7 +179,7 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 		// `--glob`/`--context` WITHOUT a question are refused too: they select what to
 		// search, and there is nothing to select for. Accepting them here would repeat
 		// the exact bug this change fixes, one flag over.
-		if fileGlob != "" || int(getFloat64(args, "context", 0)) > 0 || int(getFloat64(args, "grep_limit", 0)) > 0 {
+		if _, hasLimit := args["grep_limit"]; fileGlob != "" || contextLines > 0 || hasLimit {
 			return toolError(CodeInvalidArgument, "%s",
 				"`--glob`, `--context` and `--grep-limit` select or shape a SEARCH, and this call names neither: "+
 					"add `--grep RE` to search contents, or `--name GLOB` to search paths. Without one they would "+
@@ -176,7 +197,7 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 		return fileErr(statErr, remotePath), true
 	}
 	f, bad := parseFileSearch(pattern, nameGlob, fileGlob,
-		int(getFloat64(args, "context", 0)), int(getFloat64(args, "grep_limit", 0)), !info.IsDir)
+		contextLines, grepLimit, !info.IsDir)
 	if bad != nil {
 		return bad, true
 	}
@@ -186,7 +207,7 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 		err     error
 	)
 	if info.IsDir {
-		lines, trailer, err = s.searchRemoteTree(ctx, cli, sessionID, remotePath, charset, f, dirLimit(args), searchDepth(args))
+		lines, trailer, err = s.searchRemoteTree(ctx, cli, sessionID, remotePath, charset, f, limit, depth)
 	} else {
 		lines, trailer, err = s.searchRemoteFile(cli, remotePath, charset, f)
 	}
@@ -203,36 +224,6 @@ func (s *Server) fileSearch(ctx context.Context, cli *filesftp.Client, args map[
 	// derive it from an empty body.
 	b.WriteString(trailer.line())
 	return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent(b.String())}}, true
-}
-
-// dirLimit and dirDepth read the two sizes a directory LISTING takes.
-//
-// THEY ARE THE CALLER'S, WITH A DEFAULT AND NO CEILING. `--limit` bounds how many rows
-// come back and `--depth` how many levels are walked; a caller that names a number gets
-// that number. The clamps that used to be here (2000 rows, 5 levels) were this server
-// deciding how much of a tree a caller could look at, and the collision they prevented is
-// already handled twice over: the reply says what was withheld (`truncated`,
-// `directories_not_walked`), and the slot's byte window bounds what lands in a context.
-// A ceiling on top of a report is a second opinion the caller cannot argue with.
-//
-// A SEARCH IS THE OTHER SHAPE and keeps its own default and ceiling (searchDepth): it is
-// asked to find something, so stopping at one level would answer "0 matches" about a tree
-// that has them. Two shapes, two functions — passing one of them for both is what made
-// `read <dir>` walk five levels while the help page promised one.
-func dirLimit(args map[string]any) int {
-	n := int(getFloat64(args, "limit", 0))
-	if n <= 0 {
-		return 200
-	}
-	return n
-}
-
-func dirDepth(args map[string]any) int {
-	n := int(getFloat64(args, "depth", 0))
-	if n <= 0 {
-		return 1
-	}
-	return n
 }
 
 func (s *Server) handleFileWrite(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -999,18 +990,4 @@ func isWindowsDrivePrefixedPath(p string) bool {
 		return false
 	}
 	return p[3] == '/' || p[3] == '\\'
-}
-
-// searchDepth defaults to 5 for recursive searches (plain directory listings stay at 1)
-// and caps at 10, so `read <session> file /repo --grep …` walks a real source tree
-// without being told a flag.
-func searchDepth(args map[string]any) int {
-	n := int(getFloat64(args, "depth", 0))
-	if n <= 0 {
-		return 5
-	}
-	if n > 10 {
-		return 10
-	}
-	return n
 }

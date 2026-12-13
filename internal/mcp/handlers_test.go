@@ -744,7 +744,7 @@ func TestHandleStartSession_InvalidRowsCols(t *testing.T) {
 		rows float64
 		cols float64
 	}{
-		{0, 80}, {-1, 80}, {24, 0}, {24, -5}, {1001, 80},
+		{0, 80}, {-1, 80}, {24, 0}, {24, -5}, {4097, 80},
 	} {
 		req := makeRequest(map[string]any{
 			"command":    "echo",

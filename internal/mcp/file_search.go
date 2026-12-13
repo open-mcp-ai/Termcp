@@ -47,9 +47,9 @@ const (
 	// maxSearchMatches bounds the reply. Unlike a channel read there is no cursor to page
 	// with — the answer is a list — so the limit is a refusal to grow, and the trailer
 	// names the flag that changes it.
-	maxSearchMatches = 200
+	maxSearchMatches = 5000
 	// maxSearchContext bounds the context lines on each side, like grep's own -C.
-	maxSearchContext = 5
+	maxSearchContext = 20
 	// searchProbeBytes is how far into a file the binary check looks.
 	searchProbeBytes = 8192
 )
@@ -397,19 +397,7 @@ func parseFileSearch(pattern, nameGlob, fileGlob string, context, limit int, sin
 		f.fileGlob = fileGlob
 	}
 	f.context = context
-	if f.context < 0 {
-		f.context = 0
-	}
-	if f.context > maxSearchContext {
-		f.context = maxSearchContext
-	}
 	f.maxMatches = limit
-	if f.maxMatches <= 0 {
-		f.maxMatches = maxSearchMatches
-	}
-	if f.maxMatches > maxSearchMatches {
-		f.maxMatches = maxSearchMatches
-	}
 	return f, nil
 }
 
