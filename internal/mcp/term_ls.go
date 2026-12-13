@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 	"github.com/open-mcp-ai/termcp/term/locator"
@@ -17,6 +18,16 @@ import (
 // node: the parser put the word in Kind because that is where the resource tree says
 // it goes, and this translates it into the action the collection's handler expects.
 func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win termArgs) []envelope.Slot {
+	if group, ok := stmt.Flag("group"); ok {
+		if stmt.Kind != "ext" && stmt.Kind != "host" && stmt.Kind != "" {
+			return []envelope.Slot{badRequest(stmt, "--group filters objects. Use ls ext, ls host or ls [<session>] with --group <name>.")}
+		}
+		if group != "" {
+			if err := groups.ValidateName(group); err != nil {
+				return []envelope.Slot{badRequest(stmt, err.Error())}
+			}
+		}
+	}
 	// A FLAG THAT PARSES AND DOES NOTHING IS REFUSED, which is this verb's own rule on its
 	// page (`read --all` answers "unknown flag for read"). `--json` and `--tools` belong to
 	// the extension listing — they change what the table carries — and every other kind
@@ -31,6 +42,8 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 		}
 	}
 	switch stmt.Kind {
+	case "group":
+		return []envelope.Slot{s.readGroups(stmt, win)}
 	case "task":
 		// TASKS ARE NOT A SESSION'S COLLECTION. A transfer belongs to the process, not
 		// to a session handle, so `ls task` takes no target — the same shape as

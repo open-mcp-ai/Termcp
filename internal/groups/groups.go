@@ -54,6 +54,9 @@ func (f File) For(scope Scope) map[string]Group {
 	return nil
 }
 
+// List orders one scope of a shared snapshot by order and name.
+func (f File) List(scope Scope) []Group { return sorted(f.For(scope)) }
+
 func (s Scope) Validate() error {
 	if s != ScopeExtension && s != ScopeHost && s != ScopeSession {
 		return fmt.Errorf("%w: scope must be extension, host or session", ErrInvalid)

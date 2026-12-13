@@ -74,7 +74,12 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		return []envelope.Slot{s.directiveSpan(ctx, stmt, win)}
 	case "reader":
 		return []envelope.Slot{s.directiveReader(ctx, stmt, win)}
+	case "group":
+		return []envelope.Slot{s.directiveGroup(ctx, stmt, win)}
 	case "get":
+		if stmt.Kind == "group" {
+			return []envelope.Slot{s.readGroups(stmt, win)}
+		}
 		// `get ext:<name> tools` IS THE DISCOVERY HALF OF `call ext:<name> <tool>`. Same name,
 		// same resolution, same restart transparency — and the words that follow `get` (`tools`,
 		// `prompts`) are the ones the address already answers, so nothing new is being taught.

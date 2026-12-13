@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/pkg/api"
 	"github.com/open-mcp-ai/termcp/term/directive"
@@ -56,6 +57,19 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 						narrowed = append(narrowed, sess)
 					}
 				}
+			}
+		}
+		sessions = narrowed
+	}
+	if name, ok := stmt.Flag("group"); ok {
+		index, err := s.groupIndex(groups.ScopeSession)
+		if err != nil {
+			return groupError(stmt, err)
+		}
+		narrowed := sessions[:0]
+		for _, sess := range sessions {
+			if index[sess.ID] == name {
+				narrowed = append(narrowed, sess)
 			}
 		}
 		sessions = narrowed
@@ -138,6 +152,9 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 		body += peers
 	}
 	if strings.TrimSpace(body) == "" {
+		if _, filtered := stmt.Flag("group"); filtered {
+			return generatedSlot(stmt, win, "(no matching sessions)")
+		}
 		// AN EMPTY LISTING HAS TO SAY WHAT TO DO NEXT, or it reads as "there is
 		// nothing here" when the truth is "nothing is RUNNING yet". The reporting
 		// caller's first move was `ls`, it said only "nothing is running", and
@@ -1178,6 +1195,9 @@ func (s *Server) directiveHost(ctx context.Context, stmt directive.Statement, wi
 	if boolFlag(stmt, "default-approval") {
 		args["default_approval"] = true
 	}
+	if name, ok := stmt.Flag("group"); ok {
+		args["group"] = name
+	}
 	res, fail := s.callTool(ctx, "ssh_config", args)
 	if fail != nil {
 		return s.slotFromFailure(ctx, stmt, fail)
@@ -1306,6 +1326,9 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	   here as a boolean is what lets one word mean the same door in both directions. */
 	if action == "get" && boolFlag(stmt, "template") {
 		args["template"] = true
+	}
+	if name, ok := stmt.Flag("group"); ok {
+		args["group"] = name
 	}
 	res, fail := s.callTool(ctx, "extension", args)
 	if fail != nil {

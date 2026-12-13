@@ -1751,6 +1751,9 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 				i++
 			}
 			if !hadEquals && !valuelessFlag(op, key) && val == "" {
+				if name == "ls" && key == "group" {
+					return Statement{}, false, &Error{Op: name, Msg: "--group needs a name. Use --group <name> or --group '' for ungrouped objects.", Usage: op.Usage}
+				}
 				out.Flags[key] = nil
 			} else {
 				storeFlag(out.Flags, key, val)

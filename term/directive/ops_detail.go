@@ -181,19 +181,23 @@ var ops = []Op{
 		RestValue: []string{"argv"},
 		Usage:     "open <session> [--pty] --argv <cmd>   |   open <session> forward …   |   open <session> mcp|cdp|jrpc <url>   |   open ext <name> [--channel <ch>]   |   open <session> cdp:N --target <targetId>",
 		Detail:    openDetail},
+	{Name: "group", Kind: KindFlags, MinArgs: 3, MaxArgs: 3, DataArgs: 1,
+		Flags:  []string{"description", "members", "to"},
+		Usage:  "group add <scope> <name> --description <text>   |   group set <scope> <name> --members <ids>   |   group move <scope> <member> --to <name>   |   group rm <scope> <name>",
+		Detail: groupDetail},
 	{Name: "ls", Core: true, Kind: KindFlags, Target: true, TargetOptional: true, NoPositional: true,
-		Kinds: []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task"},
+		Kinds: []string{"forward", "file", "host", "ext", "alias", "cdp", "mcp", "jrpc", "task", "group"},
 		// --tools IS FOR THE SHAPE OF A REAL TASK: an agent is told about ONE tool and has to
 		// find which extension publishes it. Asking one extension at a time costs a turn
 		// each, and turns are the expensive resource here (a call is milliseconds, a turn is
 		// seconds). This flag answers "what does each of them offer" in one reply, starting
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
-		Flags:     []string{"all", "json", "tools"},
+		Flags:     []string{"all", "json", "tools", "group"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all] [--json] [--tools]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Usage:     "ls [<session>] [--all] [--group <name>]   |   ls host [--group <name>]   |   ls ext [--all] [--json] [--tools] [--group <name>]   |   ls group [ext|host|session]   |   ls alias   |   ls task   |   ls <session> forward",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
-		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
+		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task", "group"},
 		// --offset/--length narrow `--op sha256` to a byte range (#357 §1.4).
 		//
 		// --template ON A GET RETURNS THE DOCUMENT ITSELF, which is the OTHER HALF of
@@ -210,7 +214,7 @@ var ops = []Op{
 		// `get <s> cdp:1 protocol <Domain>` and `get <s> mcp:1 tools <name>`: the
 		// word after the key is a NAME the peer understands, not grammar of ours.
 		DataArgs: 1,
-		Usage:    "get <session|channel>   |   get host <name>   |   get ext <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|readlink|getwd|urls|sha256]   |   get <session> cdp[:N][@target] [protocol [Domain]]",
+		Usage:    "get <session|channel>   |   get host <name>   |   get ext <name>   |   get group <scope> <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|readlink|getwd|urls|sha256]   |   get <session> cdp[:N][@target] [protocol [Domain]]",
 		Detail:   getDetail},
 	{Name: "close", Core: true, Kind: KindFlags, Target: true, NoPositional: true,
 		// mcp/cdp/jrpc/file are DECLARED SO THEY ARE REFUSED BY NAME. Dropping them
@@ -1274,7 +1278,26 @@ rather than guessed, because guessing puts the next close on someone else's sess
 
 The host must already be configured: ls host lists them, create host adds one.`
 
+const groupDetail = `Each extension, host or session belongs to at most one group in its scope (ext, host or session).
+Use extension names, host names or session IDs as members.
+
+  ls group ext                            descriptions and current member counts
+  get group ext build                     description and current members
+  group add ext build --description "Build tools"
+  group set ext build --members lint,pack
+  group move ext check --to build
+  ls ext --group build
+  group rm ext build
+
+add creates a group or updates its description. set replaces its members (--members '' clears them).
+move transfers one member. rm leaves the objects ungrouped. Use --group '' to list ungrouped objects.`
+
 const lsDetail = `List a node of the resource tree.
+
+  ls group              descriptions and counts across scopes (help group)
+  ls ext --group build  only extensions in build
+  ls host --group ''    only ungrouped hosts
+  ls --group review     only sessions in review (also works with ls <session>)
 
   ls                    live sessions and channels
   ls host               connection targets that can be connected

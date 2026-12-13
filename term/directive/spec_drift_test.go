@@ -35,7 +35,7 @@ func TestNoSpecDriftBetweenDirectivesAndSkill(t *testing.T) {
 	// `jrpc` are children made with `open`, and `host`/`ext`/`alias` are collections
 	// reached through `ls`/`create`/`edit`/`rm`.
 	want := []string{
-		"apply", "call", "close", "connect", "create", "edit", "get", "help", "input",
+		"apply", "call", "close", "connect", "create", "edit", "get", "group", "help", "input",
 		"key", "ls", "notify", "open", "read", "reader", "resize", "rm", "run",
 		"span", "write",
 	}

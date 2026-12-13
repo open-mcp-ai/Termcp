@@ -13,6 +13,7 @@ import (
 	"github.com/open-mcp-ai/termcp/mcp"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 )
 
 // extensionActions is the action enum the extension tool dispatches on. It is
@@ -69,6 +70,12 @@ func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRe
 	names, err := s.extensions.Store().List()
 	if err != nil {
 		return toolError(CodeOperationFailed, "listing extensions: %s", err), nil
+	}
+	if group, ok := request.GetArguments()["group"].(string); ok {
+		names, err = s.filterGroupNames(groups.ScopeExtension, names, group)
+		if err != nil {
+			return toolError(CodeOperationFailed, "listing groups: %s", err), nil
+		}
 	}
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {

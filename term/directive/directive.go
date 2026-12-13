@@ -297,7 +297,8 @@ type Op struct {
 // while `help shell` said, correctly, that it is an argument. Same list also keeps
 // `help path|url|name` from inventing a node out of a placeholder.
 var nodeNames = map[string]bool{
-	"host": true, "session": true, "channel": true, "file": true,
+	"group": true,
+	"host":  true, "session": true, "channel": true, "file": true,
 	"forward": true, "peer": true, "task": true, "ext": true,
 	"alias": true, "mcp": true, "cdp": true, "jrpc": true,
 }

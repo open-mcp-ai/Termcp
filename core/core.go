@@ -277,6 +277,7 @@ func New(opts Options) (*Server, error) {
 	// the only asset left, which is deliberate: an instance that serves an HTTP
 	// API should be able to hand an agent its reference for that API.
 	s.mcp.SetDocsFS(webui.Assets())
+	s.mcp.SetGroups(s.groups)
 	s.mcp.NoInternal = cfg.NoInternal
 	s.mcp.ManageSSHConfigs = cfg.MCPManageSSHConfigs
 

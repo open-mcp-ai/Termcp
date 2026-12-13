@@ -37,6 +37,8 @@ import (
 // flags out of the measurement without failing anything, which is the failure mode of a
 // hand-kept list.
 var flagProbes = map[string]string{
+	"ls":    `ls ext --group ${1}`,
+	"group": `group add ext build --description ${1} --members ${2} --to ${3}`,
 	// `--argv` and `--args` take the REST OF THE LINE, so they are last: a known flag
 	// after one is refused rather than handed to the program.
 	"connect": `connect ${1} --name ${2} --on-exit ${3} --rows ${4} --cols ${5} --size ${6} --argv ${7}`,

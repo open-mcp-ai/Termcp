@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
 	"github.com/open-mcp-ai/termcp/internal/forward"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/message"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sftpengine"
@@ -46,6 +47,7 @@ type Server struct {
 	sshConfigs *sshconfig.Store
 	forwardMgr *forward.ForwardManager
 	extensions *extensions.Reconciler
+	groups     *groups.Store
 	// extEvents is who asked to hear from which extension (#275's narrow half). Nil in a
 	// construction path that never registered the methods, which is why every use checks.
 	extEvents *extEventSubs
@@ -221,6 +223,9 @@ func (s *Server) SetDataDir(dir string) {
 	}
 	s.aliases.saved = newAliasStore(dir)
 }
+
+// SetGroups shares the Web UI's membership store at startup.
+func (s *Server) SetGroups(store *groups.Store) { s.groups = store }
 
 // SetExtensionReconciler wires the extension layer. Without it the extension
 // tool reports not_configured rather than offering a surface with no backing

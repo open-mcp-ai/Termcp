@@ -11,6 +11,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/open-mcp-ai/termcp/mcp"
 
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/shell"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
 )
@@ -205,6 +206,12 @@ func (s *Server) handleListSSHConfigs(ctx context.Context, request mcp.CallToolR
 	names, err := s.sshConfigs.List()
 	if err != nil {
 		return toolError(CodeOperationFailed, "%s", err.Error()), nil
+	}
+	if group, ok := request.GetArguments()["group"].(string); ok {
+		names, err = s.filterGroupNames(groups.ScopeHost, names, group)
+		if err != nil {
+			return toolError(CodeOperationFailed, "listing groups: %s", err), nil
+		}
 	}
 	// Masking is the store's global display switch (§10.2). It is read once for the
 	// whole listing so every row agrees, and it only affects the rendered address:

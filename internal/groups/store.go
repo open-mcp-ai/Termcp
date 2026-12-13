@@ -109,7 +109,7 @@ func (s *Store) List(scope Scope) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sorted(f.For(scope)), nil
+	return f.List(scope), nil
 }
 
 func (s *Store) Get(scope Scope, name string) (Group, error) {

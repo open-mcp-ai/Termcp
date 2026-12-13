@@ -340,6 +340,9 @@ func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement,
 		}
 	}
 	if b.Len() == 0 {
+		if _, filtered := stmt.Flag("group"); filtered {
+			return "(no matching extensions)\n"
+		}
 		return "(no extensions installed)\n"
 	}
 	if hidden > 0 {
