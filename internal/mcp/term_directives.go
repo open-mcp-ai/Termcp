@@ -129,14 +129,27 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}), win)}
 		}
 		// A PEER'S OWN STATE IS READ HERE, not from the SSH side. `get a1f3 cdp`
-		// describes the browser (attached pages, frame cursor); `get a1f3 cdp:1` names
-		// one page; `get a1f3 cdp protocol Page` reads the live signature the browser
+		// describes the browser (attached pages, frame cursor); `get a1f3 cdp:1@<id>` names
+		// one page and its live reads; `get a1f3 cdp protocol Page` reads the live signature the browser
 		// publishes about itself. All three are answered from the peer, so they are
 		// routed before the session/file branches that would otherwise refuse them.
 		if isPeerKind(stmt.Kind) {
 			h, index, bad := s.peerOf(ctx, stmt)
 			if bad != nil {
 				return []envelope.Slot{*bad}
+			}
+			if stmt.Kind == "cdp" {
+				word, rest := "", stmt.Args
+				if peerSubcommand("cdp", stmt.Key) {
+					word = stmt.Key
+				} else if len(rest) > 0 {
+					word, rest = rest[0], rest[1:]
+				}
+				if word != "" && word != "protocol" {
+					callCtx, cancel := context.WithTimeout(ctx, peerCallWindow(win))
+					defer cancel()
+					return []envelope.Slot{namePeerTimeout(callCtx, cdpRead(callCtx, stmt, h, index, word, rest))}
+				}
 			}
 			// `protocol` IS A CHILD OF THE CONNECTION, so it arrives in one of two
 			// positions depending on whether the address was qualified:
@@ -216,7 +229,9 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 						":` answers. The words that follow the address are: " + strings.Join(words, ", ") +
 						", and each takes an optional name after it:\n" + wordLines(addr, wordForms(words))}}
 			}
-			return []envelope.Slot{s.cdpDescribe(stmt, h, index)}
+			callCtx, cancel := context.WithTimeout(ctx, peerCallWindow(win))
+			defer cancel()
+			return []envelope.Slot{namePeerTimeout(callCtx, s.cdpDescribe(callCtx, stmt, h, index))}
 		}
 		// `get <channel> tools` IS THE STDIO SIBLING OF `get <session> mcp:1 tools`
 		// (issue #316). An extension channel that runs a stdio MCP server offers the same

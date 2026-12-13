@@ -275,7 +275,9 @@ func TestRealBrowserThroughTheCdpDoor(t *testing.T) {
 		t.Fatalf("the transient form failed:\n%s", oneShot)
 	}
 
-	// `close <peer>:N` detaches; the tab stays.
+	t.Run("page reads", func(t *testing.T) { checkCDPReadLiveNavigation(t, s, child) })
+
+	// `close <peer>@<targetId>` detaches; the tab stays.
 	if got := termText(t, s, map[string]any{"cmd": "close " + child}); !statusLineIs(got, "204") {
 		t.Fatalf("detach through the child handle failed:\n%s", got)
 	}

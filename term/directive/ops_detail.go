@@ -202,15 +202,15 @@ var ops = []Op{
 		// recognised cannot be edited and sent back: the author would rewrite the file
 		// from memory and delete what they could not see. One word for both directions
 		// is the point — what get returns is what edit accepts.
-		Flags: []string{"op", "all", "template", "offset:number", "length:number"},
+		Flags: []string{"op", "all", "template", "offset:number", "length:number", "limit:number", "full", "format"},
 		// `--all` IS VALUELESS. Declared as a value flag, `help get` printed it as
 		// `--all <value>` while every usage of it in this repository is bare — and a
 		// caller that passes a value gets a flag it thinks it must feed.
-		Valueless: []string{"all", "template"},
+		Valueless: []string{"all", "template", "full"},
 		// `get <s> cdp:1 protocol <Domain>` and `get <s> mcp:1 tools <name>`: the
 		// word after the key is a NAME the peer understands, not grammar of ours.
 		DataArgs: 1,
-		Usage:    "get <session|channel>   |   get host <name>   |   get ext <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|readlink|getwd|urls|sha256]   |   get <session> cdp[:N][@target] [protocol [Domain]]",
+		Usage:    "get <session|channel>   |   get host <name>   |   get ext <name>   |   get task <id>   |   get <session> file <path> [--op stat|realpath|readlink|getwd|urls|sha256]   |   get <session> cdp[:N] [protocol [Domain]]   |   get <session> cdp:N@target [url|text|html|links|table|shot|health]",
 		Detail:   getDetail},
 	{Name: "close", Core: true, Kind: KindFlags, Target: true, NoPositional: true,
 		// mcp/cdp/jrpc/file are DECLARED SO THEY ARE REFUSED BY NAME. Dropping them
@@ -1368,6 +1368,15 @@ truncate a file must not be able to recognise its contents by hash.
   get a1f3:1            that channel's state
   get a1f3 cdp:1            the connection: endpoint, frame cursor, attached tabs
   get a1f3 cdp:1@<id>       one tab: target, url, enabled domains
+  get a1f3 cdp:1@<id> url      live URL, title, readyState and observed load event
+  get a1f3 cdp:1@<id> text     visible body text (html reads the document markup)
+  get a1f3 cdp:1@<id> links    anchor text → destination (table lists rows by table)
+    text, html, links and table take --limit N (default 200 lines or table rows).
+  get a1f3 cdp:1@<id> shot [--full] [--format png|jpeg|webp]
+    Returns a PNG image by default. --full captures beyond the viewport.
+  get a1f3 cdp:1@<id> health   live timing and retained redirects, errors and failures
+    Reads leave domains unchanged. Enable Page, Runtime and Network before navigation
+    to collect load, console and request events.
   get a1f3 cdp:1 protocol   the browser's OWN command list (the live /json/protocol)
   get a1f3 cdp:1 protocol Page   one domain's commands and their parameters
   get a1f3 mcp:1 tools        list tools offered by a mounted MCP peer

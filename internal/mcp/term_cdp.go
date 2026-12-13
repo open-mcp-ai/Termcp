@@ -21,7 +21,7 @@
 //     /json/protocol; hardcoding a method table would be a second, drifting truth.
 //
 // So this door adds: a page address (<session> cdp:1), sessionId injection, a
-// target listing, and the live protocol document. Everything else stays `call`.
+// target listing, live page reads, and the live protocol document. Everything else stays `call`.
 package mcp
 
 import (
@@ -60,7 +60,7 @@ type cdpSession struct {
 	// `get <session> cdp:1` can answer "is Page enabled?" without guessing. It is not
 	// replayed: a reconnect invalidates the sessionId itself, and pretending
 	// otherwise would be the silent failure this door exists to remove.
-	Domains []string
+	Domains sync.Map // domain name -> struct{}
 }
 
 // cdpState is the per-connection browser state: which targets are attached and under
@@ -127,23 +127,34 @@ func (c *cdpState) forget(sessionID string) {
 	}
 }
 
-// noteEnabled records a successful domain enable, so the session's own state is
-// readable instead of guessed.
-func (c *cdpState) noteEnabled(sessionID, domain string) {
-	v, ok := c.byID.Load(sessionID)
+// Only acknowledged changes describe the event streams available to page reads.
+func (c *cdpState) noteDomain(frame map[string]any, reply string) {
+	domain, action, _ := strings.Cut(frameMethod(frame), ".")
+	if action != "enable" && action != "disable" {
+		return
+	}
+	id, _ := frame["sessionId"].(string)
+	v, ok := c.byID.Load(id)
 	if !ok {
 		return
 	}
-	sess, _ := v.(*cdpSession)
-	if sess == nil {
+	var ack struct{ Result json.RawMessage }
+	if json.Unmarshal([]byte(reply), &ack) != nil || ack.Result == nil {
 		return
 	}
-	for _, d := range sess.Domains {
-		if d == domain {
-			return
-		}
+	sess := v.(*cdpSession)
+	if action == "enable" {
+		sess.Domains.Store(domain, struct{}{})
+	} else {
+		sess.Domains.Delete(domain)
 	}
-	sess.Domains = append(sess.Domains, domain)
+}
+
+func (sess *cdpSession) enabledDomains() []string {
+	var names []string
+	sess.Domains.Range(func(k, v any) bool { names = append(names, k.(string)); return true })
+	sort.Strings(names)
+	return names
 }
 
 // snapshot copies the sessions for rendering.
@@ -220,6 +231,7 @@ func (s *Server) cdpAttach(ctx context.Context, stmt directive.Statement, h *jrp
 	var b strings.Builder
 	b.WriteString(child + " " + describeTarget(sess) + "\n")
 	b.WriteString("attached; every frame for this page carries sessionId " + sess.ID + ", which `call " + child + "` fills in for you.\n")
+	b.WriteString("Read this tab with `get " + child + " url` (also text, html, links, table, shot, health).\n")
 	b.WriteString("\nNext: enable the domains you need, THEN navigate — a Page event never fires for a domain that was not enabled first. A frame is JSON, so it travels as the call's arguments, never written into the line:\n")
 	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.enable\"}\n")
 	b.WriteString("  cmd \"call " + child + "\"   args: {\"method\":\"Page.navigate\",\"params\":{\"url\":\"…\"}}\n")
@@ -344,8 +356,8 @@ func (s *Server) cdpTargets(ctx context.Context, h *jrpcHandle) ([]cdpTarget, er
 	return out, nil
 }
 
-// cdpDescribe implements `get <peer>` and `get <peer>:N`.
-func (s *Server) cdpDescribe(stmt directive.Statement, h *jrpcHandle, target string) envelope.Slot {
+// cdpDescribe implements `get <peer>` and `get <peer>@<targetId>`.
+func (s *Server) cdpDescribe(ctx context.Context, stmt directive.Statement, h *jrpcHandle, target string) envelope.Slot {
 	handle := peerAddress(h.sessionID, h.kind, h.index)
 	// A NON-BROWSER PEER HAS NO PAGES, and h.cdp is nil for it. `get <session> mcp:1`
 	// with no subcommand used to reach this function and dereference that nil: the
@@ -367,9 +379,9 @@ func (s *Server) cdpDescribe(stmt directive.Statement, h *jrpcHandle, target str
 		}
 		b.WriteString("\nattached targets:\n")
 		for _, sess := range sessions {
-			b.WriteString("  " + pageAddress(h, sess.Target) + "  " + describeTarget(sess) + "\n")
-			if len(sess.Domains) > 0 {
-				b.WriteString("      enabled: " + strings.Join(sess.Domains, ", ") + "\n")
+			b.WriteString("  " + pageAddress(h, sess.Target) + "  " + sess.Type + "  (get " + pageAddress(h, sess.Target) + " url)\n")
+			if domains := sess.enabledDomains(); len(domains) > 0 {
+				b.WriteString("      enabled: " + strings.Join(domains, ", ") + "\n")
 			} else {
 				b.WriteString("      enabled: none (Page events never fire until Page.enable)\n")
 			}
@@ -381,14 +393,21 @@ func (s *Server) cdpDescribe(stmt directive.Statement, h *jrpcHandle, target str
 		return notFoundSlot(stmt, CodeInvalidArgument, problem)
 	}
 	var b strings.Builder
-	b.WriteString(pageAddress(h, sess.Target) + "  " + describeTarget(sess) + "\n")
+	b.WriteString(pageAddress(h, sess.Target) + "  " + sess.Type + "\n")
 	b.WriteString("sessionId: " + sess.ID + "\n")
 	b.WriteString("targetId:  " + sess.Target + "\n")
 	b.WriteString("age:       " + time.Since(sess.Created).Round(time.Second).String() + "\n")
-	if len(sess.Domains) > 0 {
-		b.WriteString("enabled:   " + strings.Join(sess.Domains, ", ") + "\n")
+	if domains := sess.enabledDomains(); len(domains) > 0 {
+		b.WriteString("enabled:   " + strings.Join(domains, ", ") + "\n")
 	} else {
 		b.WriteString("enabled:   none\n")
+	}
+	if sess.Type == "page" || sess.Type == "" {
+		live := cdpRead(ctx, stmt, h, target, "url", nil)
+		if live.Code != 200 {
+			return live
+		}
+		b.WriteString(live.Body + "\n")
 	}
 	b.WriteString("\ncalls go through `call " + pageAddress(h, sess.Target) + "` with the frame as the arguments — " +
 		"args: {\"method\":\"…\"} — and the sessionId is filled in for you.")
@@ -623,6 +642,7 @@ func (s *Server) cdpCall(ctx context.Context, stmt directive.Statement, h *jrpcH
 		if err != nil {
 			return cdpFailure(stmt, frameMethod(frame), err)
 		}
+		h.cdp.noteDomain(frame, reply)
 		return s.frameReply(ctx, stmt, h, reply, win)
 	}
 	if target != "" {
@@ -633,18 +653,12 @@ func (s *Server) cdpCall(ctx context.Context, stmt directive.Statement, h *jrpcH
 		if _, ok := frame["sessionId"]; !ok {
 			frame["sessionId"] = sess.ID
 		}
-		// Record the enable as it succeeds, so `get` can answer "what is on" rather
-		// than the caller having to remember.
-		if method, _ := frame["method"].(string); strings.HasSuffix(method, ".enable") {
-			defer func() {
-				h.cdp.noteEnabled(sess.ID, strings.TrimSuffix(method, ".enable"))
-			}()
-		}
 	}
 	reply, err := h.ch.Call(ctx, frame)
 	if err != nil {
 		return cdpFailure(stmt, frameMethod(frame), err)
 	}
+	h.cdp.noteDomain(frame, reply)
 	return s.frameReply(ctx, stmt, h, reply, win)
 }
 
