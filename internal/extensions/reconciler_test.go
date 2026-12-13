@@ -724,7 +724,7 @@ func TestReconcilerSweepsRestoredSessions(t *testing.T) {
 	if r.sessMgr.Get(leftover.ID) == nil {
 		t.Fatal("Start swept a session before the history was restored")
 	}
-	restarted.SweepRestored()
+	restarted.SweepRestored(map[string]bool{leftover.ID: true})
 
 	deadline := time.Now().Add(5 * time.Second)
 	for r.sessMgr.Get(leftover.ID) != nil {

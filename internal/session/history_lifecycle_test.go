@@ -14,6 +14,52 @@ import (
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
 
+func TestRestorePreservesUnreadableShellLog(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.New(dir)
+	t.Cleanup(func() { _ = store.Close() })
+	for _, id := range []string{"partial", "complete"} {
+		if err := store.SaveSession(api.Session{ID: id, Status: api.SessionRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"good", "broken"} {
+		if err := store.SaveShell("partial", api.Session{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := filepath.Join(dir, "sessions", "partial", "broken")
+	if err := os.WriteFile(filepath.Join(broken, "manifest.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(broken, "log.bin")
+	if err := os.WriteFile(log, []byte("history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(dir, "sessions", "complete", "empty")
+	if err := os.Mkdir(orphan, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(nil, store, nil)
+	if err := m.RestoreDead(); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Get("partial")
+	if s == nil || s.Info().Status != api.SessionExited {
+		t.Fatal("partial session not restored")
+	}
+	if shells := s.SnapshotShells(); len(shells) != 1 || shells[0].ID != "good" {
+		t.Fatalf("restored shells: %+v", shells)
+	}
+	m.persistOne("partial")
+	if data, err := os.ReadFile(log); err != nil || string(data) != "history" {
+		t.Fatalf("lost log: %q, %v", data, err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("empty orphan not removed: %v", err)
+	}
+}
+
 /* Restoring yesterday's sessions writes back only what it corrected.
  *
  * The correction is real — a record that says "running" was left by a process that

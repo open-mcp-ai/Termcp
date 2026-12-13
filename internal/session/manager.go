@@ -606,7 +606,9 @@ func (m *Manager) persistOne(id string) {
 			slog.Error("shell manifest write failed", "session_id", id, "shell_id", sh.ID, "status", sh.Status, "err", err)
 		}
 	}
-	if onDisk, err := m.store.ShellIDs(id); err == nil {
+	if s.incompleteShells {
+		slog.Warn("skipping shell deletion after incomplete restore", "session_id", id)
+	} else if onDisk, err := m.store.ShellIDs(id); err == nil {
 		for _, shellID := range onDisk {
 			if live[shellID] {
 				continue
@@ -662,13 +664,21 @@ func (m *Manager) PersistedSession(sessionID string) *api.Session {
 // sessions (no SSH connection), so previously disconnected sessions reappear as
 // tiles after a restart and their history is viewable. Call once at boot.
 func (m *Manager) RestoreDead() error {
+	_, err := m.RestoreDeadIDs()
+	return err
+}
+
+// RestoreDeadIDs reports only records inserted by this restore. Live sessions
+// may already have written their manifests while startup was in progress.
+func (m *Manager) RestoreDeadIDs() (map[string]bool, error) {
 	if m.store == nil {
-		return nil
+		return nil, nil
 	}
-	list, err := m.store.LoadSessions()
+	list, incomplete, err := m.store.LoadSessionsForRestore()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	restored := make(map[string]bool, len(list))
 	/* Only the records this restore actually corrected are written back. The loop
 	   below turns a "running" record into EXITED — the process that claimed to hold
 	   an SSH connection is gone, so nothing else can be true — and that correction is
@@ -678,16 +688,13 @@ func (m *Manager) RestoreDead() error {
 	   next restart repeated. */
 	corrected := make([]api.Session, 0)
 	for _, meta := range list {
-		if _, ok := m.sessions.Load(meta.ID); ok {
-			continue
-		}
 		// A restarted process holds no live SSH connection, so any session left
 		// "running" is really DEAD; never advertise a fake live tile.
-		if meta.Status == api.SessionRunning {
+		wasRunning := meta.Status == api.SessionRunning
+		if wasRunning {
 			meta.Status = api.SessionExited
-			corrected = append(corrected, meta)
 		}
-		s := &Session{Session: meta, scope: newResourceScope()}
+		s := &Session{Session: meta, scope: newResourceScope(), incompleteShells: incomplete[meta.ID]}
 		// Restored sessions never start a process, but they can still be deleted;
 		// keep the message-manager cleanup on the same cascade as live sessions.
 		if m.msgMgr != nil {
@@ -710,14 +717,20 @@ func (m *Manager) RestoreDead() error {
 		// termcp://#<session>:N, and a new channel opened on it must take a fresh N
 		// rather than colliding with a retained one.
 		s.nextShellIndex.Store(int64(maxShellIndex(meta.Shells)))
-		m.sessions.Store(meta.ID, s)
+		if _, loaded := m.sessions.LoadOrStore(meta.ID, s); loaded {
+			continue
+		}
+		restored[meta.ID] = true
+		if wasRunning {
+			corrected = append(corrected, meta)
+		}
 		m.slogf("restored DEAD session", meta.ID)
 	}
 	if len(corrected) > 0 {
 		m.persist(corrected)
 	}
 	m.notifyListChange()
-	return nil
+	return restored, nil
 }
 
 func (m *Manager) slogf(msg, id string) {

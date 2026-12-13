@@ -412,12 +412,12 @@ func (r *Reconciler) Start(ctx context.Context) error {
 // background (issue #353), so at the moment Start runs there are no restored
 // sessions to sweep yet. core calls this after the restore finishes, which is the
 // first moment there is anything to drop.
-func (r *Reconciler) SweepRestored() {
+func (r *Reconciler) SweepRestored(restored map[string]bool) {
 	if r.sessMgr == nil {
 		return
 	}
-	for _, s := range r.sessMgr.ListAll() {
-		if ns.IsExtensions(s.Namespace) {
+	for id := range restored {
+		if s := r.sessMgr.Get(id); s != nil && ns.IsExtensions(s.Namespace) {
 			slog.Debug("dropping restored extension session", "session_id", s.ID, "namespace", s.Namespace)
 			_ = r.sessMgr.Delete(s.ID)
 		}
