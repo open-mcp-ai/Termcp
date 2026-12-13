@@ -488,7 +488,7 @@ func (s *Server) sftpClientContext(ctx context.Context, target string) (*sftp.Cl
 		// The canonical session id, not the caller's spelling: `read <id> file` and
 		// `read <name> file` name the same session and must share one engine, and the
 		// DEAD hook that evicts it is called with this id.
-		view, err := s.sftpEngines.Get(sess.ID, sshCli)
+		view, err := s.sftpEngines.Get(ctx, sess.ID, sshCli)
 		if err != nil {
 			release()
 			return nil, nil, toolError(CodeOperationFailed, "%s", fmt.Sprintf("SFTP: %v", err))
