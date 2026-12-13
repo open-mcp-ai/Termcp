@@ -154,8 +154,16 @@ func TestShellIORoutes(t *testing.T) {
 	if rr := post("/api/shells/"+shellID+"/key", `{}`); rr.Code != http.StatusBadRequest {
 		t.Errorf("missing key = %d, want 400", rr.Code)
 	}
-	if rr := post("/api/shells/"+shellID+"/resize", `{"rows":0,"cols":80}`); rr.Code != http.StatusBadRequest {
-		t.Errorf("zero rows = %d, want 400", rr.Code)
+	for _, body := range []string{
+		`{"rows":0,"cols":80}`, `{"rows":40,"cols":0}`,
+		`{"rows":4097,"cols":80}`, `{"rows":40,"cols":4097}`, `{"rows":4294967320,"cols":80}`,
+	} {
+		if rr := post("/api/shells/"+shellID+"/resize", body); rr.Code != http.StatusBadRequest {
+			t.Errorf("resize %s = %d, want 400", body, rr.Code)
+		}
+		if info := sess.PrimaryShell().Info(); info.Rows != 40 || info.Cols != 120 {
+			t.Fatalf("resize %s changed size to %dx%d", body, info.Rows, info.Cols)
+		}
 	}
 }
 

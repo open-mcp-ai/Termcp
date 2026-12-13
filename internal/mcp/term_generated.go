@@ -363,9 +363,6 @@ func (s *Server) directiveResize(ctx context.Context, stmt directive.Statement, 
 	if err != nil {
 		return numericFlagProblem(stmt, "cols", err)
 	}
-	if rows < 1 || cols < 1 {
-		return badRequest(stmt, "rows and cols must both be >= 1, got "+stmt.Args[0]+" and "+stmt.Args[1])
-	}
 	res, fail := s.callTool(ctx, "shell_resize", argsOf(
 		"shell_id", stmt.Target,
 		"rows", rows,
@@ -720,7 +717,7 @@ func (s *Server) directiveNotify(ctx context.Context, stmt directive.Statement, 
 		args["quiet"] = true
 	}
 	if boolFlag(stmt, "sticky") {
-		args["duration_seconds"] = float64(0)
+		args["sticky"] = true
 	} else if v, ok := stmt.Flag("for"); ok {
 		secs, err := flagNumber(v)
 		if err != nil {

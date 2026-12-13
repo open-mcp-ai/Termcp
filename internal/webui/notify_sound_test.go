@@ -171,6 +171,12 @@ played.length = 0;
 context.showUiNotify({ title: 'build', message: 'done', level: 'success', duration_seconds: 0 });
 eq('a rendered notification plays the sound', played.filter(p => p.v > 0).length, 2);
 
+const timers = [];
+context.setTimeout = (_, ms) => timers.push(ms);
+context.showUiNotify({ title: 'build', message: 'done', duration_seconds: 86400 });
+eq('a day-long toast keeps its full duration plus the dismissal delay', timers.includes(86401000), true);
+context.setTimeout = setTimeout;
+
 /* Permission is never requested from a notification: a WebSocket frame is not a
    gesture, so the prompt would be ignored and the permission refused silently.
    The ask belongs to the gesture path asserted above. */

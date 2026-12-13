@@ -41,7 +41,7 @@ func TestGatedToolsAllHoldUnderReview(t *testing.T) {
 			"session_id": sessionID, "remote_path": "/tmp/x", "action": "truncate", "size": float64(0),
 		}, approval.KindFileTruncate},
 		{"forward", "forward", map[string]any{
-			"session_id": sessionID, "action": "local", "local_port": float64(0),
+			"session_id": sessionID, "action": "local",
 			"remote_host": "localhost", "remote_port": float64(22),
 		}, approval.KindForwardOpen},
 	}

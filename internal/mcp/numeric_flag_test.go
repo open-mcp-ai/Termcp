@@ -78,12 +78,14 @@ func TestResizeRefusesNonPositiveSizes(t *testing.T) {
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 
 	for _, cmd := range []string{
+		"resize " + h + " 4294967320 80",
+		"resize " + h + " 24 4097",
 		"resize " + h + " 0 0",
 		"resize " + h + " -5 5",
 		"resize " + h + " 5 -5",
 	} {
 		got := termText(t, s, map[string]any{"cmd": cmd})
-		if !statusLineIs(got, "400") || !strings.Contains(got, ">= 1") {
+		if !statusLineIs(got, "400") || !strings.Contains(got, "between 1 and 4096") {
 			t.Errorf("%q must be refused with the bound:\n%s", cmd, got)
 		}
 	}

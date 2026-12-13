@@ -28,10 +28,14 @@ the question instead.
                    with --offset/--bytes, or --mode file to move it without it passing
                    through a reply at all
   search           file 1 MiB — a bigger file is NAMED as skipped, not searched
-                   matches 200 — a CEILING with no cursor to page with: narrow with
+                   matches 5000 — a CEILING with no cursor to page with: narrow with
                    --glob / --name, or read the one file. --grep-limit cannot exceed it
-                   --context 5 per side, --grep-limit 200, --depth 10 (5 by default)
-  listing          --limit 200 and --depth 1 by default, and NEITHER has a ceiling
+                   --context 0-20 per side, --grep-limit 1-5000 (default 200)
+  directory        --limit 1-10000 (default 200), --depth 1-10 (listing 1, search 5)
+  terminal         1-4096 rows and columns
+  ports            1-65535. Omit --local-port for a free local or dynamic listener
+  host             --dial-timeout-seconds 1-600 (default 30)
+  notify           --for 1-86400 seconds (default 10), or --sticky until dismissed
   frames           the last 2048 frames or 8 MiB per peer, whichever fills first
   task receipts    a finished transfer stays answerable for 10 minutes
   close --grace    a session waits 5s by default; the range is 0–60

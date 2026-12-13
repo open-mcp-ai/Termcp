@@ -422,7 +422,7 @@ function showUiNotify(n) {
   var message = String(n.message || '');
   var dur = parseInt(n.duration_seconds, 10);
   if (isNaN(dur) || dur < 0) dur = 10;
-  if (dur > 600) dur = 600;
+  if (dur > 86400) dur = 86400;
   var sid = String(n.session_id || '');
 
   /* --show: bring the session's window out instead of waiting for a click on the

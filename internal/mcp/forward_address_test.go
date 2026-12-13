@@ -59,7 +59,7 @@ func TestTheListenAddressFlagNamesTheSideThatListens(t *testing.T) {
 			// is pinned here is that breaking it answers 400 (the caller wrote the
 			// address) and not 500 (the server broke).
 			name: "dynamic refuses a public bind as a bad request",
-			cmd:  " --dynamic --local-port 0 --bind-host 0.0.0.0",
+			cmd:  " --dynamic --bind-host 0.0.0.0",
 			want: []string{"open proxy", "local forward"},
 		},
 	} {
@@ -86,7 +86,7 @@ func TestTheListenAddressFlagNamesTheSideThatListens(t *testing.T) {
 
 	// The control: the flag that does apply still works, so the guard above is a
 	// check on the spelling and not a closed door.
-	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --local-port 0 --remote-host 127.0.0.1 --remote-port 22 --bind-host 127.0.0.1"})
+	out := termText(t, s, map[string]any{"cmd": "open " + sid + " forward --remote-host 127.0.0.1 --remote-port 22 --bind-host 127.0.0.1"})
 	if !strings.HasPrefix(out, "TERM/1 200") {
 		t.Fatalf("a local forward with --bind-host was refused:\n%s", out)
 	}

@@ -88,8 +88,8 @@ func (h *Handler) handleShellResize(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, maxJSONBody) {
 		return
 	}
-	if req.Rows < 1 || req.Cols < 1 {
-		http.Error(w, "rows and cols must be positive", http.StatusBadRequest)
+	if err := session.ValidatePtySize(req.Rows, req.Cols); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	cs := h.getShellForIO(w, r, "shell_resize")

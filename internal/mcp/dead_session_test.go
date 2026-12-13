@@ -124,7 +124,6 @@ func TestDeadSessionFileAndForwardRejected(t *testing.T) {
 		"session_id":  sid,
 		"remote_host": "localhost",
 		"remote_port": float64(80),
-		"local_port":  float64(0),
 	})
 	fwdRes, err := s.handleForwardOps(context.Background(), fwdReq)
 	if err != nil {
@@ -190,7 +189,6 @@ func TestForwardsCascadeOnSessionDead(t *testing.T) {
 		"session_id":  sid,
 		"remote_host": "localhost",
 		"remote_port": float64(80),
-		"local_port":  float64(0),
 	})
 	if res, err := s.handleForwardOps(context.Background(), fwdReq); err != nil || res.IsError {
 		t.Fatalf("forward on live session failed: %v %v", err, res)
@@ -275,7 +273,6 @@ func TestCleanExitPipeShellKeepsContainerRunning(t *testing.T) {
 		"session_id":  sid,
 		"remote_host": "localhost",
 		"remote_port": float64(80),
-		"local_port":  float64(0),
 	}))
 	if err != nil {
 		t.Fatal(err)

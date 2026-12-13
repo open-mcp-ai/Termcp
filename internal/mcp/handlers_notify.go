@@ -68,12 +68,12 @@ func (s *Server) handleNotifyUser(ctx context.Context, request mcp.CallToolReque
 		title = "termcp"
 	}
 
-	durationSec := int(getFloat64(args, "duration_seconds", 10))
-	if durationSec < 0 {
-		durationSec = 0
+	durationSec, err := boundedInt(args, argBound{"duration_seconds", 10, 1, 86400})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
 	}
-	if durationSec > 600 {
-		durationSec = 600
+	if getBool(args, "sticky", false) {
+		durationSec = 0
 	}
 
 	if sessionID != "" {

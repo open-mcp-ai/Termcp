@@ -15,6 +15,24 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
 )
 
+type dialArgs struct {
+	port, timeout, jumpPort, jumpTimeout int
+}
+
+func parseDialArgs(args map[string]any) (d dialArgs, err error) {
+	if d.port, err = boundedInt(args, argBound{"port", 22, 1, 65535}); err != nil {
+		return d, err
+	}
+	if d.timeout, err = boundedInt(args, argBound{"dial_timeout_seconds", 30, 1, 600}); err != nil {
+		return d, err
+	}
+	if d.jumpPort, err = boundedInt(args, argBound{"jump_port", 22, 1, 65535}); err != nil {
+		return d, err
+	}
+	d.jumpTimeout, err = boundedInt(args, argBound{"jump_dial_timeout_seconds", 30, 1, 600})
+	return d, err
+}
+
 func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s.sshConfigs == nil {
 		return toolError(CodeNotConfigured, "%s", "ssh config store not configured"), nil
@@ -30,10 +48,12 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 	privateKey := strings.TrimSpace(getString(args, "private_key", ""))
 	keyPassphrase := strings.TrimSpace(getString(args, "key_passphrase", ""))
 	keyboardInteractive := getBool(args, "keyboard_interactive", false)
-	port := int(getFloat64(args, "port", 22))
+	dial, err := parseDialArgs(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 	trustUnknown := getBool(args, "trust_unknown_host", false)
 	knownHosts := strings.TrimSpace(getString(args, "known_hosts", ""))
-	dialTimeout := int(getFloat64(args, "dial_timeout_seconds", 30))
 	proxy := strings.TrimSpace(getString(args, "proxy", ""))
 	description := strings.TrimSpace(getString(args, "description", ""))
 	defaultShell := strings.TrimSpace(getString(args, "default_shell", ""))
@@ -50,7 +70,7 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 		DefaultApproval: defaultApproval,
 		DialSpec: sshconfig.DialSpec{
 			Host:                host,
-			Port:                port,
+			Port:                dial.port,
 			User:                user,
 			Password:            password,
 			PrivateKey:          privateKey,
@@ -58,7 +78,7 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 			KeyboardInteractive: keyboardInteractive,
 			TrustUnknownHost:    &trustUnknown,
 			KnownHosts:          knownHosts,
-			DialTimeoutSeconds:  dialTimeout,
+			DialTimeoutSeconds:  dial.timeout,
 			Proxy:               proxy,
 		},
 	}
@@ -71,20 +91,18 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 		jkp := strings.TrimSpace(getString(args, "jump_key_passphrase", ""))
 		jt := getBool(args, "jump_trust_unknown_host", false)
 		jkh := strings.TrimSpace(getString(args, "jump_known_hosts", ""))
-		jdt := int(getFloat64(args, "jump_dial_timeout_seconds", 30))
 		jpx := strings.TrimSpace(getString(args, "jump_proxy", ""))
-		jport := int(getFloat64(args, "jump_port", 22))
 		entry.Jump = &sshconfig.JumpSpec{
 			DialSpec: sshconfig.DialSpec{
 				Host:               jh,
-				Port:               jport,
+				Port:               dial.jumpPort,
 				User:               ju,
 				Password:           jp,
 				PrivateKey:         jpk,
 				KeyPassphrase:      jkp,
 				TrustUnknownHost:   &jt,
 				KnownHosts:         jkh,
-				DialTimeoutSeconds: jdt,
+				DialTimeoutSeconds: dial.jumpTimeout,
 				Proxy:              jpx,
 			},
 		}
@@ -174,14 +192,18 @@ func (s *Server) handleEditSSHConfig(ctx context.Context, request mcp.CallToolRe
 		return toolError(CodeInvalidArgument, "%s", "name is required"), nil
 	}
 
+	dial, err := parseDialArgs(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 	existing, err := s.sshConfigs.Load(name)
 	if err != nil {
 		return toolError(sshConfigErrCode(err), "%s", err.Error()), nil
 	}
 
-	applyEntryEdits(existing, args)
+	applyEntryEdits(existing, args, dial)
 
-	applyJumpEdits(existing, args)
+	applyJumpEdits(existing, args, dial)
 
 	body, err := toml.Marshal(existing)
 	if err != nil {
@@ -508,7 +530,7 @@ func (s *Server) handleDetectShell(ctx context.Context, request mcp.CallToolRequ
 // operator actually changed, and requiring a value to be present is what keeps
 // an unrelated edit from clearing a setting nobody mentioned. The two boolean
 // fields are the exception - they are decided by presence, see each case.
-func applyEntryEdits(existing *sshconfig.Entry, args map[string]any) {
+func applyEntryEdits(existing *sshconfig.Entry, args map[string]any, dial dialArgs) {
 	// Merge: apply non-empty values from args over existing entry.
 	if v := getString(args, "host", ""); v != "" {
 		existing.Host = strings.TrimSpace(v)
@@ -548,11 +570,11 @@ func applyEntryEdits(existing *sshconfig.Entry, args map[string]any) {
 	}
 	// Presence, not a sentinel: an edit updates only what the caller named.
 	// Matches the `if _, ok := args["trust_unknown_host"]` right below it.
-	if v := intPtrFromArgs(args, "port"); v != nil && *v > 0 {
-		existing.Port = *v
+	if _, ok := args["port"]; ok {
+		existing.Port = dial.port
 	}
-	if v := intPtrFromArgs(args, "dial_timeout_seconds"); v != nil && *v >= 0 {
-		existing.DialTimeoutSeconds = *v
+	if _, ok := args["dial_timeout_seconds"]; ok {
+		existing.DialTimeoutSeconds = dial.timeout
 	}
 	if _, ok := args["trust_unknown_host"]; ok {
 		t := getBool(args, "trust_unknown_host", false)
@@ -577,7 +599,7 @@ func applyEntryEdits(existing *sshconfig.Entry, args map[string]any) {
 // So the remaining jump_* arguments apply when there is ALREADY a bastion to apply
 // them to. A stray `--jump-user` on a profile with no jump still does not conjure one:
 // that half of the original rule is what keeps a typo from inventing infrastructure.
-func applyJumpEdits(existing *sshconfig.Entry, args map[string]any) {
+func applyJumpEdits(existing *sshconfig.Entry, args map[string]any, dial dialArgs) {
 	if jh := getString(args, "jump_host", ""); jh != "" {
 		if existing.Jump == nil {
 			existing.Jump = &sshconfig.JumpSpec{}
@@ -606,11 +628,11 @@ func applyJumpEdits(existing *sshconfig.Entry, args map[string]any) {
 		if v := getString(args, "jump_proxy", ""); v != "" {
 			existing.Jump.Proxy = strings.TrimSpace(v)
 		}
-		if v := intPtrFromArgs(args, "jump_port"); v != nil && *v > 0 {
-			existing.Jump.Port = *v
+		if _, ok := args["jump_port"]; ok {
+			existing.Jump.Port = dial.jumpPort
 		}
-		if v := intPtrFromArgs(args, "jump_dial_timeout_seconds"); v != nil && *v >= 0 {
-			existing.Jump.DialTimeoutSeconds = *v
+		if _, ok := args["jump_dial_timeout_seconds"]; ok {
+			existing.Jump.DialTimeoutSeconds = dial.jumpTimeout
 		}
 		if _, ok := args["jump_trust_unknown_host"]; ok {
 			t := getBool(args, "jump_trust_unknown_host", false)

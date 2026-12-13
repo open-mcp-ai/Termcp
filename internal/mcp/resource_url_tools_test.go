@@ -334,7 +334,7 @@ func TestForwardToolsKeyForwardsByResolvedSession(t *testing.T) {
 	s.sessMgr.AddOnDeadHook(s.forwardMgr.CloseBySession)
 
 	res, err := s.handleForwardOps(context.Background(), makeRequest(map[string]any{
-		"action": "dynamic", "session_id": "termcp://#" + sid, "local_port": 0,
+		"action": "dynamic", "session_id": "termcp://#" + sid,
 	}))
 	if err != nil || res.IsError {
 		t.Fatalf("forward(dynamic) via locator failed: %v %v", err, res)
@@ -369,7 +369,7 @@ func TestForwardToolsWithoutManagerFailCleanly(t *testing.T) {
 	s.forwardMgr = nil
 
 	for _, action := range []string{"local", "remote", "dynamic"} {
-		args := map[string]any{"action": action, "session_id": sid, "remote_host": "localhost", "remote_port": 22, "local_port": 0}
+		args := map[string]any{"action": action, "session_id": sid, "remote_host": "localhost", "remote_port": 22}
 		if action == "remote" {
 			// remote validates its own listener port before reaching the manager.
 			args["local_port"] = 12345

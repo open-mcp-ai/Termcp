@@ -9,19 +9,30 @@ import (
 	"github.com/open-mcp-ai/termcp/mcp"
 )
 
+// Only an omitted local or dynamic listener port asks the OS for a free port.
+func listenerPort(args map[string]any) (int, error) {
+	if _, ok := args["local_port"]; !ok {
+		return 0, nil
+	}
+	return boundedInt(args, argBound{"local_port", 0, 1, 65535})
+}
+
 func (s *Server) handleLocalForward(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := request.GetArguments()
 	sessionID := strings.TrimSpace(getString(args, "session_id", ""))
 	bindHost := getString(args, "bind_host", "")
 	remoteHost := getString(args, "remote_host", "localhost")
-	remotePort := int(getFloat64(args, "remote_port", 0))
-	localPort := int(getFloat64(args, "local_port", 0))
 
 	if sessionID == "" {
 		return toolError(CodeInvalidArgument, "%s", "session_id required"), nil
 	}
-	if remotePort <= 0 || remotePort > 65535 {
-		return toolError(CodeInvalidArgument, "%s", "remote_port required (1-65535)"), nil
+	remotePort, err := boundedInt(args, argBound{"remote_port", 0, 1, 65535})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
+	localPort, err := listenerPort(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
 	}
 
 	sess, sshCli, bad := s.sshClientForSession(sessionID)
@@ -52,18 +63,21 @@ func (s *Server) handleRemoteForward(ctx context.Context, request mcp.CallToolRe
 	args := request.GetArguments()
 	sessionID := strings.TrimSpace(getString(args, "session_id", ""))
 	localHost := getString(args, "local_host", "127.0.0.1")
-	localPort := int(getFloat64(args, "local_port", 0))
 	remoteHost := getString(args, "remote_host", "")
-	remotePort := int(getFloat64(args, "remote_port", 0))
 
 	if sessionID == "" {
 		return toolError(CodeInvalidArgument, "%s", "session_id required"), nil
 	}
-	if localPort <= 0 || localPort > 65535 {
-		return toolError(CodeInvalidArgument, "%s", "local_port required (1-65535)"), nil
+	localPort, err := boundedInt(args, argBound{"local_port", 0, 1, 65535})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
 	}
-	if remoteHost == "" || remotePort <= 0 {
-		return toolError(CodeInvalidArgument, "%s", "remote_host and remote_port required"), nil
+	remotePort, err := boundedInt(args, argBound{"remote_port", 0, 1, 65535})
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
+	if remoteHost == "" {
+		return toolError(CodeInvalidArgument, "%s", "remote_host required"), nil
 	}
 
 	sess, sshCli, bad := s.sshClientForSession(sessionID)
@@ -89,7 +103,10 @@ func (s *Server) handleDynamicForward(ctx context.Context, request mcp.CallToolR
 	args := request.GetArguments()
 	sessionID := strings.TrimSpace(getString(args, "session_id", ""))
 	bindHost := getString(args, "bind_host", "")
-	localPort := int(getFloat64(args, "local_port", 0))
+	localPort, err := listenerPort(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 
 	if sessionID == "" {
 		return toolError(CodeInvalidArgument, "%s", "session_id required"), nil
