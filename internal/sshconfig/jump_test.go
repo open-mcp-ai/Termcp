@@ -5,6 +5,27 @@ import (
 	"testing"
 )
 
+func TestKeyboardInteractiveProfile(t *testing.T) {
+	const target = "kind = 'remote'\nhost = 'target.example'\nuser = 'test'\n"
+	const method = "auth_method = 'keyboard-interactive'\n"
+	const jump = "[jump]\nhost = 'jump.example'\nuser = 'test'\n"
+	entry, err := ParseAndValidate([]byte(target + method + jump + method))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.AuthMethod != "keyboard-interactive" || entry.Jump == nil || entry.Jump.AuthMethod != entry.AuthMethod {
+		t.Fatal("missing interactive method")
+	}
+	for _, profile := range []string{target + "password = 'sample'\nauth_method = 'invalid'", target + method + jump + "auth_method = 'invalid'"} {
+		if _, err := ParseAndValidate([]byte(profile)); err == nil || !strings.Contains(err.Error(), "keyboard-interactive") {
+			t.Fatalf("expected legal auth_method in error, got %v", err)
+		}
+	}
+	if _, err := ParseAndValidate([]byte("kind = 'internal'\n" + method)); err == nil || !strings.Contains(err.Error(), "auth_method") {
+		t.Fatalf("expected internal auth_method rejection, got %v", err)
+	}
+}
+
 func TestParseAndValidateJumpChain(t *testing.T) {
 	toml := `kind = "remote"
 host = "target.example"

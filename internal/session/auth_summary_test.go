@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestConnectionTestExplainsKeyboardInteractiveHosts(t *testing.T) {
+	r := &RemoteSSH{Host: "target.example", User: "test"}
+	result := TestConnection(t.Context(), r)
+	if result.OK || !strings.Contains(result.Error, "keyboard-interactive") || strings.Contains(result.Error, "password") || !strings.Contains(result.Error, "connect") {
+		t.Fatalf("unexpected probe result: %+v", result)
+	}
+}
+
 func TestAuthSummaryNamesTheAttemptWithoutLeakingCredentials(t *testing.T) {
 	r := &RemoteSSH{
 		Host: "example.test", Port: 2222, User: "pi",

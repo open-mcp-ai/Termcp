@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/sshclient"
+	"github.com/open-mcp-ai/termcp/pkg/api"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -90,15 +91,18 @@ func remoteDialTimeout(r *RemoteSSH) time.Duration {
 }
 
 // remoteClientConfig builds the per-hop SSH client config.
-func remoteClientConfig(r *RemoteSSH) (*ssh.ClientConfig, error) {
+func remoteClientConfig(ctx context.Context, r *RemoteSSH, callback api.KeyboardInteractiveFunc) (*ssh.ClientConfig, error) {
 	return sshclient.BuildClientConfig(sshclient.DialAuth{
-		User:              strings.TrimSpace(r.User),
-		Password:          r.Password,
-		PrivateKey:        r.PrivateKey,
-		KeyPassphrase:     r.KeyPassphrase,
-		TrustUnknownHost:  r.TrustUnknownHost,
-		KnownHostsContent: r.KnownHosts,
-		DialTimeout:       remoteDialTimeout(r),
+		Context:             ctx,
+		Hop:                 remoteDialAddr(r),
+		KeyboardInteractive: callback,
+		User:                strings.TrimSpace(r.User),
+		Password:            r.Password,
+		PrivateKey:          r.PrivateKey,
+		KeyPassphrase:       r.KeyPassphrase,
+		TrustUnknownHost:    r.TrustUnknownHost,
+		KnownHostsContent:   r.KnownHosts,
+		DialTimeout:         remoteDialTimeout(r),
 	})
 }
 
@@ -158,9 +162,9 @@ func authSummary(r *RemoteSSH) string {
 // r.Proxy (socks5) only applies at the chain root (the deepest hop, dialed directly);
 // non-root hops get their connection from the parent bastion's Dial, so their
 // Proxy is ignored.
-func buildChainClient(ctx context.Context, r *RemoteSSH) (*ssh.Client, []io.Closer, error) {
+func buildChainClient(ctx context.Context, r *RemoteSSH, callback api.KeyboardInteractiveFunc) (*ssh.Client, []io.Closer, error) {
 	addr := remoteDialAddr(r)
-	cfg, err := remoteClientConfig(r)
+	cfg, err := remoteClientConfig(ctx, r, callback)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -177,7 +181,7 @@ func buildChainClient(ctx context.Context, r *RemoteSSH) (*ssh.Client, []io.Clos
 		return client, nil, nil
 	}
 
-	bastion, subClosers, err := buildChainClient(ctx, r.Jump)
+	bastion, subClosers, err := buildChainClient(ctx, r.Jump, callback)
 	if err != nil {
 		return nil, nil, err
 	}

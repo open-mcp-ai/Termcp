@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/sshclient"
@@ -34,7 +36,14 @@ func TestConnection(ctx context.Context, r *RemoteSSH) *TestResult {
 	res := &TestResult{}
 	defer func() { res.DurationMS = time.Since(start).Milliseconds() }()
 
-	client, closers, err := buildChainClient(ctx, r)
+	// Valid profiles without static credentials require interactive prompts.
+	for hop := r; hop != nil; hop = hop.Jump {
+		if hop.Password == "" && strings.TrimSpace(hop.PrivateKey) == "" {
+			res.Error = fmt.Sprintf("The connection test cannot answer keyboard-interactive prompts for %s. Use connect <host> --auth keyboard-interactive to test the connection.", remoteDialAddr(hop))
+			return res
+		}
+	}
+	client, closers, err := buildChainClient(ctx, r, nil)
 	if err != nil {
 		// Describe the error (with a hint) for the Web UI caller.
 		logTestFailure(r, err)

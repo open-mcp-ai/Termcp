@@ -22,6 +22,7 @@ var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 // DialSpec holds the dial-time SSH fields shared by a remote Entry and a JumpSpec.
 // It is embedded with toml:",squash" so TOML keys stay flat (host = ..., not [dialspec]).
 type DialSpec struct {
+	AuthMethod         string `toml:"auth_method,omitempty"`
 	Host               string `toml:"host,omitempty"`
 	Port               int    `toml:"port,omitempty"`
 	User               string `toml:"user,omitempty"`
@@ -160,6 +161,9 @@ func ParseAndValidate(data []byte) (*Entry, error) {
 // them, and "host, user, port" is the edit list.
 func refuseDialFieldsOnInternal(e *Entry) error {
 	var found []string
+	if e.AuthMethod != "" {
+		found = append(found, "auth_method")
+	}
 	if strings.TrimSpace(e.Host) != "" {
 		found = append(found, "host")
 	}
@@ -211,7 +215,10 @@ func validateDialSpec(d *DialSpec, label string) error {
 	}
 	d.Password = strings.TrimSpace(d.Password)
 	d.PrivateKey = strings.TrimSpace(d.PrivateKey)
-	if d.Password == "" && d.PrivateKey == "" {
+	if d.AuthMethod != "" && d.AuthMethod != "keyboard-interactive" {
+		return fmt.Errorf(`%s auth_method must be "keyboard-interactive" or omitted: %w`, label, ErrInvalid)
+	}
+	if d.Password == "" && d.PrivateKey == "" && d.AuthMethod == "" {
 		return fmt.Errorf("%s needs password or private_key: %w", label, ErrInvalid)
 	}
 	if d.Port < 0 || d.Port > 65535 {

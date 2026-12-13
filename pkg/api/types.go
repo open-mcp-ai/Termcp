@@ -1,5 +1,28 @@
 package api
 
+import "context"
+
+// KeyboardInteractiveFunc answers one SSH round. Stop waiting on ctx.Done()
+// and keep questions and answers out of logs and storage.
+// Hop is the configured host:port of the peer asking this round.
+type KeyboardInteractiveFunc func(ctx context.Context, hop, name, instruction string, questions []string, echos []bool) ([]string, error)
+
+type AuthChallenge struct {
+	ChallengeID string   `json:"challenge_id"`
+	FlowID      string   `json:"flow_id"`
+	Round       int      `json:"round"`
+	Hop         string   `json:"hop,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Instruction string   `json:"instruction,omitempty"`
+	Questions   []string `json:"questions"`
+	Echos       []bool   `json:"echos"`
+}
+
+type AuthAnswer struct {
+	ChallengeID string   `json:"challenge_id"`
+	Answers     []string `json:"answers"`
+}
+
 // SessionStatus represents the current state of a session.
 type SessionStatus string
 

@@ -1,11 +1,14 @@
 package sshclient
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/open-mcp-ai/termcp/pkg/api"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -14,20 +17,28 @@ import (
 // Shared by BuildClientConfig and DialConn so the default stays consistent.
 const defaultDialTimeout = 30 * time.Second
 
+var (
+	ErrInteractiveCallback = errors.New("ssh keyboard-interactive callback failed")
+	ErrAnswerCount         = errors.New("ssh keyboard-interactive requires one answer per question")
+)
+
 // DialAuth configures SSH client authentication and host verification for a
 // non-internal (remote) server.
 type DialAuth struct {
-	User              string
-	Password          string
-	PrivateKey        string
-	KeyPassphrase     string
-	TrustUnknownHost  bool
-	KnownHostsContent string
-	DialTimeout       time.Duration
+	Context             context.Context
+	Hop                 string
+	KeyboardInteractive api.KeyboardInteractiveFunc
+	User                string
+	Password            string
+	PrivateKey          string
+	KeyPassphrase       string
+	TrustUnknownHost    bool
+	KnownHostsContent   string
+	DialTimeout         time.Duration
 }
 
 // BuildClientConfig builds an ssh.ClientConfig for dialing a user-supplied host.
-// At least one of Password or PrivateKey must be non-empty.
+// Supply at least one of Password, PrivateKey or KeyboardInteractive.
 // If TrustUnknownHost is true, host keys are not verified (insecure).
 // If false, KnownHostsContent must contain OpenSSH known_hosts lines.
 func BuildClientConfig(auth DialAuth) (*ssh.ClientConfig, error) {
@@ -37,8 +48,8 @@ func BuildClientConfig(auth DialAuth) (*ssh.ClientConfig, error) {
 	}
 	pw := auth.Password
 	keyPEM := strings.TrimSpace(auth.PrivateKey)
-	if pw == "" && keyPEM == "" {
-		return nil, fmt.Errorf("provide ssh_password and/or ssh_private_key for remote SSH")
+	if pw == "" && keyPEM == "" && auth.KeyboardInteractive == nil {
+		return nil, fmt.Errorf("provide ssh_password, ssh_private_key or a keyboard-interactive callback for remote SSH")
 	}
 
 	var methods []ssh.AuthMethod
@@ -51,6 +62,31 @@ func BuildClientConfig(auth DialAuth) (*ssh.ClientConfig, error) {
 			return nil, fmt.Errorf("ssh private key: %w", err)
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
+	}
+
+	if callback := auth.KeyboardInteractive; callback != nil {
+		hop := auth.Hop
+		ctx := auth.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		methods = append(methods, ssh.KeyboardInteractive(func(name, instruction string, questions []string, echos []bool) ([]string, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			answers, err := callback(ctx, hop, name, instruction, questions, echos)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if err != nil {
+				// Callback errors may contain prompts or answers.
+				return nil, ErrInteractiveCallback
+			}
+			if len(answers) != len(questions) {
+				return nil, ErrAnswerCount
+			}
+			return answers, nil
+		}))
 	}
 
 	var hostKeyCallback ssh.HostKeyCallback
