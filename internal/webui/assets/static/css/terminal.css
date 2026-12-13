@@ -298,6 +298,105 @@
     text-align: center;
     padding: 16px;
   }
+  /* The keyboard-interactive form. It lives in the same body slot the connecting
+     spinner uses, because it IS the connecting state once the host asks — there is
+     no terminal yet, so there is nothing else the window could show.
+
+     The box centres itself; the two forms inside decide their own alignment. A
+     question reads left to right like the sentence it is, the dead state is three
+     short centred lines with no reading order. */
+  .shell-auth {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 18px 20px;
+    max-width: 420px;
+    align-self: center;
+    justify-content: center;
+    color: var(--term-fg-muted);
+    font-size: 13px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  /* The frame label. Quiet and small: it exists to say "the words below are the
+     host's", not to compete with the question it introduces. */
+  .shell-auth-from {
+    font-size: 11px;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+    opacity: .6;
+  }
+  .shell-auth-title { color: var(--term-fg-bright); font-size: 14px; font-weight: 600; }
+  .shell-auth-hint { margin: 0 0 4px; }
+  .shell-auth-q { margin-top: 4px; }
+  /* The input's own box, so the eye can sit inside it. .psw-wrap from approval.css
+     carries a margin-bottom for the connection dialog's stacked fields; this form
+     uses flex gap, so the wrapper is defined here instead of borrowed. */
+  .shell-auth-field { position: relative; display: flex; }
+  .shell-auth input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 7px 9px;
+    border: 1px solid var(--term-border-4);
+    border-radius: 4px;
+    background: var(--term-white-04, rgba(255,255,255,.04));
+    color: var(--term-fg-bright);
+    font: inherit;
+    /* The caret is named rather than inherited. `caret-color` defaults to
+       `currentColor`, and this field's colour comes from a token chain
+       (--term-fg-bright -> --text-primary) that a theme may remap; naming it here
+       keeps the caret the same colour as the text in every theme, instead of
+       leaving it to whatever `color` last resolved to. */
+    caret-color: var(--term-fg-bright);
+  }
+  .shell-auth-field input { padding-right: 30px; }
+  .shell-auth input::placeholder { color: var(--term-fg-muted); opacity: .8; }
+  .shell-auth input:focus-visible { outline: 2px solid var(--term-accent); outline-offset: -1px; }
+  .shell-auth-field .psw-eye {
+    position: absolute; right: 2px; top: 0; bottom: 0; width: 26px; padding: 0;
+    border: none; background: transparent; color: var(--term-fg-muted);
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+  }
+  .shell-auth-field .psw-eye:hover { color: var(--term-fg-bright); }
+  /* One question, one line: the field grows, the button keeps its width beside it. */
+  .shell-auth-row { display: flex; align-items: stretch; gap: 8px; }
+  .shell-auth-row > .shell-auth-field,
+  .shell-auth-row > input { flex: 1 1 auto; min-width: 0; }
+  .shell-auth-row > .btn { flex: 0 0 auto; }
+  .shell-auth-err { margin: 2px 0 0; color: var(--term-red, #f87171); }
+  /* Only reachable when a host sends a challenge with no questions at all. */
+  .shell-auth-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+  /* The dead state: one left-aligned column, itself centred in the window. Each
+     line starts at the same x, so the eye reads it as one block. Centring each
+     line separately made three different left edges — a sentence, a button and a
+     marker, all indented by their own width — which is what "not aligned" means
+     to a reader. */
+  .shell-auth-dead {
+    display: flex; flex-direction: column; align-items: stretch;
+    align-self: center; max-width: 100%;
+  }
+  .shell-auth-dead-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  }
+  .shell-auth-dead-row p { margin: 0; }
+  /* A caption, not a disclosure: there is nothing left to open, so it does not
+     look like something that opens. */
+  .shell-auth-detail {
+    margin: 10px 0 0; padding: 0;
+    font-size: 12px; opacity: .7;
+  }
+  .shell-auth-raw {
+    text-align: left;
+    margin: 6px 0 0; padding: 8px 10px;
+    max-height: 120px; overflow: auto;
+    white-space: pre-wrap; word-break: break-word;
+    font-size: 11px; line-height: 1.4;
+    border-radius: 4px;
+    background: var(--term-white-04, rgba(255,255,255,.04));
+    color: var(--term-fg-muted);
+  }
   .shell-pending-spinner {
     width: 34px;
     height: 12px;

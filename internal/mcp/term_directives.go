@@ -303,13 +303,30 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		}
 		return []envelope.Slot{s.directiveInfo(ctx, stmt, win)}
 	case "notify":
+		// THE RIGHT HALF OF `connect … | notify …` is only reachable through its left
+		// half, so reaching it here means something routed it alone — and a toast about a
+		// session nobody named is the silent kind of wrong. Refused by name, the way `read`
+		// refuses a stranded `write`.
+		if stmt.Piped {
+			return []envelope.Slot{badRequest(stmt, "this is the right half of a `|`; it runs as part of the pipeline")}
+		}
 		return []envelope.Slot{s.directiveNotify(ctx, stmt, win)}
 	case "help":
 		return []envelope.Slot{s.directiveHelp(stmt, win)}
 
 	// --- connect: a new SSH link ---
 	case "connect":
+		// `connect <host> | notify …` IS ONE INSTRUCTION: start the session and pull the
+		// person to THIS one. The pairing is declared in the table, so the parser has
+		// already refused every other right half by the time the pair arrives here.
+		if stmt.Pipe != nil {
+			return s.connectNotify(ctx, stmt, win)
+		}
 		return s.directiveOpen(ctx, stmt, win, wantPTY(stmt))
+
+	// --- auth: answer the question a pending connect is parked on ---
+	case "auth":
+		return []envelope.Slot{s.directiveAuth(ctx, stmt, win)}
 
 	// --- open: a child of an existing session, or a peer through it ---
 	case "open":

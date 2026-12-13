@@ -178,11 +178,14 @@ out=$(termj '{"command":123}')
 check "#338 非字符串拒绝" "$out" '"code":400' 
 
 # ---------------------------------------------------------------------------
-say "#352 `|` 只是 read|write，不是通用管道"
+say "#352 `|` 只有两对（read|write、connect|notify），不是通用管道"
 out=$(term "grep x | head")
 b=$(body "$out")
 check "#352 拒绝 shell 管道（左侧不是指令也一样）" "$out" '"code":400'
-check "#352 报错点名 read | write 这一对" "$b" 'read | write is the only pairing'
+check "#352 就近词先把它当拼错的指令" "$b" 'unknown directive: grep'
+out=$(term "frobnicate x | head")
+b=$(body "$out")
+check "#352 报错点名两对 pairing" "$b" 'read … | write …` or `connect … | notify …'
 check "#352 报错说明不是通用管道" "$b" 'not a general pipe'
 check "#352 报错指出 shell 管道写在 payload 里" "$b" 'run <channel> $1'
 check_not "#352 不再把 | 说成通用管道操作符" "$b" 'only pipeline this language has'
@@ -190,6 +193,27 @@ out=$(term "read $SID:1 | grep x")
 b=$(body "$out")
 check "#352 右侧不是指令时也点名 pair" "$out" '"code":400'
 check "#352 且给出 payload 写法" "$b" 'ls | wc -l'
+out=$(term "connect internal | write $SID file /tmp/pipe-target.txt")
+b=$(body "$out")
+check "#352 起会话这一端不能配 write" "$out" '"code":400'
+check "#352 且报错仍点名 read | write 这一对" "$b" 'only as `read'
+out=$(term "read $SID:1 | notify hi")
+b=$(body "$out")
+check "#352 通知这一端也不能配 read" "$out" '"code":400'
+check "#352 且报错点名第二对" "$b" 'connect … | notify …'
+
+# 加糖的那一对：起会话和叫人去看是一句话，--on 由左半边填。
+out=$(term "connect internal --name sugar | notify the box is up")
+b=$(body "$out")
+check "#352 connect|notify 可用（200）" "$out" '"code":200'
+SUGAR=$(printf '%s' "$out" | grep -oE '[0-9a-f]{12}:[0-9]+' | head -1)
+check "#352 回复里带着新会话的句柄" "$SUGAR" ':'
+check "#352 通知里的 session_id 就是刚起的那个" "$b" "session_id: ${SUGAR%%:*}"
+out=$(term "connect internal --name sugar2 | notify --on other hi")
+b=$(body "$out")
+check "#352 右半边自己指定 --on 被拒" "$out" '"code":400'
+check "#352 拒绝里说明左半边就是那个会话" "$b" 'the left half names'
+term "close $SUGAR" >/dev/null
 out=$(term "read $SID:1 | write $SID file /tmp/pipe-target.txt")
 check "#352 read | write 仍然可用" "$out" '202'
 out=$(term "read $SID:1 | write $SID file /a | write $SID file /b")

@@ -36,10 +36,13 @@ Then the three things they must know before the first task:
   2. REVIEW IS THEIR SWITCH. With Review on, every write you send waits in a queue with
      Accept / Reject buttons, and nothing runs until they click. That is where they
      supervise you — tell them to leave it on.
-  3. THREE THINGS ONLY THEY CAN DO, and you must ask rather than try:
+  3. FOUR THINGS ONLY THEY CAN DO, and you must ask rather than try:
        type a password        (you are refused on purpose; use notify)
+       answer a one-time code a host asks for mid-handshake — the pending session's
+                              window shows the question and a box to type it into; you
+                              cannot answer it for them, and ` + "`auth`" + ` needs their value
        unlock a host          (Keychain in the top bar; a host encrypted at rest answers
-                               you 409 host_locked until they unlock it)
+                              you 409 host_locked until they unlock it)
        decide a queued write  (Accept / Reject — nobody else can answer it)
 
 The panels, in the words on screen, so you can name one when they are lost:
@@ -68,9 +71,9 @@ words on that screen — quote them, and when a person says the button is not th
 what the top bar says instead of reaching for their tab. (A CDP connection to a browser YOU
 started is a different thing, covered by help cdp; it is not a door into theirs.)
 
-The Web UI is the same instance you are talking to: one page at /, four columns and
-two docks. Its state is shared with the directives, so a change there shows up in your
-` + "`ls`" + ` and vice versa. GET /api.md is the REST surface behind it, readable without a token.
+The Web UI is the same instance you are talking to: one page at /. Its state is shared
+with the directives, so a change there shows up in your ` + "`ls`" + ` and vice versa. GET /api.md
+is the REST surface behind it, readable without a token.
 
 PANEL              A PERSON CAN                                        YOU
 hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, get host <name>,
@@ -93,7 +96,7 @@ archive (archive-grid)  read the sessions that are OVER, export or        ls --a
                    delete them in bulk                               rm <s>
 forward (modal-forward)  add a local / remote / dynamic forward, with a    open <s> forward …, ls <s> forward,
                    jump target                                       close <s> forward <id>
-files (in a tab)   browse, upload, download, mkdir, rename, delete   ls <s> file <dir>, read|write <s> file,
+files (in a tab)   browse, upload, download, mkdir, rename, delete   read|write <s> file,
                                                                      create|rm <s> file
 clients (clients-menu)  who is attached right now, agent or person        no directive; get <s> shows the
                                                                      approval state of your own calls
@@ -178,7 +181,7 @@ FIND A NAME BEFORE USING IT — guessing is the most expensive habit:
   get a1f3:1 mcp:1 tools <name>       one input schema
   get a1f3:1 mcp:1 prompts <name>     its prompts, or one expanded into messages
   help <verb> | help <noun> | help args          the local grammar
-  ls | ls host | ls ext | ls <session> file <dir>   live state
+  ls | ls host | ls ext | ls <session>              live state
 
 READ, DO NOT RE-RUN — an unfinished reply is not a failure:
   Still-Running: true (204) means the command is still going; ` + "`read <session>:<n>`" + ` is how
@@ -240,9 +243,63 @@ Counts are from the same 4625 calls.
     Two thirds of peer-call failures. ` + "`get … tools`" + ` is one call and answers it.
 
   a non-UTF-8 console that refused the whole reply               22
-    --encoding gbk on the call (or on connect/open), not a retry.
+    --encoding gbk on the tool call (or ` + "`read <s>:1 --encoding gbk`" + `), not a retry.
 `
 )
+
+// usePage explains the pooled target, because it is not a node: nothing appears in
+// `ls` under that name, and a caller that reads it as a session looks for one.
+const usePage = `A TARGET SHAPE, NOT A NODE: ` + "`use:<host>`" + ` names the pool's own session for
+that host, for the calls that need no channel of yours.
+
+  run use:internal $1              one command, answered with its output
+  read use:internal file /etc/hosts   a file, without opening a session
+  write use:internal file /tmp/x
+  get use:internal file /tmp
+
+WHY IT EXISTS. connect + open + read + close is four calls for one file, and most of
+what a caller does with a host is one line whose only product is its output. The pool
+holds ONE session per host, reused across callers (so a second call skips the
+handshake) and reaped when idle. It appears in ` + "`ls`" + ` labelled by the host, with the
+note ` + "`(no live channel …)`" + ` — it is not yours to close, and ` + "`close`" + ` on it would take
+the pool away from everyone.
+
+WHEN NOT TO USE IT. Anything interactive or long: the pooled session is shared, so
+two callers typing into it interleave, and there is no handle of your own to come
+back to. Use ` + "`connect <host>`" + ` for that. A host whose profile declares
+` + "`keyboard_interactive = true`" + ` cannot be pooled safely either: it parks on a question
+that the caller who happens to be dialling has to answer. Such a host is refused by
+name (400 invalid_argument) rather than pooled: ` + "`connect <host>`" + ` answers 202 with the
+question, ` + "`auth <session> --answer $1`" + ` finishes it, and that session's channels then run
+the commands you would have sent through the pool.
+`
+
+// statesPage names every session status, because a caller that branches on
+// `Status:` needs the whole set: the pages that mention one state each are read
+// separately, and a reader holding two of the four had nowhere to ask for the rest.
+const statesPage = `A session is in exactly one of these, and ` + "`get <session>`" + ` prints it as ` + "`status:`" + `.
+
+  running        the link is up. Channels open and close inside it; the session
+                 stays running when the last one exits, because ` + "`open`" + ` still works.
+  awaiting_auth  a pending connect parked on a keyboard-interactive question. Live,
+                 listed, addressable, and with NO channel yet. ` + "`get`" + ` prints the
+                 question and ` + "`auth <session> --answer $1`" + ` finishes it; unanswered
+                 for 120s it turns ` + "`error`" + `.
+  exited         the command finished. The record and its output stay readable.
+  error          the dial or the handshake failed, and ` + "`exit_reason`" + ` (or the error
+                 on ` + "`get`" + `) says why. A pending connect whose question was never
+                 answered lands here.
+
+CHANNELS HAVE THEIR OWN STATE, and it is the same word with a narrower meaning: a
+channel is ` + "`running`" + ` while its process lives and ` + "`exited`" + ` after. ` + "`awaiting_auth`" + `
+never applies to a channel, because a channel does not exist until the answer lands.
+
+A WRONG ANSWER IS NOT A STATE. Whether a rejected code gets another question is the
+server's decision, so the second question arrives as another park, and a host that
+gives one attempt drops the connection and the session turns ` + "`error`" + `.
+
+` + "`ls`" + ` shows only ` + "`running`" + ` and ` + "`awaiting_auth`" + ` without ` + "`--all`" + `; the archive is the rest.
+`
 
 // TopicPage answers a help topic that is not a verb, a node or an argument.
 //
@@ -258,6 +315,17 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 		return eventsPage, true
 	case "reply", "responses", "status", "headers", "error-codes":
 		return replyPage, true
+	// THE SET OF STATES IS A PAGE, because a caller branching on `Status:` needs the
+	// whole vocabulary and every other page names them one at a time. `help states`
+	// used to be a 400, so a reader holding two of the four had nowhere to ask for
+	// the rest.
+	case "states", "statuses", "state", "lifecycle", "awaiting_auth", "awaiting-auth", "parked":
+		return statesPage, true
+	// `use:<host>` IS AN ADDRESS THE PAGES USE CONSTANTLY (run, read, write, get), and
+	// `help use` answered 400 with the suggestion "did you mean ls?" — a wrong turn for
+	// the prefix a caller reads second-most after `<session>:<index>`.
+	case "use", "pool", "pooled":
+		return usePage, true
 	// THE HUMAN-ONLY WORDS HAVE PAGES TOO, and they are the `help ui` page: a caller that
 	// types `help keychain` or `help daemon` is asking what that thing is and who may turn
 	// it, which is exactly the row it lands on. A 400 for a word the interface itself uses

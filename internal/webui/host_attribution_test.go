@@ -195,7 +195,7 @@ func TestConnectionDialogPinsOnlyTheInternalName(t *testing.T) {
 	body := readAssetLF(t, "static/js/conn-form.js")
 	// openConnModal runs from its declaration to the next top-level statement; the
 	// slice is checked by the test itself, which fails if it holds no readOnly.
-	modal := between(t, body, "function openConnModal(", "\ndocument.getElementById('conn-f-auth').onchange")
+	modal := between(t, body, "function openConnModal(", "\n/** The connection dialog's open generation.")
 
 	script := `
 const fs = require('fs');
@@ -237,6 +237,11 @@ vm.runInContext('var editingConnName = \'\'; var connEntries = null;\n' +
   'function _connTOMLToForm() {} function _connTemplateFor() { return \'\'; }\n' +
   'function _connShowView() {} function loadConnections() {}\n' +
   'function resetConnPasswordVisibility() {} function showModal() {}\n' +
+  // The dialog also bumps its open generation, builds the three auth checkboxes and
+  // clears the previous Test verdict. None of that is about readOnly, so they are
+  // stubs — but they must exist, or the slice runs into an undefined name.
+  'function bumpConnModalSeq() { return 1; } function connModalSeq() { return 1; }\n' +
+  'function ensureConnAuthChecks() {} function resetConnTestResult() {}\n' +
   modal, sandbox);
 
 let bad = 0;

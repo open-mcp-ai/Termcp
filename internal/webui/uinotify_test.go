@@ -74,7 +74,7 @@ func TestUINotifyHub_SlowClientDoesNotBlockOthers(t *testing.T) {
 
 func TestBroadcastUINotify_BareHandlerIsSafe(t *testing.T) {
 	var h Handler // zero value: no hub, no sessions
-	if got := h.BroadcastUINotify("", "t", "m", "", 5); got != 0 {
+	if got := h.BroadcastUINotify("", "t", "m", "", 5, false, false); got != 0 {
 		t.Fatalf("delivered = %d, want 0", got)
 	}
 }
@@ -85,13 +85,15 @@ func TestBroadcastUINotify_PayloadShape(t *testing.T) {
 	ch := make(chan []byte, 1)
 	defer hub.register(ch)()
 
-	if got := h.BroadcastUINotify("", "hello", "world", "sess-1", 7); got != 1 {
+	if got := h.BroadcastUINotify("", "hello", "world", "sess-1", 7, false, false); got != 1 {
 		t.Fatalf("delivered = %d, want 1", got)
 	}
 
 	select {
 	case b := <-ch:
-		want := []byte(`{"duration_seconds":7,"level":"info","message":"world","session_id":"sess-1","title":"hello","type":"ui_notify"}`)
+		// show/quiet ride along as fields, so a page that predates them ignores them
+		// and a page that knows them tells "bring the window" from "toast only".
+		want := []byte(`{"duration_seconds":7,"level":"info","message":"world","quiet":false,"session_id":"sess-1","show":false,"title":"hello","type":"ui_notify"}`)
 		if !reflect.DeepEqual(b, want) {
 			t.Fatalf("payload = %s, want %s", b, want)
 		}

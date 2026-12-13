@@ -144,6 +144,17 @@ type Op struct {
 	// of teaching a construct it does not implement — which is the one way a
 	// downstream that inherits this hint stops telling its callers about a feature
 	// that is not there (issue #352).
+	//
+	// A SECOND PAIRING NAMES ITS COUNTERPART IN THE SAME STRING: `connect` is
+	// "source:notify" and `notify` is "sink:connect", so `connect … | notify …` is a
+	// pairing this vocabulary has — the session the left end makes is the one the
+	// right end announces — and `connect … | write …` is still refused. Both ends
+	// must name each other, for the same reason a source with no sink is not a pipe:
+	// half a declaration is a pairing the caller would be told about and refused.
+	//
+	// THE COPY PAIR IS THE ONE DECLARED BY SIDE ALONE, which is why the refusal text
+	// can still explain what a copy is without asking the table for prose. See
+	// Grammar.PipePair (that pair) and Grammar.PipePairs (all of them).
 	PipeEnd string
 
 	// PayloadType says what the bytes after the target ARE, and it is the declaration
@@ -577,18 +588,27 @@ func NewGrammar(ops []Op) *Grammar {
 // DefaultGrammar is the vocabulary this build ships, indexed once.
 var DefaultGrammar = NewGrammar(ops)
 
-// PipePair returns the verbs this vocabulary allows on the two sides of a `|`, or
-// two empty names when it has no pipe operator at all.
+// PipePair returns the verbs of the COPY pair — the two ends declared by side
+// alone — or two empty names when this vocabulary has no copy pipeline.
 //
 // A PAIR, NOT A BOOLEAN, because the refusal has to name what the caller may
 // write. One source with no sink (or the reverse) is not a pipe either, so the
 // answer is empty unless both ends are declared.
+//
+// IT IS THE COPY PAIR, not "the" pairing: a vocabulary may declare a second one by
+// naming its counterpart in PipeEnd (`connect … | notify …`), and PipePairs lists
+// everything. This one stays the pair the copy sentences are written around, so
+// `read | write` keeps saying what it always said.
 func (g *Grammar) PipePair() (source, sink string) {
 	if g == nil {
 		g = DefaultGrammar
 	}
 	for _, op := range g.ops {
-		switch op.PipeEnd {
+		side, peer := splitPipeEnd(op.PipeEnd)
+		if peer != "" {
+			continue // a named pairing; PipePairs lists it after this one
+		}
+		switch side {
 		case "source":
 			if source == "" {
 				source = op.Name
@@ -603,6 +623,46 @@ func (g *Grammar) PipePair() (source, sink string) {
 		}
 	}
 	return "", ""
+}
+
+// PipePairs returns every pairing this vocabulary declares for `|`, as
+// (source, sink): the copy pair first, then each pair whose ends name each other
+// in PipeEnd, in table order.
+//
+// THE COPY PAIR LEADS because it is the pair the operator is named for — bytes
+// moving between two nodes — and it is the one every sentence about a copy is
+// written around. A pairing declared by name is a sugar on the same character, so
+// it is listed after it.
+func (g *Grammar) PipePairs() [][2]string {
+	if g == nil {
+		g = DefaultGrammar
+	}
+	var pairs [][2]string
+	if src, sink := g.PipePair(); src != "" && sink != "" {
+		pairs = append(pairs, [2]string{src, sink})
+	}
+	for _, op := range g.ops {
+		side, peer := splitPipeEnd(op.PipeEnd)
+		if side != "source" || peer == "" {
+			continue
+		}
+		other, known := g.Lookup(peer)
+		if !known {
+			continue
+		}
+		if otherSide, otherPeer := splitPipeEnd(other.PipeEnd); otherSide == "sink" && otherPeer == op.Name {
+			pairs = append(pairs, [2]string{op.Name, peer})
+		}
+	}
+	return pairs
+}
+
+// splitPipeEnd splits a PipeEnd declaration into its side and the counterpart it
+// names: "source:notify" is the source end of a pairing with `notify`, and a bare
+// "source" names nobody and therefore belongs to the copy pair.
+func splitPipeEnd(end string) (side, peer string) {
+	side, peer, _ = strings.Cut(end, ":")
+	return side, peer
 }
 
 // PayloadVerb names the verb this vocabulary uses to hand a shell command line to a
@@ -723,7 +783,7 @@ func unusedMessage(sub Subst, names []string, emptyCmd bool) string {
 //	                          the session has several channels
 //
 // A channel target must therefore say WHICH channel. The spelling that does is
-// `<session>:<index>` (what `ps` prints for every channel, index 1 included) and a
+// `<session>:<index>` (what `ls` prints for every channel, index 1 included) and a
 // resource locator with an index. A bare session id is none of them: it names a
 // container, and a container is not a channel.
 func checkTargetKind(op Op, target string) *Error {

@@ -22,16 +22,23 @@ var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 // DialSpec holds the dial-time SSH fields shared by a remote Entry and a JumpSpec.
 // It is embedded with toml:",squash" so TOML keys stay flat (host = ..., not [dialspec]).
 type DialSpec struct {
-	Host               string `toml:"host,omitempty"`
-	Port               int    `toml:"port,omitempty"`
-	User               string `toml:"user,omitempty"`
-	Password           string `toml:"password,omitempty"`
-	PrivateKey         string `toml:"private_key,omitempty"`
-	KeyPassphrase      string `toml:"key_passphrase,omitempty"`
-	TrustUnknownHost   *bool  `toml:"trust_unknown_host,omitempty"`
-	KnownHosts         string `toml:"known_hosts,omitempty"`
-	DialTimeoutSeconds int    `toml:"dial_timeout_seconds,omitempty"`
-	Proxy              string `toml:"proxy,omitempty"` // e.g. "socks5://user:pass@host:port"
+	Host          string `toml:"host,omitempty"`
+	Port          int    `toml:"port,omitempty"`
+	User          string `toml:"user,omitempty"`
+	Password      string `toml:"password,omitempty"`
+	PrivateKey    string `toml:"private_key,omitempty"`
+	KeyPassphrase string `toml:"key_passphrase,omitempty"`
+	// KeyboardInteractive is a METHOD beside password and private_key, not a
+	// substitute for one: the SSH client tries the methods it was handed in order,
+	// so a profile may declare any combination of the three and must declare at
+	// least one. It means "this host may ask a question during the handshake" — a
+	// one-time code, a bastion's MFA prompt — and the session starts parked on that
+	// question so a person can answer it.
+	KeyboardInteractive bool   `toml:"keyboard_interactive,omitempty"`
+	TrustUnknownHost    *bool  `toml:"trust_unknown_host,omitempty"`
+	KnownHosts          string `toml:"known_hosts,omitempty"`
+	DialTimeoutSeconds  int    `toml:"dial_timeout_seconds,omitempty"`
+	Proxy               string `toml:"proxy,omitempty"` // e.g. "socks5://user:pass@host:port"
 }
 
 // Entry is stored as data-dir/ssh_configs/<name>/config.toml
@@ -139,7 +146,7 @@ func ParseAndValidate(data []byte) (*Entry, error) {
 		}
 		return &e, nil
 	case KindRemote:
-		if err := validateDialSpec(&e.DialSpec, "remote config"); err != nil {
+		if err := validateDialSpec(&e.DialSpec, "remote config", true); err != nil {
 			return nil, err
 		}
 		if err := validateJump(e.Jump); err != nil {
@@ -175,6 +182,9 @@ func refuseDialFieldsOnInternal(e *Entry) error {
 	if strings.TrimSpace(e.PrivateKey) != "" {
 		found = append(found, "private_key")
 	}
+	if e.KeyboardInteractive {
+		found = append(found, "keyboard_interactive")
+	}
 	if e.Jump != nil {
 		found = append(found, "jump")
 	}
@@ -200,7 +210,12 @@ func validateDefaultMode(e *Entry) error {
 
 // validateDialSpec checks the shared dial fields. label prefixes error messages
 // (e.g. "remote config", `jump "host"`).
-func validateDialSpec(d *DialSpec, label string) error {
+//
+// allowKeyboardInteractive is false for a bastion hop: the question is answered
+// for the TARGET, so a hop that offered to be asked would be answering a
+// different machine's prompt. It is true for the target itself, where
+// keyboard-interactive is a third method beside a password and a key.
+func validateDialSpec(d *DialSpec, label string, allowKeyboardInteractive bool) error {
 	d.Host = strings.TrimSpace(d.Host)
 	d.User = strings.TrimSpace(d.User)
 	if d.Host == "" {
@@ -211,7 +226,10 @@ func validateDialSpec(d *DialSpec, label string) error {
 	}
 	d.Password = strings.TrimSpace(d.Password)
 	d.PrivateKey = strings.TrimSpace(d.PrivateKey)
-	if d.Password == "" && d.PrivateKey == "" {
+	if d.Password == "" && d.PrivateKey == "" && !(allowKeyboardInteractive && d.KeyboardInteractive) {
+		if allowKeyboardInteractive {
+			return fmt.Errorf("%s needs at least one of password, private_key or keyboard_interactive: %w", label, ErrInvalid)
+		}
 		return fmt.Errorf("%s needs password or private_key: %w", label, ErrInvalid)
 	}
 	if d.Port < 0 || d.Port > 65535 {
@@ -252,7 +270,15 @@ func validateJump(j *JumpSpec) error {
 	}
 	j.Host = strings.TrimSpace(j.Host)
 	label := fmt.Sprintf("jump %q", j.Host)
-	if err := validateDialSpec(&j.DialSpec, label); err != nil {
+	// A BASTION IS NEVER ASKED. The keyboard-interactive callback belongs to the
+	// target the person is authenticating TO; handing it to a hop would answer one
+	// machine's prompt with another machine's credential. Refused rather than
+	// accepted-and-ignored, because a profile that says keyboard-interactive and
+	// silently does not offer it is a lie about what the connection does.
+	if j.KeyboardInteractive {
+		return fmt.Errorf("%s cannot use keyboard_interactive: a bastion only relays TCP, and the question is answered for the host it forwards to. Give the bastion a password or a private_key: %w", label, ErrInvalid)
+	}
+	if err := validateDialSpec(&j.DialSpec, label, false); err != nil {
 		return err
 	}
 	return validateJump(j.Jump)
@@ -372,16 +398,17 @@ func dialSpecToRemote(d *DialSpec) *session.RemoteSSH {
 	}
 	proxy, _ := sshclient.ParseProxyURL(d.Proxy) // validated upstream by ParseAndValidate
 	return &session.RemoteSSH{
-		Host:               d.Host,
-		Port:               port,
-		User:               d.User,
-		Password:           d.Password,
-		PrivateKey:         pem,
-		KeyPassphrase:      d.KeyPassphrase,
-		TrustUnknownHost:   trust,
-		KnownHosts:         d.KnownHosts,
-		DialTimeoutSeconds: d.DialTimeoutSeconds,
-		Proxy:              proxy,
+		Host:                d.Host,
+		Port:                port,
+		User:                d.User,
+		Password:            d.Password,
+		PrivateKey:          pem,
+		KeyPassphrase:       d.KeyPassphrase,
+		KeyboardInteractive: d.KeyboardInteractive,
+		TrustUnknownHost:    trust,
+		KnownHosts:          d.KnownHosts,
+		DialTimeoutSeconds:  d.DialTimeoutSeconds,
+		Proxy:               proxy,
 	}
 }
 

@@ -40,6 +40,8 @@ func (s *Server) handlerFor(tool string) toolHandler {
 		return s.handleTerm
 	case "session_start":
 		return s.handleStartSession
+	case "session_auth":
+		return s.handleAuthSession
 	case "session_list":
 		return s.handleListSessions
 	case "session_info":

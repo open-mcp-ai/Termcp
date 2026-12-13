@@ -17,8 +17,27 @@ const maxNotifyMessageLen = 2000
 // wakes an agent, which is what the retired reverse-wake-up rules tried to do.
 func (s *Server) handleNotifyUser(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := request.GetArguments()
+	show := getBool(args, "show", false)
+	quiet := getBool(args, "quiet", false)
+
+	// --quiet has one meaning: skip the toast, which is the default behaviour. On its
+	// own it would deliver nothing at all, so it is refused rather than silently ignored.
+	if quiet && !show {
+		return toolError(CodeInvalidArgument, "%s",
+			"`--quiet` skips the toast, so it needs `--show` to have something left to do: "+
+				"notify --on <session> --show --quiet"), nil
+	}
+
+	sessionID := strings.TrimSpace(getString(args, "session_id", ""))
+	// --show brings ONE session's window forward, so the session is not optional.
+	if show && sessionID == "" {
+		return toolError(CodeInvalidArgument, "%s",
+			"`--show` brings one session's window forward, so it needs `--on <session>`"), nil
+	}
+
 	message := strings.TrimSpace(getString(args, "message", ""))
-	if message == "" {
+	// The body is only required when there is a toast to put it in.
+	if message == "" && !quiet {
 		return toolError(CodeInvalidArgument, "%s", "message is required"), nil
 	}
 	// A TRUNCATED TOAST SAYS IT WAS TRUNCATED (issue #204).
@@ -57,7 +76,6 @@ func (s *Server) handleNotifyUser(ctx context.Context, request mcp.CallToolReque
 		durationSec = 600
 	}
 
-	sessionID := strings.TrimSpace(getString(args, "session_id", ""))
 	if sessionID != "" {
 		sess, bad := s.requireSession(sessionID)
 		if bad != nil {
@@ -69,7 +87,7 @@ func (s *Server) handleNotifyUser(ctx context.Context, request mcp.CallToolReque
 
 	delivered := 0
 	if s.uiNotify != nil {
-		delivered = s.uiNotify(level, title, message, sessionID, durationSec)
+		delivered = s.uiNotify(level, title, message, sessionID, durationSec, show, quiet)
 	}
 	out := map[string]any{"ok": true, "delivered": delivered, "title": title, "level": level}
 	if sessionID != "" {

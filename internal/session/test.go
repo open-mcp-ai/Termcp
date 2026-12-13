@@ -34,7 +34,7 @@ func TestConnection(ctx context.Context, r *RemoteSSH) *TestResult {
 	res := &TestResult{}
 	defer func() { res.DurationMS = time.Since(start).Milliseconds() }()
 
-	client, closers, err := buildChainClient(ctx, r)
+	client, closers, err := buildChainClient(ctx, r, nil)
 	if err != nil {
 		// Describe the error (with a hint) for the Web UI caller.
 		logTestFailure(r, err)

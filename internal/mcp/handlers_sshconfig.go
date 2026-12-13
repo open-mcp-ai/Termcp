@@ -29,6 +29,7 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 	password := strings.TrimSpace(getString(args, "password", ""))
 	privateKey := strings.TrimSpace(getString(args, "private_key", ""))
 	keyPassphrase := strings.TrimSpace(getString(args, "key_passphrase", ""))
+	keyboardInteractive := getBool(args, "keyboard_interactive", false)
 	port := int(getFloat64(args, "port", 22))
 	trustUnknown := getBool(args, "trust_unknown_host", false)
 	knownHosts := strings.TrimSpace(getString(args, "known_hosts", ""))
@@ -48,16 +49,17 @@ func (s *Server) handleCreateSSHConfig(ctx context.Context, request mcp.CallTool
 		DefaultMode:     defaultMode,
 		DefaultApproval: defaultApproval,
 		DialSpec: sshconfig.DialSpec{
-			Host:               host,
-			Port:               port,
-			User:               user,
-			Password:           password,
-			PrivateKey:         privateKey,
-			KeyPassphrase:      keyPassphrase,
-			TrustUnknownHost:   &trustUnknown,
-			KnownHosts:         knownHosts,
-			DialTimeoutSeconds: dialTimeout,
-			Proxy:              proxy,
+			Host:                host,
+			Port:                port,
+			User:                user,
+			Password:            password,
+			PrivateKey:          privateKey,
+			KeyPassphrase:       keyPassphrase,
+			KeyboardInteractive: keyboardInteractive,
+			TrustUnknownHost:    &trustUnknown,
+			KnownHosts:          knownHosts,
+			DialTimeoutSeconds:  dialTimeout,
+			Proxy:               proxy,
 		},
 	}
 
@@ -409,6 +411,9 @@ func (s *Server) handleGetSSHConfig(ctx context.Context, request mcp.CallToolReq
 			"dial_timeout":   d.DialTimeoutSeconds,
 			"has_passphrase": d.KeyPassphrase != "",
 		}
+		if d.KeyboardInteractive {
+			m["keyboard_interactive"] = true
+		}
 		if d.TrustUnknownHost != nil {
 			m["trust_unknown_host"] = *d.TrustUnknownHost
 		}
@@ -438,7 +443,7 @@ func (s *Server) handleGetSSHConfig(ctx context.Context, request mcp.CallToolReq
 		out["default_approval"] = true
 	}
 	if ent.Jump != nil {
-		out["jump"] = jumpDoc(ent.Jump)
+		out["jump"] = jumpDoc(ent.Jump, masked)
 	}
 	return jsonResult(out), nil
 }
@@ -448,11 +453,25 @@ func (s *Server) handleGetSSHConfig(ctx context.Context, request mcp.CallToolReq
 // A DEEPER CHAIN IS NOT EXPRESSIBLE AS FLAGS, only in the imported file shape — which is
 // exactly why it has to be printed: an entry that reaches its target through two hops
 // reported ONE and looked complete.
-func jumpDoc(j *sshconfig.JumpSpec) map[string]any {
+func jumpDoc(j *sshconfig.JumpSpec, masked bool) map[string]any {
+	host, user, port := j.Host, j.User, j.Port
+	if masked {
+		/* THE BASTION IS THE SAME KIND OF SECRET as the target, and it was printed in
+		   clear while the target beside it said `masked: true`: a reader who saw the
+		   flag would have believed the whole entry was covered, and the jump block was
+		   exactly the address the mask exists to hide. Same rule, same three fields. */
+		if host != "" {
+			host = maskFixedWidth
+		}
+		if user != "" {
+			user = maskFixedWidth
+		}
+		port = 0
+	}
 	m := map[string]any{
-		"host":           j.Host,
-		"port":           j.Port,
-		"user":           j.User,
+		"host":           host,
+		"port":           port,
+		"user":           user,
 		"has_password":   j.Password != "",
 		"private_key":    j.PrivateKey,
 		"known_hosts":    j.KnownHosts,
@@ -464,7 +483,7 @@ func jumpDoc(j *sshconfig.JumpSpec) map[string]any {
 		m["trust_unknown_host"] = *j.TrustUnknownHost
 	}
 	if j.Jump != nil {
-		m["jump"] = jumpDoc(j.Jump)
+		m["jump"] = jumpDoc(j.Jump, masked)
 	}
 	return m
 }
@@ -538,6 +557,11 @@ func applyEntryEdits(existing *sshconfig.Entry, args map[string]any) {
 	if _, ok := args["trust_unknown_host"]; ok {
 		t := getBool(args, "trust_unknown_host", false)
 		existing.TrustUnknownHost = &t
+	}
+	// Presence, like the two booleans around it: `keyboard_interactive: false` is how a
+	// profile stops offering the method, and an edit that never mentions it must not.
+	if _, ok := args["keyboard_interactive"]; ok {
+		existing.KeyboardInteractive = getBool(args, "keyboard_interactive", false)
 	}
 }
 

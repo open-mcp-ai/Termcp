@@ -39,15 +39,44 @@ type startSessionBody struct {
 	ParentSessionID string   `json:"parent_session_id"`
 }
 
-func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	var body startSessionBody
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+// httpFailure is a refused request with the machine-readable code the Web UI
+// branches on. It exists so the validation that turns a body into a session
+// config can live in ONE place: two create routes share it (the ordinary one and
+// the keyboard-interactive one), and a second copy of these checks would be the
+// one that drifts.
+type httpFailure struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (e *httpFailure) Error() string { return e.msg }
+
+func fail(status int, code, msg string) *httpFailure {
+	return &httpFailure{status: status, code: code, msg: msg}
+}
+
+// writeFailure renders a refused create: {code, error} when the refusal has a
+// code a client can branch on, the bare sentence otherwise.
+func writeFailure(w http.ResponseWriter, err error) {
+	var f *httpFailure
+	if errors.As(err, &f) && f.code != "" {
+		writeJSON(w, f.status, map[string]string{"code": f.code, "error": f.msg})
 		return
 	}
+	status := http.StatusBadRequest
+	if errors.As(err, &f) {
+		status = f.status
+	}
+	http.Error(w, err.Error(), status)
+}
+
+// startBodyConfig validates a create-session body and resolves the profile it
+// names. It writes nothing: the caller decides the reply, which is what lets the
+// interactive route answer 202 where this one answers 200.
+func (h *Handler) startBodyConfig(body startSessionBody) (session.Config, string, error) {
 	if strings.TrimSpace(body.Command) == "" && len(body.Args) > 0 {
-		http.Error(w, "command is required when args are provided", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "command is required when args are provided")
 	}
 
 	cfgName, ent, remote, err := h.resolveSSH(body.SSHConfig)
@@ -58,36 +87,27 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		   client — can say that in its own language instead of echoing an English
 		   sentence. */
 		if errors.Is(err, configstore.ErrKeyNotLoaded) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"code":  "key_locked",
-				"error": "This host is encrypted and the key that seals it is not loaded.",
-			})
-			return
+			return session.Config{}, "", fail(http.StatusConflict, "key_locked",
+				"This host is encrypted and the key that seals it is not loaded.")
 		}
 		/* Ciphertext whose key was deleted is not a body the client can fix either,
 		   and it is not the same problem as "load that key": no key will ever make it
 		   readable. Say that instead of echoing an English sentence. */
 		if sshconfig.IsOrphanedCiphertext(err) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"code":  "config_encryption_orphaned",
-				"error": "This host was encrypted with a key that has been deleted.",
-			})
-			return
+			return session.Config{}, "", fail(http.StatusConflict, "config_encryption_orphaned",
+				"This host was encrypted with a key that has been deleted.")
 		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", err.Error())
 	}
 
 	cmd, args := sshconfig.EffectiveCommand(ent, body.Command, body.Args)
 	if strings.TrimSpace(cmd) == "" && len(args) > 0 {
-		http.Error(w, "command is required when args are provided", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "command is required when args are provided")
 	}
 
 	mode := sshconfig.EffectiveMode(ent, body.Mode)
 	if mode != "pty" && mode != "pipe" {
-		http.Error(w, "mode must be pty or pipe", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "mode must be pty or pipe")
 	}
 	sessName := strings.TrimSpace(body.Name)
 	if sessName == "" {
@@ -98,24 +118,21 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		rows = 24
 	}
 	if rows > 1000 {
-		http.Error(w, "rows out of range", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "rows out of range")
 	}
 	cols := body.Cols
 	if cols < 1 {
 		cols = 80
 	}
 	if cols > 1000 {
-		http.Error(w, "cols out of range", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "cols out of range")
 	}
 	onExit := strings.TrimSpace(strings.ToLower(body.OnExit))
 	if onExit != "" && onExit != string(session.OnExitKeep) && onExit != string(session.OnExitClose) {
-		http.Error(w, "on_exit must be keep or close", http.StatusBadRequest)
-		return
+		return session.Config{}, "", fail(http.StatusBadRequest, "", "on_exit must be keep or close")
 	}
 
-	sess, err := h.Sessions.Create(session.Config{
+	return session.Config{
 		Command:      cmd,
 		Args:         args,
 		Mode:         api.SessionMode(mode),
@@ -127,14 +144,49 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		DefaultShell: sshconfig.EffectiveDefaultShell(ent),
 		Approval:     sshconfig.EffectiveApproval(ent),
 		OnExit:       session.OnExitPolicy(onExit),
-		// The browser cancels this fetch when the user closes the pending window,
-		// so the dial has to stop with it: otherwise the connect completes into a
-		// session no window is showing.
-		Ctx: r.Context(),
-	})
+	}, cfgName, nil
+}
+
+func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	var body startSessionBody
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	cfg, cfgName, err := h.startBodyConfig(body)
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	// The browser cancels this fetch when the user closes the pending window, so
+	// the dial has to stop with it: otherwise the connect completes into a session
+	// no window is showing.
+	cfg.Ctx = r.Context()
+
+	sess, err := h.Sessions.Create(cfg)
 	if err != nil {
 		http.Error(w, sshclient.DescribeDialError(err), http.StatusBadRequest)
 		return
+	}
+	// A PROFILE THAT DECLARES keyboard_interactive MAKES THIS CREATE ASYNCHRONOUS, and
+	// the browser does not have to know which kind of host it picked: the question
+	// arrives during the handshake, so the answer is "202 and here is what it asked".
+	// The same route answers both ways — a route chosen by the caller would be a second
+	// place the method list lives, and the copy is the one that drifts.
+	//
+	// NO r.Context() REACHES A PENDING DIAL: CreatePending binds it to the session's own
+	// context, because this request ENDS with the question and the half-open connection
+	// has to outlive it. Closing the session is what cancels it.
+	if b := sess.AuthBridge(); b != nil {
+		st, ok := authWait(r.Context(), b)
+		if !ok || !st.Done {
+			writeJSON(w, http.StatusAccepted, authBody(sess, st))
+			return
+		}
+		if st.Error != "" {
+			http.Error(w, st.Error, http.StatusBadGateway)
+			return
+		}
 	}
 	// No pid here either - see the MCP session_start handler for why (the process
 	// is remote and SSH does not report its number).

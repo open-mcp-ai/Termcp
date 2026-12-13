@@ -2777,6 +2777,10 @@ function focusShellWindow(ex, opts) {
   /* The tab bar's own "hide all" is a global state; showing one window has to
      clear it or the window we just raised stays invisible. */
   if (_winsHidden) showAllWindows();
+  /* opts.noFocus: put the window in front of the person without moving the cursor
+     out of whatever they are typing in. A push from an agent must not interrupt an
+     input: being shown something and being handed the keyboard are two things. */
+  if (opts.noFocus) return;
   var ch = ex._activeChannelSid && ex._channels && ex._channels[ex._activeChannelSid];
   var t = ch ? ch.term : ex._term;
   if (t) { try { t.focus(); } catch (e) {} }

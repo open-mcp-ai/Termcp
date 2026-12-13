@@ -45,6 +45,19 @@ func (s *Server) checkUseRunAdmission(ctx context.Context, target string) *mcp.C
 
 // ensureUseContainer returns the live `use:<host>` session for a host,
 // creating it if one does not already exist (issue #255).
+// useNeedsAnswer is `use:<host>` on a profile that declares keyboard_interactive.
+// It is its own type rather than a wrapped sentinel so the reply carries one clean
+// sentence instead of a sentinel's prefix ("invalid ssh config: …" described a
+// profile that is perfectly valid).
+type useNeedsAnswer struct{ host string }
+
+func (e useNeedsAnswer) Error() string {
+	return fmt.Sprintf("use:%s declares keyboard_interactive, and a pooled session has nobody to "+
+		"answer the question it asks during the handshake. `connect %s` answers 202 with the "+
+		"question, `auth <session> --answer $1` finishes it, and that session's channels then run "+
+		"the commands you would have sent through the pool", e.host, e.host)
+}
+
 func (s *Server) ensureUseContainer(ctx context.Context, host string) (*session.Session, error) {
 	if s.sessMgr == nil {
 		return nil, errors.New("no session manager")
@@ -69,6 +82,14 @@ func (s *Server) ensureUseContainer(ctx context.Context, host string) (*session.
 		remote, err := sshconfig.RemoteFromEntry(entry, s.sshConfigs.ConfigDir(host))
 		if err != nil {
 			return nil, fmt.Errorf("resolve profile %s: %w", host, err)
+		}
+		// A POOLED HOST CANNOT ANSWER A QUESTION. Keyboard-interactive needs a person
+		// during the handshake, and a `use:` container has no caller to ask: the dial
+		// fails and the caller reads `500 operation_failed: session has exited`, which
+		// names neither the cause nor the way out. The method is on the profile, so it
+		// is knowable before the dial, and it is the profile that has to change.
+		if remote.KeyboardInteractiveWanted() {
+			return nil, useNeedsAnswer{host: host}
 		}
 		cfg.Remote = remote
 	}
@@ -132,8 +153,14 @@ func (s *Server) runUse(ctx context.Context, stmt directive.Statement, win termA
 		// the connection failed (the server's answer). Mapping both to 500
 		// operation_failed made a typo in the host name read like an outage.
 		code := CodeOperationFailed
-		if errors.Is(err, sshconfig.ErrNotFound) {
+		switch {
+		case errors.Is(err, sshconfig.ErrNotFound):
 			code = CodeSSHConfigNotFound
+		case errors.As(err, new(useNeedsAnswer)):
+			// THE PROFILE IS THE PROBLEM, NOT THIS SERVER: a host declared to ask a
+			// question has no pooled session to ask it in, and answering 500 invites a
+			// retry that cannot succeed. 400 names the argument the caller must change.
+			code = CodeInvalidArgument
 		}
 		return s.slotFromFailure(ctx, stmt, &toolFailure{code: code, msg: err.Error()})
 	}

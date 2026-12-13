@@ -72,6 +72,20 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		sessName = cfgName
 	}
 
+	// KEYBOARD-INTERACTIVE IS DECLARED BY THE PROFILE, and this handler does not ask for
+	// it: the question arrives during the handshake, so "ask me" belongs to the host
+	// (keyboard_interactive = true) and not to the call that happens to dial it. A
+	// profile that declares it makes the session pending whatever called Create.
+	//
+	// --answer IS THE ONE-CALL SPELLING for a code the caller already holds, so it is
+	// only meaningful against a profile that declares the method — refused before the
+	// dial rather than accepted and dropped, which is what a flag with no effect is.
+	answer := getString(args, "answer", "")
+	if answer != "" && !remote.KeyboardInteractiveWanted() {
+		return toolError(CodeInvalidArgument, "%s",
+			"`answer` replies to a keyboard-interactive question, and this profile does not declare one: set keyboard_interactive = true on it first"), nil
+	}
+
 	sess, err := s.sessMgr.Create(session.Config{
 		Command:      cmd,
 		Args:         execArgs,
@@ -91,10 +105,20 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		Namespace: callerNamespace(ctx),
 		// An aborted MCP call cancels this context, and the dial stops with it
 		// rather than registering a session whose caller has already gone away.
+		//
+		// A PENDING SESSION IGNORES IT, on purpose: CreatePending binds the dial to
+		// the session's own context, because this request ends as soon as the
+		// question is reported and the connection has to outlive it.
 		Ctx: ctx,
 	})
 	if err != nil {
 		return toolError(CodeConnectionFailed, "%s", sshclient.DescribeDialError(err)), nil
+	}
+
+	if bridge := sess.AuthBridge(); bridge != nil {
+		// The question may already be waiting (a fast host) or may still be on its
+		// way; authReply waits for the first observation either way.
+		return s.authReply(ctx, sess, bridge.Timeout(), answer)
 	}
 
 	// No pid: the process runs on the remote, and SSH does not report its number

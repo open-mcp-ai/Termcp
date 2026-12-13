@@ -39,7 +39,11 @@ import (
 var flagProbes = map[string]string{
 	// `--argv` and `--args` take the REST OF THE LINE, so they are last: a known flag
 	// after one is refused rather than handed to the program.
-	"connect": `connect ${1} --name ${2} --on-exit ${3} --rows ${4} --cols ${5} --size ${6} --argv ${7}`,
+	"connect": `connect ${1} --name ${2} --on-exit ${3} --rows ${4} --cols ${5} --size ${6} --answer ${7} --argv ${8}`,
+	// `auth` is the second half of a connect that had to ask: one value flag, and the
+	// hostile-string test is exactly right for it — an answer with a space in it must
+	// arrive as one word, or the code the person typed is not the code that is sent.
+	"auth": `auth ${1} --answer ${2}`,
 	"open": `open h --name ${1} --on-exit ${2} --rows ${3} --cols ${4} --size ${5} --bind-host ${6} --remote-host ${7} ` +
 		`--remote-port ${8} --local-port ${9} --local-host ${10} --target ${11} --argv ${12}`,
 	"get":    `get h file /x --op ${1}`,

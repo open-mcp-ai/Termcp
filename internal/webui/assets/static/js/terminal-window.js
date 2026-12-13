@@ -156,6 +156,11 @@ function finalizePendingShellWindow(win, connLabel, sessionId, shellId, pos, opt
   if (sidEl) sidEl.textContent = stripSessionPrefix(sessionId);
   var pend = win.querySelector('.shell-pending');
   if (pend) pend.remove();
+  /* The challenge form is not hidden by the terminal, it is UNDER it: xterm's
+     instance is absolutely positioned, so the form keeps its layout box and stays
+     focusable behind a pane nobody can see. It is answered, so it goes. */
+  var authForm = win.querySelector('.shell-auth');
+  if (authForm) authForm.remove();
   _wireChannelTabBar(win);
   _initShellWindowUI(win, connLabel, sessionId);
   wireReviewBar(win);
@@ -435,7 +440,12 @@ function startSessionAndOpenShell(connName, pos, opt) {
   };
   if (opt.name) body.name = opt.name;
   else if (connName) body.name = connName;
-  return fetch(apiPath('/api/sessions'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal })
+  /* A host that asks a question during the handshake needs no different route: the
+     PROFILE declares the method (`keyboard_interactive = true`), and the server answers
+     202 with the question when that is what the host does. One route, so the browser
+     never has to know the method list — that copy is the one that drifts. */
+  var url = apiPath('/api/sessions');
+  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal })
     .then(function (r) {
       if (!r.ok) return r.text().then(function (t) {
         /* The body may be a {code, error} pair (a key that is not loaded, for
@@ -454,8 +464,11 @@ function startSessionAndOpenShell(connName, pos, opt) {
     })
     .then(function (j) {
       var sid = j && j.session_id;
-      var shellId = j && (j.shell_id || j.session_id);
       if (!sid) throw new Error('No session_id in response');
+      if (j.status === 'awaiting_auth') {
+        return _askAuthChallenge(pendingWin, connName, sid, j.challenge, pos);
+      }
+      var shellId = j && (j.shell_id || j.session_id);
       if (!shellId) throw new Error('No shell_id in response');
       pendingWin._connectAbort = null;
       if (pendingWin.parentNode) {
@@ -473,6 +486,181 @@ function startSessionAndOpenShell(connName, pos, opt) {
     });
 }
 
+
+/** The keyboard-interactive form, shown in the window that is still connecting.
+ *
+ *  A HOST THAT ASKS HAS NO SHELL YET. The session exists (the server makes the
+ *  record before dialling), but the handshake is parked on this question, so there
+ *  is nothing to open a channel on and no terminal to type into — the question is
+ *  the whole of what this window can show. Answering it either raises the next
+ *  round or lets the connect finish, and the window becomes the terminal it was
+ *  always going to be.
+ *
+ *  CLOSING THE WINDOW IS THE WAY OUT: it deletes the pending session, which
+ *  cancels the half-open connection on the server. That rides on _connectAbort,
+ *  the same cancellation the close button already performs for a dial in flight,
+ *  so a cancelled challenge does not leave a session nobody can reach. */
+function _askAuthChallenge(win, connName, sid, challenge, pos) {
+  if (!win || !win.parentNode) {
+    /* Closed before the question arrived: nothing can show it, so the session it
+       belongs to is cancelled here rather than left dialling for its timeout. */
+    fetch(apiPath('/api/sessions/' + encodeURIComponent(sid)), { method: 'DELETE' }).catch(function () {});
+    return Promise.resolve(null);
+  }
+  win._connectAbort = { abort: function () {
+    fetch(apiPath('/api/sessions/' + encodeURIComponent(sid)), { method: 'DELETE' }).catch(function () {});
+  } };
+  var ch = challenge || {};
+  var questions = ch.questions || [];
+  var echos = ch.echos || [];
+  var body = win.querySelector('.shell-channel-body');
+  if (!body) return Promise.resolve(null);
+  /* THE FRAME IS OURS, THE WORDS BELOW IT ARE THE HOST'S. A remote sshd writes its
+     prompt in its own language, so an English "Verification code:" inside a Chinese
+     page is not a translation somebody forgot — it is what the server said. Without
+     this line the two are indistinguishable and the page reads as half-translated;
+     with it, the line below is legibly the host speaking. */
+  var html = '<form class="shell-auth">' +
+    '<div class="shell-auth-from">' + escapeHtml(t('auth.fromHost', { round: ch.round || 1 })) + '</div>' +
+    (ch.name ? '<div class="shell-auth-title">' + escapeHtml(ch.name) + '</div>' : '') +
+    (ch.instruction ? '<p class="shell-auth-hint">' + escapeHtml(ch.instruction) + '</p>' : '');
+  var submitHtml = '<button type="submit" class="btn btn-primary">' + escapeHtml(t('auth.answer')) + '</button>';
+  for (var i = 0; i < questions.length; i++) {
+    /* MASKED UNLESS THE HOST SAYS OTHERWISE. echos[i] is the host saying whether it
+       will echo the value back, which is exactly the question "is this a secret" — a
+       code or a password is hidden, a username is not. */
+    var masked = !echos[i];
+    var field = masked
+      ? '<div class="shell-auth-field"><input type="password" id="shell-auth-a' + i + '" class="psw-input" autocomplete="off" spellcheck="false">' +
+        '<button type="button" class="psw-eye" title="' + escapeHtml(t('modal.conn.showPassword')) + '" aria-label="' +
+        escapeHtml(t('modal.conn.showPassword')) + '">' + SVG_EYE_OPEN + SVG_EYE_CLOSED + '</button></div>'
+      : '<input type="text" id="shell-auth-a' + i + '" autocomplete="off" spellcheck="false">';
+    /* THE ANSWER BUTTON SITS BESIDE THE FIELD IT SUBMITS. On its own line it was a
+       separate object below the question, so the eye at the end of the input and
+       the button below it read as two controls of the same weight. A question is
+       one line: label, value, send. */
+    html += '<label class="shell-auth-q" for="shell-auth-a' + i + '">' + escapeHtml(questions[i] || '') + '</label>' +
+      '<div class="shell-auth-row">' + field + (i === questions.length - 1 ? submitHtml : '') + '</div>';
+  }
+  html += '<p class="shell-auth-err" role="alert" style="display:none"></p>';
+  if (!questions.length) html += '<div class="shell-auth-actions">' + submitHtml + '</div>';
+  html += '</form>';
+  body.innerHTML = html;
+  var form = body.querySelector('.shell-auth');
+  var errEl = form.querySelector('.shell-auth-err');
+  var submit = form.querySelector('button[type=submit]');
+  var inputs = form.querySelectorAll('input');
+  /* The eye is wired here rather than through a document-level handler: this form
+     is rebuilt on every round, so a listener bound once at load would point at the
+     input of a round that no longer exists. */
+  form.querySelectorAll('.psw-eye').forEach(function (btn) {
+    btn.addEventListener('click', function () { _toggleEye(btn); });
+  });
+  if (inputs[0]) { try { inputs[0].focus(); } catch (e) {} }
+  return new Promise(function (resolve, reject) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var answers = [];
+      for (var k = 0; k < inputs.length; k++) {
+        if (!inputs[k].value) {
+          errEl.textContent = t('auth.required');
+          errEl.style.display = 'block';
+          inputs[k].focus();
+          return;
+        }
+        answers.push(inputs[k].value);
+      }
+      errEl.style.display = 'none';
+      submit.disabled = true;
+      fetch(apiPath('/api/sessions/' + encodeURIComponent(sid) + '/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answers: answers })
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.text().then(function (txt) {
+            /* A 4xx is "nothing is waiting" (already answered, or expired): the answer
+               cannot be retried, so it is reported and the form stays disabled. Anything
+               else is the host or the transport, and the form is usable again. */
+            var f = new Error(txt || String(r.status));
+            f.code = r.status;
+            throw f;
+          });
+        }
+        return r.json();
+      }).then(function (j) {
+        if (j.status === 'awaiting_auth') {
+          /* Another round, which is also what a REJECTED code looks like: the form is
+             rebuilt from the new question rather than reused, so a changed question is
+             never answered with the previous one's text. */
+          return _askAuthChallenge(win, connName, sid, j.challenge, pos).then(resolve, reject);
+        }
+        var shellId = j.shell_id || j.session_id;
+        win._connectAbort = null;
+        if (win.parentNode && shellId) {
+          finalizePendingShellWindow(win, connName || 'session', sid, shellId, pos, { index: j.index || 0 });
+        } else {
+          openShellWindow(connName || 'session', sid, pos);
+        }
+        resolve(j);
+      }).catch(function (err) {
+        /* THE HANDSHAKE IS OVER. A 4xx here means "nothing is waiting" and a 5xx
+           means the host hung up instead of accepting the answer; either way no
+           goroutine is left to read another one. Re-enabling the button after a
+           5xx made a dead session look answerable, which is what invited the
+           second submit whose error then filled the form. */
+        _authFormDead(win, connName, sid, pos, form, err);
+      });
+    });
+  });
+}
+
+/* _authFormDead is the only true sentence left once the handshake has ended: the
+   connection is gone and this question can never be answered. It replaces the
+   form rather than decorating it — a disabled input above a red paragraph still
+   reads as "fix the value and try again", and there is no value that can fix it.
+
+   The raw error goes behind a disclosure instead of into the paragraph. It names
+   ssh methods, tried users and library internals; it is diagnostic material, not
+   a sentence for a person, and at four lines it buries the one fact that matters.
+
+   RE-STARTING IS THE ONLY WAY FORWARD, because the handshake that held the
+   question is gone. That new connect is a new session id; the window keeps its
+   place, so it looks in-place even though the record underneath is replaced. */
+function _authFormDead(win, connName, sid, pos, form, err) {
+  /* The host's own words are dropped with the form: the question it asked can no
+     longer be answered, so repeating it above "the connection is closed" would
+     only look like something is still being asked.
+
+     The dead form is one left-aligned column, centred as a block: what happened and
+     what to do about it on one line, then the raw error, always visible. It shares
+     no markup with the question form — a question row and this row look alike but
+     have no sizing rule in common, and making them share one produced a stack of
+     overrides that existed only to undo each other. */
+  form.className = 'shell-auth';
+  form.innerHTML =
+    '<div class="shell-auth-dead">' +
+      '<div class="shell-auth-dead-row">' +
+        '<p>' + escapeHtml(t('auth.dead')) + '</p>' +
+        '<button type="button" class="btn btn-primary">' + escapeHtml(t('auth.retry')) + '</button>' +
+      '</div>' +
+      /* THE DETAIL IS NOT A TOGGLE. It was a disclosure and it worked, but opening
+         it pushed the sentence and the button up the window and closing it pulled
+         them back: a person reading a diagnostic had to re-find the one control
+         they came for. Always open, capped and scrollable, so the three lines above
+         it never move. */
+      '<p class="shell-auth-detail">' + escapeHtml(t('auth.detail')) + '</p>' +
+      '<pre class="shell-auth-raw">' +
+        escapeHtml(String(err && (err.message || err))) + '</pre>' +
+    '</div>';
+  var retry = form.querySelector('.shell-auth-dead-row button');
+  if (retry) retry.addEventListener('click', function () {
+    /* Closing deletes the dead pending record through _connectAbort; the fresh
+       connect then opens a new placeholder at the same position. */
+    closeShellWindow(win);
+    startSessionAndOpenShell(connName, pos);
+  });
+}
 
 /** Mobile session switcher.
  *

@@ -15,7 +15,9 @@ var _connTemplateRemote = [
   '# user = "root"',
   '# port = 22',
   '',
-  '# Authentication: set exactly one of password / private_key.',
+  '# Authentication: set at least one of password / private_key / keyboard_interactive.',
+  '# The client tries them in that order; keyboard_interactive means this host asks a',
+  '# question during the handshake (a one-time code), so connects to it start pending.',
   '# password = ""',
   '# private_key = """',
   '# -----BEGIN OPENSSH PRIVATE KEY-----',
@@ -23,6 +25,7 @@ var _connTemplateRemote = [
   '# -----END OPENSSH PRIVATE KEY-----',
   '# """',
   '# key_passphrase = ""',
+  '# keyboard_interactive = true',
   '',
   '# Host key checking. trust_unknown_host accepts any key on first contact;',
   '# pin known_hosts to verify against a specific key instead.',
@@ -90,12 +93,12 @@ function _parseConnTOML(toml) {
 }
 
 function _newJumpCard() {
-  return { host:'', port:22, user:'', auth:'password', password:'', pem:'', passphrase:'', proxy:'' };
+  return { host:'', port:22, user:'', pw:true, key:false, password:'', pem:'', passphrase:'', proxy:'' };
 }
 function _sectionToJump(s) {
   return {
     host: s.host || '', port: s.port || 22, user: s.user || '',
-    auth: s.private_key ? 'key' : 'password',
+    pw: !!s.password, key: !!s.private_key,
     password: s.password || '', pem: s.private_key || '',
     passphrase: s.key_passphrase || '', proxy: s.proxy || ''
   };
@@ -119,7 +122,7 @@ function renderJumps() {
     card.className = 'jump-card';
     card.setAttribute('data-idx', idx);
     if (idx === jumpEditingIdx) {
-      var authIsKey = c.auth === 'key';
+      var authIsKey = c.key;
       card.innerHTML =
         '<div class="jump-card-h"><span>' + escapeHtml(t('jump.label', { n: idx+1 })) + '</span>' +
           '<span class="jump-card-actions">' +
@@ -132,15 +135,17 @@ function renderJumps() {
           '<div class="conn-field"><label data-i18n="modal.conn.field.port">Port</label><input type="number" data-f="port" value="' + _hesc(c.port||22) + '"></div>' +
           '<div class="conn-field"><label data-i18n="modal.conn.field.user">User</label><input type="text" data-f="user" value="' + _hesc(c.user) + '"></div>' +
         '</div>' +
-        '<div class="conn-field"><label data-i18n="modal.conn.field.auth">Auth</label><select data-f="auth"><option value="password" data-i18n="modal.conn.field.password"' + (authIsKey?'':' selected') + '>Password</option><option value="key" data-i18n="modal.conn.field.privateKey"' + (authIsKey?' selected':'') + '>Private Key</option></select></div>' +
-        '<div class="conn-field j-pw" style="' + (authIsKey?'display:none':'') + '"><label data-i18n="modal.conn.field.password">Password</label><input type="password" data-f="password" value="' + _hesc(c.password) + '"></div>' +
+        '<div class="conn-field conn-field-check"><span data-i18n="modal.conn.field.auth">' + _hesc(t('modal.conn.field.auth')) + '</span>' +
+          '<label class="conn-check" for="j-pw-' + idx + '"><input type="checkbox" id="j-pw-' + idx + '" data-f="pw"' + (c.pw?' checked':'') + '><span data-i18n="modal.conn.field.password">Password</span></label>' +
+          '<label class="conn-check" for="j-key-' + idx + '"><input type="checkbox" id="j-key-' + idx + '" data-f="key"' + (authIsKey?' checked':'') + '><span data-i18n="modal.conn.field.privateKey">Private Key</span></label></div>' +
+        '<div class="conn-field j-pw" style="' + (c.pw?'':'display:none') + '"><label data-i18n="modal.conn.field.password">Password</label><input type="password" data-f="password" value="' + _hesc(c.password) + '"></div>' +
         '<div class="conn-field j-pem" style="' + (authIsKey?'':'display:none') + '"><label data-i18n="modal.conn.field.privateKey">Private Key</label><textarea data-f="pem" rows="3">' + _hesc(c.pem) + '</textarea></div>' +
         '<div class="conn-field j-passphrase" style="' + (authIsKey?'':'display:none') + '"><label data-i18n="modal.conn.field.passphrase">Key Passphrase (optional)</label><input type="password" data-f="passphrase" value="' + _hesc(c.passphrase) + '"></div>' +
         '<div class="conn-field"><label data-i18n="jump.proxy">Proxy (optional)</label><input type="text" data-f="proxy" placeholder="socks5://..." value="' + _hesc(c.proxy) + '"></div>';
     } else {
       var host = c.host || t('jump.empty');
       var info = (c.user ? c.user + '@' : '') + host + (c.port && c.port !== 22 ? ':' + c.port : '');
-      var tag = c.auth === 'key' ? 'key' : (c.password || c.pem ? 'pwd' : '');
+      var tag = (c.key ? 'key' : '') + (c.pw && c.key ? '+' : '') + (c.pw ? 'pwd' : '');
       card.className = 'jump-card jump-summary';
       card.setAttribute('title', t('jump.editTip'));
       card.innerHTML =
@@ -181,11 +186,97 @@ function _jumpToLines(c, depth) {
   lines.push('host = ' + _tomlVal(c.host));
   var p = parseInt(c.port, 10) || 22; if (p !== 22) lines.push('port = ' + p);
   lines.push('user = ' + _tomlVal(c.user));
-  if (c.auth === 'key' || (c.pem && c.pem.trim())) lines.push('private_key = """\n' + c.pem + '\n"""');
-  else lines.push('password = ' + _tomlVal(c.password));
+  if (c.pw) lines.push('password = ' + _tomlVal(c.password));
+  if (c.key && c.pem && c.pem.trim()) lines.push('private_key = """\n' + c.pem + '\n"""');
   if (c.passphrase) lines.push('key_passphrase = ' + _tomlVal(c.passphrase));
   if (c.proxy) lines.push('proxy = ' + _tomlVal(c.proxy));
   return lines;
+}
+
+/* AUTH IS A LIST, NOT A CHOICE.
+
+   password, private_key and keyboard-interactive are three METHODS the SSH client
+   offers in that order, so a profile may declare any combination and must declare at
+   least one — which is why these are three checkboxes rather than the single select
+   that used to sit here (it wrote one key and silently dropped the other).
+
+   THE TOGGLE LIVES IN THE FIELD'S OWN LABEL, and only the INPUT is hidden. A checkbox
+   in a separate block above left the reader matching "密码 ☑" to an input three rows
+   down, with the two out of order and nothing saying which belonged to which — the
+   checkbox IS this method's heading, and the thing it turns on sits under it.
+
+   Built in JS rather than in index.html: that page carries a byte budget
+   (assetsplit_test.go). */
+function _connMethodLabel(fieldId, boxId, labelKey) {
+  var input = document.getElementById(fieldId);
+  if (!input) return false;
+  /* THE LABEL BELONGS TO THE FIELD, NOT TO THE INPUT'S PARENT. The password input sits
+     inside .psw-wrap (the eye button needs a positioning context), so "the label beside
+     the input" is two levels up — reaching for input.parentNode silently found nothing
+     and the two checkboxes were never built at all. */
+  var field = input.closest('.conn-field');
+  var label = field && field.querySelector('label');
+  if (!label) return false;
+  /* The `for` is dropped: the checkbox is now INSIDE the label, so a click on the
+     words already toggles it, and pointing `for` at the input as well would toggle
+     the box and focus a field on the same click. */
+  label.removeAttribute('for');
+  /* AND SO IS data-i18n, WHICH IS NOT COSMETIC. applyI18n() writes `textContent` for
+     every element carrying that attribute, so leaving it here made the next pass
+     overwrite the label's children — the checkbox that had just been inserted into it
+     vanished, and the row came back as plain text. The span below carries the key. */
+  label.removeAttribute('data-i18n');
+  label.className = 'conn-check';
+  /* The shared checkbox styling is scoped under this class (approval.css), and it also
+     gives the label-to-input gap the rest of the form uses. */
+  field.classList.add('conn-field-check');
+  /* THE KEY IS SET AS AN ATTRIBUTE, NOT WRITTEN INTO THE TEMPLATE. The i18n scan
+     reads the data-i18n attribute literals out of the source to find orphan keys, so a
+     concatenated one looks like a key named `' + labelKey + '`. Setting it on the
+     node keeps applyI18n() able to retranslate on a language switch, and keeps the
+     scan reading only real literals. */
+  label.innerHTML = '<input type="checkbox" class="conn-method-box" id="' + boxId + '">' +
+    '<span>' + _hesc(t(labelKey)) + '</span>';
+  var span = label.querySelector('span');
+  if (span) span.setAttribute('data-i18n', labelKey);
+  return true;
+}
+
+function ensureConnAuthChecks() {
+  if (document.getElementById('conn-f-auth-password')) return;
+  _connMethodLabel('conn-f-password', 'conn-f-auth-password', 'modal.conn.field.password');
+  _connMethodLabel('conn-f-pem', 'conn-f-auth-key', 'modal.conn.field.privateKey');
+  /* keyboard-interactive has no input of its own — the answer is typed when the host
+     asks — so its row follows the key group rather than heading one. */
+  var after = document.getElementById('conn-f-passphrase-wrap');
+  if (after) {
+    after.insertAdjacentHTML('afterend',
+      '<div class="conn-field conn-field-check"><label class="conn-check" for="conn-f-auth-ki">' +
+      '<input type="checkbox" id="conn-f-auth-ki"><span data-i18n="modal.conn.field.keyboardInteractive">' +
+      _hesc(t('modal.conn.field.keyboardInteractive')) + '</span></label>' +
+      '<div class="conn-check-hint" data-i18n="modal.conn.field.authHint">' +
+      _hesc(t('modal.conn.field.authHint')) + '</div></div>');
+  }
+  /* The text is written with t() as well as through the attributes: this markup appears
+     after the page's single i18n pass has already run, so an attribute alone would leave
+     it in English until the language is switched again. */
+  applyI18n(document.getElementById('conn-f-password').closest('.conn-field'));
+  applyI18n(document.getElementById('conn-f-pem').closest('.conn-field'));
+  var ki = document.getElementById('conn-f-auth-ki');
+  if (ki) applyI18n(ki.closest('.conn-field'));
+  ['conn-f-auth-password', 'conn-f-auth-key', 'conn-f-auth-ki'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.onchange = _connAuthChange;
+  });
+}
+
+function _connAuthBox(key) {
+  var suffix = key === 'password' ? 'password' : (key === 'private_key' ? 'key' : 'ki');
+  return document.getElementById('conn-f-auth-' + suffix);
+}
+function _connAuthChecked(key) {
+  var el = _connAuthBox(key);
+  return !!(el && el.checked);
 }
 
 function _connFormToTOML() {
@@ -199,11 +290,13 @@ function _connFormToTOML() {
     var p = parseInt(document.getElementById('conn-f-port').value, 10) || 22;
     if (p !== 22) lines.push('port = ' + p);
     lines.push('user = ' + _tomlVal(document.getElementById('conn-f-user').value.trim()));
-    var auth = document.getElementById('conn-f-auth').value;
-    if (auth === 'password') lines.push('password = ' + _tomlVal(document.getElementById('conn-f-password').value));
-    else lines.push('private_key = """\n' + document.getElementById('conn-f-pem').value + '\n"""');
+    var pw = document.getElementById('conn-f-password').value;
+    if (_connAuthChecked('password') && pw) lines.push('password = ' + _tomlVal(pw));
+    var pem = document.getElementById('conn-f-pem').value;
+    if (_connAuthChecked('private_key') && pem) lines.push('private_key = """\n' + pem + '\n"""');
     var pp = document.getElementById('conn-f-passphrase').value;
     if (pp) lines.push('key_passphrase = ' + _tomlVal(pp));
+    if (_connAuthChecked('keyboard_interactive')) lines.push('keyboard_interactive = true');
   }
   var sh = document.getElementById('conn-f-shell').value.trim();
   if (sh) lines.push('default_shell = ' + _tomlVal(sh));
@@ -232,17 +325,28 @@ function _connTOMLToForm(toml) {
   document.getElementById('conn-f-shell').value = o.default_shell || '';
   document.getElementById('conn-f-approval').checked = o.default_approval === true;
   document.getElementById('conn-f-proxy').value = o.proxy || '';
-  document.getElementById('conn-f-auth').value = o.private_key ? 'key' : 'password';
+  document.getElementById('conn-f-auth-password').checked = !!o.password;
+  document.getElementById('conn-f-auth-key').checked = !!o.private_key;
+  document.getElementById('conn-f-auth-ki').checked = o.keyboard_interactive === true;
   _connAuthChange();
   jumpCards = _jumpsFromSections(parsed.sections);
   jumpEditingIdx = -1; jumpEditingNew = false;
   renderJumps();
 }
 function _connAuthChange() {
-  var a = document.getElementById('conn-f-auth').value;
-  document.getElementById('conn-f-password-wrap').style.display = a === 'password' ? '' : 'none';
-  document.getElementById('conn-f-pem-wrap').style.display = a === 'key' ? '' : 'none';
-  document.getElementById('conn-f-passphrase-wrap').style.display = a === 'key' ? '' : 'none';
+  /* THE TOGGLE STAYS, ITS INPUT GOES. Hiding the whole field would hide the checkbox
+     that lives in its label, so an unchecked method could never be turned back on:
+     the control for "use a password" would disappear with the password box. What is
+     hidden is the thing you would type into — and the passphrase, which belongs to the
+     key rather than to a method of its own. */
+  var pw = _connAuthChecked('password');
+  var key = _connAuthChecked('private_key');
+  var pwBox = document.querySelector('#conn-f-password-wrap .psw-wrap');
+  if (pwBox) pwBox.style.display = pw ? '' : 'none';
+  var pem = document.getElementById('conn-f-pem');
+  if (pem) pem.style.display = key ? '' : 'none';
+  var pp = document.querySelector('#conn-f-passphrase-wrap .psw-wrap');
+  if (pp) pp.style.display = key ? '' : 'none';
 }
 function _connToggleView() {
   var formView = document.getElementById('conn-form-view');
@@ -310,6 +414,10 @@ function openConnModal(edit, name, kind) {
      here and read by every asynchronous writer, so a slow request started for
      this open cannot paint over a later one. */
   var seq = bumpConnModalSeq();
+  /* The three auth checkboxes are built once, on the first open: the profile form owns
+     them and the dialog is a singleton, so a later open finds them already there. Before
+     any writer fills the form, because _connTOMLToForm sets their .checked. */
+  ensureConnAuthChecks();
   var errEl = document.getElementById('modal-conn-err');
   errEl.style.display = 'none';
   errEl.textContent = '';
@@ -494,7 +602,6 @@ function showConnTestResult(text, color) {
   }
 }
 
-document.getElementById('conn-f-auth').onchange = _connAuthChange;
 document.getElementById('conn-toggle-view').onclick = _connToggleView;
 
 // ---- jump chain events ----
@@ -515,10 +622,12 @@ _jumpsBox.addEventListener('input', function (e) {
   var c = jumpCards[idx];
   if (t.type === 'checkbox') c[f] = t.checked;
   else c[f] = t.value;
-  if (f === 'auth') {
-    card.querySelector('.j-pw').style.display = t.value === 'password' ? '' : 'none';
-    card.querySelector('.j-pem').style.display = t.value === 'key' ? '' : 'none';
-    card.querySelector('.j-passphrase').style.display = t.value === 'key' ? '' : 'none';
+  if (f === 'pw') {
+    card.querySelector('.j-pw').style.display = t.checked ? '' : 'none';
+  }
+  if (f === 'key') {
+    card.querySelector('.j-pem').style.display = t.checked ? '' : 'none';
+    card.querySelector('.j-passphrase').style.display = t.checked ? '' : 'none';
   }
 });
 _jumpsBox.addEventListener('change', function (e) {
@@ -683,6 +792,18 @@ document.getElementById('conn-save').onclick = function () {
   if (!name) { err.textContent = t('err.name.required'); err.style.display = 'block'; return; }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) {
     err.textContent = t('err.name.invalid');
+    err.style.display = 'block';
+    return;
+  }
+  /* AT LEAST ONE METHOD, and it is checked HERE rather than only in the server for the
+     reason the name rules above are: the answer is about the form the user is looking
+     at. The three checkboxes are a LIST, so "none" is the only invalid combination —
+     any one of them on is a connection this client can attempt. Only the FORM view is
+     checked; the TOML view is the caller's own document and the server validates it. */
+  if (document.getElementById('conn-config-view').style.display === 'none' &&
+      !_connAuthChecked('password') && !_connAuthChecked('private_key') &&
+      !_connAuthChecked('keyboard_interactive')) {
+    err.textContent = t('err.auth.required');
     err.style.display = 'block';
     return;
   }
@@ -975,6 +1096,12 @@ function deleteSelectedNodes(names) {
    window it starts is centred like the card's own click — see dialogs.js. The
    dialog outlives the click that opened it, so a pointer position captured here
    would only ever be a stale coordinate from behind a modal backdrop. */
+/* THE KEYBOARD-INTERACTIVE OPT-IN IS GONE FROM THIS DIALOG, on purpose. It used to be
+   a checkbox here ("this host asks for a code"), which made every caller answer a
+   question about the host that only the host's profile can answer — and a session
+   started from the card list, where there is no dialog at all, could not answer it.
+   The method now lives on the profile (`keyboard_interactive = true`), and the create
+   route reads it: 202 with the question, or 200 with the shell. */
 function openStartModal(connName) {
   document.getElementById('modal-start-err').style.display = 'none';
   /* The dialog outlives the click that opened it and carries its target in a

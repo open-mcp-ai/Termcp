@@ -34,8 +34,8 @@ func TestEachSessionDialsItsOwnTransport(t *testing.T) {
 	}
 	defer second.Terminate(true, 0)
 
-	firstClient := first.execSession.SSHClient()
-	secondClient := second.execSession.SSHClient()
+	firstClient := first.execSession.Load().SSHClient()
+	secondClient := second.execSession.Load().SSHClient()
 	if firstClient == nil || secondClient == nil {
 		t.Fatalf("an internal session owns no SSH client (first=%v second=%v)", firstClient, secondClient)
 	}

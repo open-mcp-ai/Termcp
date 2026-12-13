@@ -54,8 +54,13 @@ func filterRunning(in []api.Session) []api.Session {
 	return out
 }
 
-// listableSessions is what a session list shows: the running sessions that belong
-// to the caller. A session in an infrastructure namespace was created by a
+// listableSessions is what a session list shows: the LIVE sessions that belong to
+// the caller. Live means running, or parked at `awaiting_auth` — a pending session
+// is one the caller just created, it has a real id, and hiding it made the caller
+// that lost the id unable to find the thing waiting for its answer (only `ls --all`
+// showed it, and `--all` is documented as "include what has EXITED").
+//
+// A session in an infrastructure namespace was created by a
 // subsystem — the extension layer keeps one per host — and is reached through that
 // subsystem's own handle (extension(action=list) hands out its session_id and
 // shell_id) rather than discovered in a list. Its id still resolves everywhere an
@@ -69,7 +74,7 @@ func filterRunning(in []api.Session) []api.Session {
 func listableSessions(in []api.Session, callerNS string) []api.Session {
 	out := make([]api.Session, 0, len(in))
 	for _, s := range in {
-		if s.Status != api.SessionRunning {
+		if s.Status != api.SessionRunning && s.Status != api.SessionAwaitingAuth {
 			continue
 		}
 		if !ns.Listable(s.Namespace, callerNS) {
@@ -78,6 +83,20 @@ func listableSessions(in []api.Session, callerNS string) []api.Session {
 		out = append(out, s)
 	}
 	return out
+}
+
+// countHiddenSessions counts the sessions a plain listing drops — finished ones the
+// caller's namespace may see. The count has to be reported: a listing that quietly
+// omitted 29 archived sessions read as "those are gone", and their output is still
+// readable. Channels had this count; sessions did not.
+func countHiddenSessions(in []api.Session, callerNS string) int {
+	n := 0
+	for _, s := range in {
+		if s.Status != api.SessionRunning && s.Status != api.SessionAwaitingAuth && ns.Listable(s.Namespace, callerNS) {
+			n++
+		}
+	}
+	return n
 }
 
 // requireSession resolves a session_id argument into the session it names. It is
@@ -302,7 +321,7 @@ func (s *Server) requireRunningSession(sessionID string) (*session.Session, *mcp
 		return nil, bad
 	}
 	if info := sess.Info(); info.Status != api.SessionRunning {
-		return nil, toolError(CodeSessionNotRunning, "%s", fmt.Sprintf("Session '%s' is closed (status %s); this operation needs a running session — read its output with `read`", sessionID, info.Status))
+		return nil, toolError(CodeSessionNotRunning, "%s", notRunningMessage(sessionID, info.Status)+"; this operation needs a running session")
 	}
 	return sess, nil
 }
@@ -485,6 +504,28 @@ func (s *Server) sftpClientContext(ctx context.Context, target string) (*sftp.Cl
 	return cli, release, nil
 }
 
+// notRunningMessage is the one sentence for "this address exists but is not
+// running". A session parked on a keyboard-interactive question is NOT closed: it
+// is live, listed, and waiting for an answer, so calling it closed sent the caller
+// looking for a dead session instead of answering the question it was holding.
+func notRunningMessage(id string, status api.SessionStatus) string {
+	if status == api.SessionAwaitingAuth {
+		return fmt.Sprintf("Session '%s' is waiting for an answer to a keyboard-interactive question (status %s); `auth %s --answer $1` finishes it", id, status, id)
+	}
+	return fmt.Sprintf("Session '%s' is closed (status %s); its output is still readable with `read`", id, status)
+}
+
+// notRunningCode is the STATUS that goes with notRunningMessage. A parked session
+// exists and is addressable, so 404 ("there is no such object") is the wrong answer
+// at the exact moment a caller is trying to do what the page told it to: 409 says the
+// object is there in the wrong state, which is what waiting for an answer is.
+func notRunningCode(status api.SessionStatus) string {
+	if status == api.SessionAwaitingAuth {
+		return CodeSessionNotRunning
+	}
+	return CodeSessionNotFound
+}
+
 // requireShell looks up a shell by shell_id for terminal I/O (never session_id).
 // The id may also be a termcp:// resource URL (session or shell form), a raw
 // session id (→ primary shell), or a raw shell id. Closed (DEAD) sessions are
@@ -503,14 +544,14 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 	if cs := s.sessMgr.GetChildShell(shellID); cs != nil {
 		if sess := s.sessMgr.Get(cs.ParentSessionID()); sess != nil {
 			if status := sess.Info().Status; status != api.SessionRunning {
-				return nil, toolError(CodeSessionNotFound, "%s", fmt.Sprintf("Session '%s' is closed (status %s); its output is still readable with `read`", sess.ID, status))
+				return nil, toolError(notRunningCode(status), "%s", notRunningMessage(sess.ID, status))
 			}
 		}
 		return cs, nil
 	}
 	if sess := s.sessMgr.Get(shellID); sess != nil {
 		if sess.Info().Status != api.SessionRunning {
-			return nil, toolError(CodeSessionNotFound, "%s", fmt.Sprintf("Session '%s' is closed (status %s); its output is still readable with `read`", shellID, sess.Info().Status))
+			return nil, toolError(notRunningCode(sess.Info().Status), "%s", notRunningMessage(shellID, sess.Info().Status))
 		}
 		// A SESSION IS NOT A CHANNEL, and resolving it to the primary one is what
 		// made `close <session> --force` a silent no-op (#132) and `run <session>`
@@ -518,7 +559,7 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 		// names the handle to use, because "which channel" is answerable in one
 		// line and leave the caller guessing otherwise.
 		return nil, toolError(CodeInvalidArgument, "%s",
-			fmt.Sprintf("Session '%s' is a container, not a channel. Name the channel explicitly, e.g. '%s:%d', which is what `ps` prints (see also `ps --shells`).",
+			fmt.Sprintf("Session '%s' is a container, not a channel. Name the channel explicitly, e.g. '%s:%d', which is what `ls` prints (see also `ls --shells`).",
 				shellID, shellID, sess.PrimaryShellIndex()))
 	}
 	// The locator branch runs BEFORE the short-handle branch, and must keep doing
@@ -573,7 +614,7 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 		}
 		if byName != nil {
 			if byName.Info().Status != api.SessionRunning {
-				return nil, toolError(CodeSessionNotFound, "%s", fmt.Sprintf("Session '%s' is closed (status %s); its output is still readable with `read`", byName.ID, byName.Info().Status))
+				return nil, toolError(notRunningCode(byName.Info().Status), "%s", notRunningMessage(byName.ID, byName.Info().Status))
 			}
 			cs, err := s.shellFromIndex(byName, h.Index)
 			if err != nil {
@@ -586,7 +627,7 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 		}
 		if sess := s.sessMgr.Get(h.SessionID); sess != nil {
 			if sess.Info().Status != api.SessionRunning {
-				return nil, toolError(CodeSessionNotFound, "%s", fmt.Sprintf("Session '%s' is closed (status %s); its output is still readable with `read`", sess.ID, sess.Info().Status))
+				return nil, toolError(notRunningCode(sess.Info().Status), "%s", notRunningMessage(sess.ID, sess.Info().Status))
 			}
 			cs, err := s.shellFromIndex(sess, h.Index)
 			if err != nil {

@@ -102,6 +102,12 @@ type Config struct {
 	// UseHost marks the per-host container `run use:<host>` records into
 	// (issue #255). It is copied to api.Session and stored on the manifest.
 	UseHost bool
+	// InteractiveAuth offers SSH keyboard-interactive to a remote target and makes
+	// the session start ASYNCHRONOUSLY: Create returns a session in `awaiting_auth`
+	// with no transport yet, and the dial finishes when the questions are answered
+	// (or fails on timeout). Nil — the default for every caller that does not ask —
+	// keeps the synchronous shape: success or error, never a third state.
+	InteractiveAuth *AuthBridge
 }
 
 // liveMeta is the mutable half of a session record: the facts that change while the
@@ -187,10 +193,25 @@ type Session struct {
 	terminateOnce sync.Once
 	deadOnce      sync.Once
 	exitOnce      sync.Once
-	execSession   *sshclient.ExecSession // written once at construction
-	buf           *buffer.Buffer
-	readerID      int
-	msgMgr        *message.Manager
+	// execSession is the transport. It is an atomic pointer rather than a plain field
+	// because a PENDING session is visible before its dial finishes: the write happens
+	// in the dial goroutine while the list, the Web UI and the locator may already be
+	// reading the session. Readers that need to know whether a transport exists check
+	// liveStatus first; Load() is what makes that check sound.
+	execSession atomic.Pointer[sshclient.ExecSession]
+	buf         *buffer.Buffer
+	readerID    int
+	msgMgr      *message.Manager
+	// authBridge is the keyboard-interactive bridge this session answers challenges
+	// through, nil when the session was not created for one. Written once at
+	// construction.
+	authBridge *AuthBridge
+	// settled is closed once a background dial (NewPending) has finished, and
+	// dialErr says how it went. A synchronous session leaves settled nil — it has
+	// already settled. Both are written by the dial goroutine before the close, so
+	// a reader that observed the close needs no lock.
+	settled chan struct{}
+	dialErr error
 	// scope owns the session's lifecycle resources (forwards, notification rules,
 	// minted credentials, readers). Subsystems attach themselves at creation;
 	// Release() in finalize cascades the teardown in LIFO order.
@@ -264,28 +285,111 @@ func newResourceID() string {
 // New creates and starts a new Session.
 // internal must be the built-in sshserver.Server (after Start) when cfg.Remote is nil; it may be nil for remote-only callers.
 func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Session, error) {
+	s := newSessionRecord(cfg, msgMgr, api.SessionRunning)
+	if err := s.startTransport(internal, cfg); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewPending creates a session record WITHOUT opening a connection, so the
+// session is addressable — listable, closable, and the thing a challenge is
+// answered through — while its handshake is still in flight. StartDial finishes
+// it; until then it is `awaiting_auth` and has no channel.
+//
+// It exists for keyboard-interactive authentication and nothing else: a question
+// the host asks DURING the handshake cannot be answered from the profile, so the
+// caller has to be told about it before the dial can finish. Every other connect
+// uses New, where "created" and "connected" are the same instant and a failure
+// leaves no session behind.
+func NewPending(cfg Config, msgMgr *message.Manager) *Session {
+	s := newSessionRecord(cfg, msgMgr, api.SessionAwaitingAuth)
+	s.settled = make(chan struct{})
+	return s
+}
+
+// StartDial begins the background dial of a session made by NewPending and
+// settles the record in place: the same id moves to running (or to error, with
+// the reason), so a caller holding the id never has to look it up again.
+//
+// THE DIAL IS INSIDE THE CLOSURE, not an argument to it: `go f(g())` evaluates g()
+// in the CALLING goroutine, so the one-line version of this would have blocked the
+// caller for the whole handshake — a function whose name says "start" that waits.
+func (s *Session) StartDial(internal *sshserver.Server, cfg Config) {
+	go func() { s.settleDial(s.startTransport(internal, cfg)) }()
+}
+
+// AwaitDial blocks until a background dial has settled and reports why it failed
+// (nil on success). A session created by New has already settled, so this returns
+// at once: a caller never has to know which kind it holds.
+func (s *Session) AwaitDial(ctx context.Context) error {
+	if s.settled == nil {
+		return nil
+	}
+	select {
+	case <-s.settled:
+		return s.dialErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// AuthBridge is the keyboard-interactive bridge this session answers challenges
+// through, or nil when it was not created for one.
+func (s *Session) AuthBridge() *AuthBridge { return s.authBridge }
+
+// settleDial publishes the outcome of a background dial.
+//
+// ORDER MATTERS: the bridge is told LAST, because "the handshake finished" is
+// what releases a caller waiting on `connect --auth` or `auth`, and that caller
+// then reads the channel the handshake produced. Publishing before the shell
+// exists would answer "authenticated" with no shell id to give.
+func (s *Session) settleDial(err error) {
+	if err == nil {
+		s.updateLive(func(st *liveMeta) { st.status = api.SessionRunning; st.updatedAt = clock.Now() })
+	} else if !s.closing.Load() {
+		// A session closed while its handshake was in flight is already DEAD; the
+		// close is the reason, and the dial's error is a consequence of it.
+		s.updateLive(func(st *liveMeta) {
+			st.status = api.SessionError
+			st.updatedAt = clock.Now()
+			if st.exitReason == "" {
+				st.exitReason = "❌ " + err.Error()
+			}
+		})
+	}
+	s.dialErr = err
+	if s.settled != nil {
+		close(s.settled)
+	}
+	if s.authBridge != nil {
+		s.authBridge.Finish(err)
+	}
+}
+
+// newSessionRecord assembles the half of a session that needs no connection: its
+// identity, its immutable record and its live metadata. startTransport adds the
+// rest.
+//
+// THE SPLIT IS AT THE DIAL, and everything the record owns is decided from the
+// config alone. That is why a pending session is a COMPLETE record rather than a
+// placeholder rewritten in place: a field written after the session is visible to
+// other goroutines would need a lock around every reader, and the readers are the
+// whole product (the list, the Web UI, the locator).
+func newSessionRecord(cfg Config, msgMgr *message.Manager, status api.SessionStatus) *Session {
 	sessionID := newResourceID()
 	name := cfg.Name
 	if name == "" {
 		name = fmt.Sprintf("session-%s", sessionID)
 	}
 
-	usePty := cfg.Mode == api.ModePTY
-
-	es, endpoint, err := dialTransport(internal, cfg, usePty)
-	if err != nil {
-		return nil, err
-	}
-	execSession := es
-	sshEndpointPublic := endpoint
-	// The dial can also finish in the same instant the caller gives up. Dropping
-	// the transport here rather than registering it keeps the promise the cancel
-	// makes: after a cancelled request, no session exists to be listed. Without
-	// this the race is small but real -- a fast host completes the dial just as
-	// the window closes, and the session appears with nobody attached to it.
-	if cfg.Ctx != nil && cfg.Ctx.Err() != nil {
-		_ = execSession.Close()
-		return nil, cfg.Ctx.Err()
+	// WHICH WAY THIS SESSION GOES IN IS A PROPERTY OF THE CONFIG, not of the dial:
+	// the two values are "internal" (this process's own loopback sshd) and
+	// "remote", and DialClient answers with the same word. Deciding it here is what
+	// lets a pending session carry a complete record before the connection exists.
+	sshEndpointPublic := "internal"
+	if isRemote(cfg) {
+		sshEndpointPublic = "remote"
 	}
 
 	// Determine the target shell family so press_enter sends the right line
@@ -311,7 +415,7 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 			SSHConfig:     cfg.SSHConfig,
 			Command:       cfg.Command,
 			Args:          cfg.Args,
-			Status:        api.SessionRunning,
+			Status:        status,
 			CreatedAt:     clock.Now(),
 			UpdatedAt:     clock.Now(),
 			Rows:          cfg.Rows,
@@ -324,15 +428,15 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 		enterCRLF:    enterCRLF,
 		defaultShell: cfg.DefaultShell,
 		onExit:       normalizeOnExit(cfg.OnExit),
-		execSession:  execSession,
 		restriction:  cfg.Restriction,
 		msgMgr:       msgMgr,
 		scope:        newResourceScope(),
+		authBridge:   cfg.InteractiveAuth,
 	}
 	s.live.Store(&liveMeta{
 		name:       name,
 		sshConfig:  cfg.SSHConfig,
-		status:     api.SessionRunning,
+		status:     status,
 		updatedAt:  s.Session.UpdatedAt,
 		exitReason: "",
 	})
@@ -349,38 +453,61 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 		s.AttachCleanup(func() { msgMgr.ForgetSession(sessionID) })
 	}
 
+	// THE PRIMARY CHANNEL'S IDENTITY IS MINTED BEFORE THE TRANSPORT, for the same
+	// reason the endpoint is: it is a property of what was asked for, not of what
+	// answered. A shell-less container skips it (and skips the buffer), because it
+	// will never have a channel — the id would only be an id nobody can use.
+	if !cfg.NoShell {
+		shellID := newResourceID()
+		buf := buffer.New(1024 * 1024)
+		rid, _ := buf.NewReader()
+		s.buf = buf
+		s.readerID = rid
+		s.primaryShellID = shellID
+		s.primaryMode = cfg.Mode
+		s.nextShellIndex.Store(1)
+	}
+	return s
+}
+
+// startTransport dials the transport and attaches it: the primary channel, the
+// transport watcher, the measured OS. On return the session has a connection.
+func (s *Session) startTransport(internal *sshserver.Server, cfg Config) error {
+	es, _, err := dialTransport(internal, cfg, cfg.Mode == api.ModePTY)
+	if err != nil {
+		return err
+	}
+	// The dial can also finish in the same instant the caller gives up. Dropping
+	// the transport here rather than registering it keeps the promise the cancel
+	// makes: after a cancelled request, no session exists to be listed. Without
+	// this the race is small but real -- a fast host completes the dial just as
+	// the window closes, and the session appears with nobody attached to it.
+	if cfg.Ctx != nil && cfg.Ctx.Err() != nil {
+		_ = es.Close()
+		return cfg.Ctx.Err()
+	}
+	s.execSession.Store(es)
+
 	// A shell-less container is a connection that exists to carry SFTP and
 	// forwards. It skips the primary channel entirely, so the first shell opened
 	// on it later still becomes channel 1 — the public numbering a locator
 	// (termcp://#<sid>:1) refers to. Only the transport is watched, which is the
 	// one observer that survives having no shells at all.
 	if cfg.NoShell {
-		s.watchTransport(execSession)
-		slog.Debug("session started without a shell", "session_id", sessionID, "ssh_endpoint", sshEndpointPublic)
-		return s, nil
+		s.watchTransport(es)
+		slog.Debug("session started without a shell", "session_id", s.ID, "ssh_endpoint", s.SSHEndpoint)
+		return nil
 	}
 
-	// The primary channel: a peer in the shells map whose id is never equal to
-	// the session id. Mint its id here, after the shell-less path has returned,
-	// so an unused id is not allocated for a container that will never have it.
-	shellID := newResourceID()
-	buf := buffer.New(1024 * 1024)
-	rid, _ := buf.NewReader()
-	s.buf = buf
-	s.readerID = rid
-	s.primaryShellID = shellID
-	s.primaryMode = cfg.Mode
-	s.nextShellIndex.Store(1)
-
 	root := &ChildShell{
-		ID:          shellID,
+		ID:          s.primaryShellID,
 		Index:       1,
-		Name:        name,
-		execSession: execSession,
-		buf:         buf,
+		Name:        s.loadLive().name,
+		execSession: es,
+		buf:         s.buf,
 		done:        make(chan struct{}),
 		CreatedAt:   clock.Now(),
-		enterCRLF:   enterCRLF,
+		enterCRLF:   s.enterCRLF,
 		mode:        cfg.Mode,
 	}
 	root.setStatus(api.SessionRunning)
@@ -391,7 +518,7 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 	// be stored as a system message; the new layout has no message records, so it
 	// is logged rather than persisted as a transcript entry. Session lifecycle is
 	// still visible in the session manifest's status and timestamps.
-	slog.Debug("session ready", "session_id", sessionID, "shell_id", shellID)
+	slog.Debug("session ready", "session_id", s.ID, "shell_id", root.ID)
 	// Attach the root to the session BEFORE starting its readers so the output
 	// pipe and exit watcher see a live parent + message manager from the first
 	// byte. Starting readers first used to drop early output (never persisted).
@@ -409,12 +536,12 @@ func New(internal *sshserver.Server, cfg Config, msgMgr *message.Manager) (*Sess
 	// This is the only signal that survives having no shells, and it does not
 	// duplicate the per-shell path: markDead is idempotent, so whichever watcher
 	// notices first wins and the message is recorded once.
-	s.watchTransport(execSession)
+	s.watchTransport(es)
 	s.DetectOS()
 
-	slog.Debug("session started", "session_id", sessionID, "shell_id", shellID, "command", cfg.Command, "ssh_endpoint", sshEndpointPublic)
+	slog.Debug("session started", "session_id", s.ID, "shell_id", root.ID, "command", cfg.Command, "ssh_endpoint", s.SSHEndpoint)
 
-	return s, nil
+	return nil
 }
 
 // watchTransport marks the session DEAD when its SSH connection shuts down.
@@ -504,6 +631,13 @@ func dialTransport(internal *sshserver.Server, cfg Config, usePty bool) (*sshcli
 // process.
 func DialClient(internal *sshserver.Server, cfg Config) (*ssh.Client, []io.Closer, string, error) {
 	ctx := cfg.Ctx
+	// The bridge is offered to the TARGET only, and only when it was asked for.
+	// Its callback is `func(...)` with no ctx: the wait it does is bounded by the
+	// bridge's own per-round timer and by the session closing, not by this ctx.
+	var interactive sshclient.KeyboardInteractive
+	if cfg.InteractiveAuth != nil {
+		interactive = cfg.InteractiveAuth.Callback
+	}
 	if !isRemote(cfg) {
 		if internal == nil {
 			return nil, nil, "", errors.New("internal ssh server is not configured")
@@ -538,13 +672,13 @@ func DialClient(internal *sshserver.Server, cfg Config) (*ssh.Client, []io.Close
 		return nil, nil, "", fmt.Errorf("ssh_port must be between 1 and 65535, got %d", port)
 	}
 	if r.Jump != nil {
-		client, closers, err := buildChainClient(ctx, r)
+		client, closers, err := buildChainClient(ctx, r, interactive)
 		if err != nil {
 			return nil, nil, "", err
 		}
 		return client, closers, "remote", nil
 	}
-	clientCfg, err := remoteClientConfig(r)
+	clientCfg, err := remoteClientConfig(r, interactive)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -555,7 +689,7 @@ func DialClient(internal *sshserver.Server, cfg Config) (*ssh.Client, []io.Close
 	}
 	client, err := sshclient.Handshake(ctx, conn, addr, clientCfg)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r))
+		return nil, nil, "", fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r, interactive != nil))
 	}
 	return client, nil, "remote", nil
 }
@@ -607,12 +741,19 @@ func (s *Session) Restriction() Restriction {
 func (s *Session) Terminate(force bool, gracePeriod time.Duration) {
 	s.terminateOnce.Do(func() {
 		s.beginClosing()
+		// A PENDING SESSION'S DIAL IS PARKED ON A QUESTION NOBODY WILL ANSWER NOW.
+		// Cancelling the bridge is what releases it — otherwise the goroutine and the
+		// half-open socket would sit there until the round timed out. Harmless on a
+		// session that already authenticated: the handshake is over and nobody waits.
+		if b := s.authBridge; b != nil {
+			b.Cancel(nil)
+		}
 		// DEFERRED, so the state transition happens on every path including the one
 		// where the graceful close never comes back. A session that cannot be marked
 		// dead is a session the caller keeps trying to close.
 		defer s.markDead()
 
-		es := s.execSession
+		es := s.execSession.Load()
 		if es == nil {
 			// Restored (restart) placeholder with no live transport.
 			return
@@ -843,7 +984,10 @@ func (s *Session) markDeadLocked(systemMessage string) {
 		}
 
 		s.updateLive(func(st *liveMeta) {
-			if st.status == api.SessionRunning {
+			// Awaiting_auth ends here too: closing a session whose handshake never
+			// finished is the cancel the caller asked for, and the half-open connection is
+			// released by the same cleanup that cancels the bridge.
+			if st.status == api.SessionRunning || st.status == api.SessionAwaitingAuth {
 				st.status = api.SessionExited
 				st.updatedAt = clock.Now()
 			}
@@ -873,8 +1017,8 @@ func (s *Session) finalize() {
 		if s.buf != nil {
 			s.buf.Close()
 		}
-		if s.execSession != nil {
-			_ = s.execSession.Close()
+		if es := s.execSession.Load(); es != nil {
+			_ = es.Close()
 		}
 		// Release the scope FIRST: it cancels the session context, which is what
 		// tells transport watchers to stop waiting on a connection that may now be
@@ -942,8 +1086,8 @@ func (s *Session) TerminateShellOnly() {
 // preserving the object, buffers, and history for read-only viewing.
 func (s *Session) Disconnect() {
 	s.beginClosing()
-	if s.execSession != nil {
-		s.execSession.Close()
+	if es := s.execSession.Load(); es != nil {
+		es.Close()
 	}
 	s.markDead()
 }
@@ -1024,10 +1168,8 @@ func (s *Session) Info() api.Session {
 // SSHClient returns the underlying SSH client. All sessions (including internal/loopback)
 // use SSH transport, so this never returns nil for a running session.
 func (s *Session) SSHClient() *ssh.Client {
-	// execSession is written once at construction, before the session is published,
-	// so reading it needs no lock; the call into the client happens outside any.
-	if s.execSession == nil {
-		return nil
+	if es := s.execSession.Load(); es != nil {
+		return es.SSHClient()
 	}
-	return s.execSession.SSHClient()
+	return nil
 }

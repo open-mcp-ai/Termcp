@@ -99,6 +99,17 @@ func (s *Server) directiveOpen(ctx context.Context, stmt directive.Statement, wi
 	if onExit, ok := stmt.Flag("on-exit"); ok {
 		args["on_exit"] = onExit
 	}
+	// KEYBOARD-INTERACTIVE RIDES `connect` ONLY, and the TABLE enforces it: `open` does
+	// not declare these flags, so `open <session> --auth` is refused by the parser with
+	// the list of what it does take. That is the right layer — a handler check here
+	// would be a second copy of a declaration, and the copy is the one that drifts.
+	//
+	// WHETHER A HOST ASKS IS NOT A FLAG. The question arrives during the handshake, so
+	// "ask me" is a property of the profile (keyboard_interactive = true); what is left
+	// for the call is the answer, when the caller already holds it.
+	if answer, ok := stmt.Flag("answer"); ok {
+		args["answer"] = answer
+	}
 	if size, ok := stmt.Flag("size"); ok {
 		rows, cols := parseSize(size)
 		if rows > 0 {
@@ -151,6 +162,13 @@ func (s *Server) directiveOpen(ctx context.Context, stmt directive.Statement, wi
 	doc, ok := toolResultMap(res)
 	if !ok {
 		return []envelope.Slot{s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)})}
+	}
+	// A CONNECT THAT CAME BACK WITH A QUESTION INSTEAD OF A SHELL is neither the
+	// 200 below nor an error: there is no handle yet, and the caller's next move is
+	// to answer. It gets its own receipt for that reason — printing the empty handle
+	// a missing shell_id would produce is the one answer that teaches nothing.
+	if body, pending := authPendingBody(doc); pending {
+		return []envelope.Slot{{Code: 202, Headers: map[string]string{"Path": stmt.Path}, Body: body}}
 	}
 	headers := map[string]string{"Path": stmt.Path}
 	// The handle is NEWS here — the whole reason this call exists — so it is the
@@ -265,7 +283,10 @@ func createdBody(doc map[string]any, mode string) string {
 		label = " [" + name + "]"
 	}
 	if mode == "pty" {
-		return fmt.Sprintf("%s pty%s%s\n", handle, label, split)
+		// A pty is where a human is asked to type something, so the call that puts
+		// them in front of it belongs next to the handle they just got.
+		return fmt.Sprintf("%s pty%s%s\n", handle, label, split) +
+			"  to bring this session in front of the person: notify --on <session> --show <why>\n"
 	}
 	return fmt.Sprintf("%s pipe (stderr separable: --stream e)%s%s\n", handle, label, split)
 }
