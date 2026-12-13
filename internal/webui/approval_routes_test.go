@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/internal/approval"
+	"github.com/open-mcp-ai/termcp/internal/forward"
 	"github.com/open-mcp-ai/termcp/internal/message"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
@@ -60,6 +62,48 @@ func newApprovalEnv(t *testing.T) *approvalTestEnv {
 	h.Register(mux)
 
 	return &approvalTestEnv{mux: mux, sessMgr: sessMgr, sess: sess, shellID: sess.PrimaryShellID(), handler: h}
+}
+
+func TestAPIJSONBodyLimits(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.handler.ForwardMgr = forward.NewForwardManager()
+	body := `{"padding":"` + strings.Repeat("x", (2<<20)-len(`{"padding":""}`)) + `"}`
+	for _, tc := range []struct{ method, path string }{
+		{"PATCH", "/api/sessions/" + e.sess.ID + "/approval"},
+		{"POST", "/api/approvals/pending/approve"},
+		{"POST", "/api/forwards"},
+		{"POST", "/api/shells/" + e.shellID + "/input"},
+		{"POST", "/api/shells/" + e.shellID + "/key"},
+		{"POST", "/api/shells/" + e.shellID + "/resize"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			src := strings.NewReader(body)
+			req := httptest.NewRequest(tc.method, tc.path, src)
+			req.ContentLength = -1
+			rr := httptest.NewRecorder()
+			e.mux.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest && rr.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d", rr.Code)
+			}
+			if read := len(body) - src.Len(); read != maxJSONBody+1 {
+				t.Fatalf("read %d bytes, want limit plus one overflow byte", read)
+			}
+		})
+	}
+}
+
+func TestAPICacheControl(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.handler.SSH = sshconfig.NewStore(t.TempDir())
+	for _, path := range []string{
+		"/api/sessions", "/api/connections", "/api/extensions",
+		"/api/sessions/" + e.sess.ID + "/files?path=" + url.QueryEscape(t.TempDir()),
+	} {
+		rr := e.do(t, http.MethodGet, path, "")
+		if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("GET %s: status=%d Cache-Control=%q", path, rr.Code, rr.Header().Get("Cache-Control"))
+		}
+	}
 }
 
 func (e *approvalTestEnv) do(t *testing.T, method, path, body string) *httptest.ResponseRecorder {

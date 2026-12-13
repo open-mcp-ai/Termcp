@@ -463,13 +463,12 @@ func (r *Reconciler) startProbe(ctx context.Context, name, target string) {
 	st := r.stateFor(name, target)
 	// ONE ATOMIC STEP: claim the probe. A second caller that finds it already
 	// probing returns without starting a second dial.
-	claimed := false
-	st.update(func(d *extStateData) {
+	claimed := st.updateClaim(func(d *extStateData) bool {
 		if d.status == StatusProbing {
-			return
+			return false
 		}
 		d.status = StatusProbing
-		claimed = true
+		return true
 	})
 	if !claimed {
 		return

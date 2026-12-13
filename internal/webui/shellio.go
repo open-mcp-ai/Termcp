@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/open-mcp-ai/termcp/internal/session"
@@ -32,8 +31,7 @@ type shellResizeRequest struct {
 // POST /api/shells/{id}/input
 func (h *Handler) handleShellInput(w http.ResponseWriter, r *http.Request) {
 	var req shellInputRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &req, maxJSONBody) {
 		return
 	}
 	cs := h.getShellForIO(w, r, "shell_input")
@@ -60,8 +58,7 @@ func (h *Handler) handleShellInput(w http.ResponseWriter, r *http.Request) {
 // POST /api/shells/{id}/key
 func (h *Handler) handleShellKey(w http.ResponseWriter, r *http.Request) {
 	var req shellKeyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &req, maxJSONBody) {
 		return
 	}
 	if req.Key == "" {
@@ -88,8 +85,7 @@ func (h *Handler) handleShellKey(w http.ResponseWriter, r *http.Request) {
 // POST /api/shells/{id}/resize
 func (h *Handler) handleShellResize(w http.ResponseWriter, r *http.Request) {
 	var req shellResizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &req, maxJSONBody) {
 		return
 	}
 	if req.Rows < 1 || req.Cols < 1 {
