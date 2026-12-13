@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -608,22 +609,48 @@ func (s *Client) WriteFromLocalProgress(ctx context.Context, remotePath string, 
 		}
 	}
 
+	if length >= 0 && written != length {
+		return written, fmt.Errorf("%w: wrote %d of %d bytes", io.ErrUnexpectedEOF, written, length)
+	}
 	if isWholeRewrite {
 		// Close before renaming: Windows rejects a rename while a handle is open.
 		if err := remoteFile.Close(); err != nil {
 			return written, fmt.Errorf("close temporary file: %w", err)
 		}
-		if err := s.RenameFile(writePath, remotePath); err != nil {
-			// Cross-platform replace fallback (Windows rejects overwrite).
-			_ = s.RemoveFile(remotePath)
-			if err := s.RenameFile(writePath, remotePath); err != nil {
-				return written, fmt.Errorf("rename temporary file over %s: %w", remotePath, err)
-			}
+		if err := s.commitRemoteFile(writePath, remotePath); err != nil {
+			return written, err
 		}
 	}
 
 	success = true
 	return written, nil
+}
+
+// Servers that reject overwrites need a brief gap at the target name.
+// Keep the original recoverable until the replacement is in place.
+func (s *Client) commitRemoteFile(tmp, target string) error {
+	firstErr := s.RenameFile(tmp, target)
+	if firstErr == nil {
+		return nil
+	}
+	// A file-to-directory rename also fails. Never move a directory aside.
+	if fi, err := s.client.Lstat(target); err != nil || fi.IsDir() {
+		return fmt.Errorf("rename temporary file over %s: %w", target, firstErr)
+	}
+	backup := target + ".termcp-bak"
+	if err := s.RenameFile(target, backup); err != nil {
+		return fmt.Errorf("rename temporary file over %s: %w (backup failed: %w)", target, firstErr, err)
+	}
+	if err := s.RenameFile(tmp, target); err != nil {
+		if restoreErr := s.RenameFile(backup, target); restoreErr != nil {
+			return fmt.Errorf("rename temporary file over %s: %w (restore from %s failed: %w)", target, err, backup, restoreErr)
+		}
+		return fmt.Errorf("rename temporary file over %s: %w", target, err)
+	}
+	if err := s.RemoveFile(backup); err != nil {
+		slog.Warn("remote replacement succeeded but backup cleanup failed", "backup", backup, "err", err)
+	}
+	return nil
 }
 
 // writeOpenFlags decides how a write opens its target.
@@ -754,22 +781,9 @@ func (s *Client) ReplaceInFileReport(remotePath, oldText, newText string) (Repla
 		_ = s.RemoveFile(tmpPath)
 		return ReplaceReport{}, fmt.Errorf("preserve permissions on temporary file: %w", err)
 	}
-	// RENAME OVER THE TARGET IS NOT PORTABLE. On POSIX the rename replaces the
-	// destination atomically, which is the whole reason for the temp file. Windows
-	// answers SSH_FX_FAILURE "Access is denied" when the destination exists, so the
-	// atomic swap is unavailable there and the best remaining sequence is remove then
-	// rename — a window where the file is briefly absent, chosen deliberately over a
-	// replace that simply does not work.
-	if err := s.RenameFile(tmpPath, remotePath); err != nil {
-		if rmErr := s.RemoveFile(remotePath); rmErr != nil {
-			_ = s.RemoveFile(tmpPath)
-			return ReplaceReport{}, fmt.Errorf("rename temporary file over %s: %w (and removing the target first failed: %w)",
-				remotePath, err, rmErr)
-		}
-		if err := s.RenameFile(tmpPath, remotePath); err != nil {
-			_ = s.RemoveFile(tmpPath)
-			return ReplaceReport{}, fmt.Errorf("rename temporary file over %s after removing it: %w", remotePath, err)
-		}
+	if err := s.commitRemoteFile(tmpPath, remotePath); err != nil {
+		_ = s.RemoveFile(tmpPath)
+		return ReplaceReport{}, err
 	}
 	return rep, nil
 }
@@ -1155,9 +1169,10 @@ func siblingOf(remotePath, suffix string) string {
 //
 // THE LOCAL SIDE IS THE ONE THAT MUST NOT BE LEFT HALF-WRITTEN, for the same reason
 // a remote target must not: whoever consumes the download — a build, a checksum, an
-// installer — reads the name it asked for. So the bytes go to `<local>.part` and the
+// installer — reads the name it asked for. So the bytes go to a unique sibling and the
 // rename happens on a clean exit; an interrupted download deletes the part file.
 func (s *Client) ReadToLocalProgress(ctx context.Context, remotePath, localPath string, offset, length int64, onProgress ProgressFunc) (int64, error) {
+	localPath = NativeLocalPath(localPath)
 	f, err := s.client.Open(remotePath)
 	if err != nil {
 		return 0, fmt.Errorf("open remote file: %w", err)
@@ -1177,11 +1192,11 @@ func (s *Client) ReadToLocalProgress(ctx context.Context, remotePath, localPath 
 		return 0, fmt.Errorf("seek: %w", err)
 	}
 
-	partPath := NativeLocalPath(localPath) + ".termcp-part"
-	localFile, err := os.Create(partPath)
+	localFile, err := os.CreateTemp(filepath.Dir(localPath), ".termcp-part-*")
 	if err != nil {
 		return 0, fmt.Errorf("create local file: %w", err)
 	}
+	partPath := localFile.Name()
 	success := false
 	defer func() {
 		_ = localFile.Close()
@@ -1220,6 +1235,9 @@ func (s *Client) ReadToLocalProgress(ctx context.Context, remotePath, localPath 
 			}
 			return written, fmt.Errorf("read remote: %w", rerr)
 		}
+	}
+	if length >= 0 && written != length {
+		return written, fmt.Errorf("%w: wrote %d of %d bytes", io.ErrUnexpectedEOF, written, length)
 	}
 	if err := localFile.Close(); err != nil {
 		return written, fmt.Errorf("close local file: %w", err)
