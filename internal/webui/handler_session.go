@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-mcp-ai/termcp/internal/capability"
 	"github.com/open-mcp-ai/termcp/internal/configstore"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sshclient"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
@@ -22,8 +23,27 @@ func (h *Handler) handleVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": h.Version})
 }
 
+type sessionSummary struct {
+	api.Session
+	Group string `json:"group,omitempty"`
+}
+
 func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	list := h.Sessions.ListAll()
+	filter, err := h.groupFilter(r, groups.ScopeSession)
+	if err != nil {
+		groupError(w, err)
+		return
+	}
+	var list []sessionSummary
+	if filter.active {
+		list = []sessionSummary{}
+	}
+	for _, s := range h.Sessions.ListAll() {
+		group := filter.index[s.ID]
+		if filter.matches(group) {
+			list = append(list, sessionSummary{Session: s, Group: group})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
 }
 

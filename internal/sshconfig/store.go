@@ -37,7 +37,9 @@ var ErrReserved = errors.New("reserved ssh config")
 // Store manages dataDir/ssh_configs/<name>/config.toml for remote profiles.
 // The built-in "internal" profile is virtual: it is never written to disk.
 type Store struct {
-	dataDir string
+	// OnDelete is set at startup and runs after the name token is released.
+	OnDelete func(string)
+	dataDir  string
 
 	// temporary holds process-local profiles. A sync.Map: each entry is one name's
 	// whole state and no rule spans two names.
@@ -858,6 +860,17 @@ func (s *Store) Rename(oldName, newName string) error {
 
 // Delete removes a remote config; the virtual internal profile cannot be deleted.
 func (s *Store) Delete(name string) error {
+	if err := s.deleteProfile(name); err != nil {
+		return err
+	}
+	if s.OnDelete != nil {
+		s.OnDelete(name)
+	}
+	s.notifyChange()
+	return nil
+}
+
+func (s *Store) deleteProfile(name string) error {
 	if IsInternalName(name) {
 		return fmt.Errorf("cannot delete reserved ssh config %q: %w", name, ErrReserved)
 	}
@@ -912,11 +925,7 @@ func (s *Store) Delete(name string) error {
 	if err == nil && plaintextExists {
 		err = removePlaintextProfile(s.plaintextPath(plaintextName))
 	}
-	if err != nil {
-		return err
-	}
-	s.notifyChange()
-	return nil
+	return err
 }
 
 // encryptedFold reports whether the repository holds a name that equals name

@@ -25,6 +25,8 @@ import (
 
 // Manager is a thread-safe registry of sessions with persistence.
 type Manager struct {
+	// OnDelete is set at startup and runs only after final deletion, never on exit.
+	OnDelete func(string)
 	// approvalListeners fan approval transitions out to every interested
 	// subsystem (the web UI hub, the notify wake-up).
 	//
@@ -334,6 +336,9 @@ func (m *Manager) Delete(id string) error {
 		if err := m.store.DeleteSession(id); err != nil {
 			return err
 		}
+	}
+	if m.OnDelete != nil {
+		m.OnDelete(id)
 	}
 	return nil
 }

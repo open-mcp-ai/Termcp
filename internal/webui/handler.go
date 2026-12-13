@@ -11,6 +11,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/approval"
 	"github.com/open-mcp-ai/termcp/internal/extensions"
 	"github.com/open-mcp-ai/termcp/internal/forward"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/message"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sftpengine"
@@ -72,6 +73,7 @@ type Handler struct {
 	Sessions   *session.Manager
 	MsgMgr     *message.Manager
 	SSH        *sshconfig.Store
+	Groups     *groups.Store
 	ForwardMgr *forward.ForwardManager
 	// Extensions drives the right-side panel: it lists the pinned,
 	// capability-trimmed sessions and reports whether each is up. nil in a build
@@ -191,6 +193,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	}
 	// Build metadata
 	mux.HandleFunc("GET /api/version", h.handleVersion)
+	mux.HandleFunc("GET /api/groups", h.handleListGroups)
+	mux.HandleFunc("PUT /api/groups/{scope}/{name}", h.handlePutGroup)
+	mux.HandleFunc("DELETE /api/groups/{scope}/{name}", h.handleDeleteGroup)
 	// Who is attached to this instance: MCP clients and Web UI tabs. Not the SSH
 	// profiles of GET /api/connections — those are hosts to connect to.
 	mux.HandleFunc("GET /api/clients", h.handleListClients)

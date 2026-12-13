@@ -63,6 +63,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/daemon"
 	"github.com/open-mcp-ai/termcp/internal/extensions"
 	"github.com/open-mcp-ai/termcp/internal/forward"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/jrpc"
 	"github.com/open-mcp-ai/termcp/internal/logansi"
 	mcpi "github.com/open-mcp-ai/termcp/internal/mcp"
@@ -116,6 +117,7 @@ type Server struct {
 	msgMgr     *message.Manager
 	sessMgr    *session.Manager
 	sshStore   *sshconfig.Store
+	groups     *groups.Store
 	sshSrv     *sshserver.Server
 	forwardMgr *forward.ForwardManager
 	extensions *extensions.Reconciler
@@ -202,6 +204,12 @@ func New(opts Options) (*Server, error) {
 		s.sshSrv = sshserver.New()
 	}
 
+	groupStore, err := groups.Open(cfg.DataDir)
+	if err != nil {
+		s.finish()
+		return nil, fmt.Errorf("open groups: %w", err)
+	}
+	s.groups = groupStore
 	s.store = storage.New(cfg.DataDir)
 	s.msgMgr = message.NewManager(s.store)
 	s.sessMgr = session.NewManager(s.msgMgr, s.store, s.sshSrv)
@@ -246,6 +254,16 @@ func New(opts Options) (*Server, error) {
 		extensions.NewStore(cfg.DataDir), s.sessMgr, s.msgMgr, s.sshStore, s.forwardMgr,
 	)
 	s.extensions.NoInternal = cfg.NoInternal
+	cleanup := func(scope groups.Scope) func(string) {
+		return func(member string) {
+			if err := s.groups.RemoveMember(context.Background(), scope, member); err != nil {
+				slog.Warn("deleted object may retain group membership", "scope", scope, "err", err)
+			}
+		}
+	}
+	s.extensions.Store().OnDelete = cleanup(groups.ScopeExtension)
+	s.sshStore.OnDelete = cleanup(groups.ScopeHost)
+	s.sessMgr.OnDelete = cleanup(groups.ScopeSession)
 	// WHAT A TEMPLATE MAY PUBLISH IS THE STACK THE LOCAL LISTENER SERVES, resolved when
 	// the tunnel is opened rather than here: auth.Middleware is applied further down,
 	// and handing over the bare mux would publish every route with no token required.
@@ -309,6 +327,7 @@ func (s *Server) wireUI() {
 	}
 	cfg := s.cfg
 	h := &webui.Handler{
+		Groups:   s.groups,
 		Sessions: s.sessMgr, MsgMgr: s.msgMgr, SSH: s.sshStore, ForwardMgr: s.forwardMgr,
 		Extensions: s.extensions, NoInternal: cfg.NoInternal, Version: s.opts.Version,
 		Daemon: s.opts.DaemonChild, StartedAt: time.Now().UTC().Format(time.RFC3339),

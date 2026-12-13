@@ -10,11 +10,13 @@ import (
 	"sync/atomic"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 )
 
 // extensionSummary is one row of the right panel: its name, the reconciler's
 // verdict, and the holes a human on this installation still has to fill.
 type extensionSummary struct {
+	Group       string `json:"group,omitempty"`
 	Name        string `json:"name"`
 	Target      string `json:"target"`
 	Description string `json:"description,omitempty"`
@@ -293,9 +295,17 @@ func (h *Handler) handleListExtensions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"extensions": []extensionSummary{}})
 		return
 	}
-	rows := summarizeExtensions(h.Extensions)
-	if rows == nil {
-		rows = []extensionSummary{}
+	filter, err := h.groupFilter(r, groups.ScopeExtension)
+	if err != nil {
+		groupError(w, err)
+		return
+	}
+	rows := []extensionSummary{}
+	for _, row := range summarizeExtensions(h.Extensions) {
+		row.Group = filter.index[row.Name]
+		if filter.matches(row.Group) {
+			rows = append(rows, row)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"extensions": rows})
 }

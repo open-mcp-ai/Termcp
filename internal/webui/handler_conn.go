@@ -11,12 +11,14 @@ import (
 
 	"github.com/open-mcp-ai/termcp/internal/configcrypt"
 	"github.com/open-mcp-ai/termcp/internal/configstore"
+	"github.com/open-mcp-ai/termcp/internal/groups"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
 	"github.com/open-mcp-ai/termcp/term/locator"
 )
 
 type connectionSummary struct {
+	Group       string `json:"group,omitempty"`
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
 	Description string `json:"description,omitempty"`
@@ -90,7 +92,19 @@ func (h *Handler) handleListConnections(w http.ResponseWriter, r *http.Request) 
 	   the real values, and it changes nothing about storage or connectivity. */
 	masked := h.SSH.Masked() && r.URL.Query().Get("reveal") != "true"
 	var list []connectionSummary
+	filter, err := h.groupFilter(r, groups.ScopeHost)
+	if err != nil {
+		groupError(w, err)
+		return
+	}
+	if filter.active {
+		list = []connectionSummary{}
+	}
 	for _, n := range names {
+		group := filter.index[strings.ToLower(n)]
+		if !filter.matches(group) {
+			continue
+		}
 		/* One call, not two: the mode is a fact loading already established (it has
 		   to know whether an encrypted generation answers for this name), and asking
 		   `StorageMode` afterwards re-derived it with another directory listing and
@@ -109,6 +123,7 @@ func (h *Handler) handleListConnections(w http.ResponseWriter, r *http.Request) 
 				   returned rather than assumed from the storage mode. */
 				inactive := sshconfig.IsNotActivated(err)
 				list = append(list, connectionSummary{
+					Group:        group,
 					Name:         n,
 					Kind:         sshconfig.KindRemote,
 					Storage:      mode,
@@ -122,6 +137,7 @@ func (h *Handler) handleListConnections(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		cs := summarizeConnection(n, ent)
+		cs.Group = group
 		cs.Temporary = h.SSH.IsTemporary(n)
 		cs.Storage = mode
 		if masked {

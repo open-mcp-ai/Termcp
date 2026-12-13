@@ -46,7 +46,9 @@ var ErrExists = errors.New("extension already exists")
 // only reason the split exists is that one of them is replaced when the extension is
 // upgraded and the other must survive that.
 type Store struct {
-	dataDir string
+	// OnDelete is set at startup and runs after successful removal.
+	OnDelete func(string)
+	dataDir  string
 
 	// onChange holds the subscribers, in the order they arrived, and it is a LIST
 	// because a write is now interesting to two readers for two reasons: the runtime
@@ -807,6 +809,9 @@ func (s *Store) Delete(name string) error {
 	err = s.remove(p)
 	if err != nil {
 		return err
+	}
+	if s.OnDelete != nil {
+		s.OnDelete(name)
 	}
 	s.notifyChange(name)
 	return nil
