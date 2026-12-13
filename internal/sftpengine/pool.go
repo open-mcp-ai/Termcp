@@ -3,7 +3,10 @@
 package sftpengine
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	pkgsftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -50,10 +53,11 @@ type Pool struct {
 // makes "did these calls share one engine" a pointer comparison rather than an
 // inference from a clock.
 type entry struct {
-	ready  chan struct{}
-	sshCli *ssh.Client
-	view   *sftp.Client
-	err    error
+	terminated atomic.Bool
+	ready      chan struct{}
+	sshCli     *ssh.Client
+	view       *sftp.Client
+	err        error
 }
 
 // NewPool returns a pool that evicts a session's engine when the session goes DEAD —
@@ -74,41 +78,115 @@ func NewPool(mgr *session.Manager) *Pool {
 // deliberate — a dozen call sites already say `defer sftpCli.Close()`, and the dangerous
 // version of this change (one caller closing an engine another is using) is made
 // impossible to write rather than merely discouraged.
-func (p *Pool) Get(sessionID string, sshCli *ssh.Client) (*sftp.Client, error) {
+func (p *Pool) Get(ctx context.Context, sessionID string, sshCli *ssh.Client) (*sftp.Client, error) {
 	if p == nil {
 		return sftp.NewClient(sshCli)
 	}
-
+	retried := false
 	for {
-		if v, ok := p.m.Load(sessionID); ok {
-			e := v.(*entry)
-			if e.sshCli != sshCli {
-				// Reconnected: drop stale entry and retry.
-				p.m.CompareAndDelete(sessionID, e)
-				continue
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		v, loaded := p.m.Load(sessionID)
+		if !loaded {
+			candidate := &entry{ready: make(chan struct{}), sshCli: sshCli}
+			v, loaded = p.m.LoadOrStore(sessionID, candidate)
+			if !loaded {
+				go p.connect(sessionID, candidate)
 			}
-			<-e.ready
-			if e.err != nil {
-				// Failed handshake: evict so next call retries fresh.
+		}
+		e := v.(*entry)
+		if e.sshCli != sshCli {
+			p.m.CompareAndDelete(sessionID, e)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.ready:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if loaded && e.err == nil && e.terminated.Load() {
 				p.m.CompareAndDelete(sessionID, e)
+				if retried {
+					return nil, pkgsftp.ErrSSHFxConnectionLost
+				}
+				retried = true
+				continue
 			}
 			return e.view, e.err
 		}
-
-		e := &entry{ready: make(chan struct{}), sshCli: sshCli}
-		if _, loaded := p.m.LoadOrStore(sessionID, e); loaded {
-			continue // another caller published first; join its entry
-		}
-
-		// THIS CALLER IS THE CREATOR. The handshake runs without locks.
-		engine, err := pkgsftp.NewClient(sshCli)
-		e.view, e.err = sftp.Shared(engine), err
-		close(e.ready)
-		if e.err != nil {
-			p.m.CompareAndDelete(sessionID, e)
-		}
-		return e.view, e.err
 	}
+}
+
+// The attempt belongs to the session. Even the caller that installed the
+// entry can stop waiting without cancelling other callers' handshake.
+func (p *Pool) connect(id string, e *entry) {
+	// Stop elects one publisher. A late constructor owns only its local result.
+	conn := &attemptConn{Conn: e.sshCli.Conn, terminated: &e.terminated}
+	timer := time.AfterFunc(15*time.Second, func() {
+		e.err = context.DeadlineExceeded
+		p.m.CompareAndDelete(id, e)
+		close(e.ready)
+		conn.abort()
+	})
+	engine, err := pkgsftp.NewClient(&ssh.Client{Conn: conn})
+	if !timer.Stop() {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return
+	}
+	if err != nil {
+		e.err = err
+		p.m.CompareAndDelete(id, e)
+	} else {
+		e.view = sftp.Shared(engine)
+	}
+	close(e.ready)
+}
+
+// attemptConn observes only the session opened by NewClient. The transport
+// stays usable by other channels even when this attempt times out.
+type attemptConn struct {
+	ssh.Conn
+	terminated *atomic.Bool
+	channel    atomic.Pointer[engineChannel]
+	expired    atomic.Bool
+}
+
+func (c *attemptConn) OpenChannel(kind string, data []byte) (ssh.Channel, <-chan *ssh.Request, error) {
+	ch, requests, err := c.Conn.OpenChannel(kind, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	tracked := &engineChannel{Channel: ch, terminated: c.terminated}
+	c.channel.Store(tracked)
+	if c.expired.Load() {
+		c.abort()
+		return nil, nil, context.DeadlineExceeded
+	}
+	return tracked, requests, nil
+}
+
+func (c *attemptConn) abort() {
+	c.expired.Store(true)
+	if ch := c.channel.Swap(nil); ch != nil {
+		_ = ch.Close()
+	}
+}
+
+// pkg/sftp's receive loop closes stdin before broadcasting connection
+// loss. Observe that edge synchronously so a retry cannot outrun Wait.
+type engineChannel struct {
+	ssh.Channel
+	terminated *atomic.Bool
+}
+
+func (ch *engineChannel) CloseWrite() error {
+	ch.terminated.Store(true)
+	return ch.Channel.CloseWrite()
 }
 
 // Forget drops a session's engine. The SSH transport is closed by the same shutdown and
