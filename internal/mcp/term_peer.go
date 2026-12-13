@@ -51,7 +51,7 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 		slot := badRequest(stmt, "not a peer: "+stmt.Kind)
 		return nil, "", &slot
 	}
-	sess, bad := s.resolveTunnelSession(stmt.Target)
+	sess, bad := s.resolveTunnelSession(ctx, stmt.Target)
 	if bad != nil {
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": CodeSessionNotRunning,
@@ -85,13 +85,19 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 			// generic `get` example reads a FILE — one more address to reconcile, two
 			// lines below a refusal that is about an MCP peer's words.
 			slot := envelope.Slot{Code: 400, Headers: map[string]string{
-				"Path": stmt.Path, "Error-Code": CodeInvalidArgument},
-				Body: "`" + stmt.Target + " " + stmt.Kind + " " + stmt.Key + "` names nothing. " +
+				"Path": stmt.Path, "Error-Code": CodeInvalidArgument}}
+			if stmt.Kind == "cdp" {
+				slot.Body = "`" + stmt.Key + "` is not a CDP subcommand. " +
+					"`get " + stmt.Target + " cdp:<n> protocol` lists browser commands. " +
+					"`ls " + stmt.Target + " cdp:<n>` lists targets."
+			} else {
+				slot.Body = "`" + stmt.Target + " " + stmt.Kind + " " + stmt.Key + "` names nothing. " +
 					"An address is `<session> " + stmt.Kind + ":<n>` (a connection)" + pageSuffix(stmt.Kind) +
 					", and the words that may follow it are: " + strings.Join(peerSubcommands(stmt.Kind), ", ") +
 					".\n" +
 					"Write `" + stmt.Target + " " + stmt.Kind + ":<n> " + stmt.Key + "` — the address comes first, and " +
-					"`" + stmt.Kind + ":` with no number is the address too when there is exactly one connection."}
+					"`" + stmt.Kind + ":` with no number is the address too when there is exactly one connection."
+			}
 			return nil, "", &slot
 		}
 	}
