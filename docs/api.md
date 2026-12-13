@@ -2806,7 +2806,9 @@ tool's `structuredContent` uses.
 
 The rendered form (what the MCP text projection shows the model) rides along as
 `X-Termcp-Text`, newlines escaped. It is a convenience for a human reading a
-`curl` call; the JSON body is the contract.
+`curl` call. The preview is limited to 4096 bytes after escaping. For longer
+values, `X-Termcp-Truncated: true` marks the preview and `X-Termcp-Text-Length`
+gives the full escaped byte count. The JSON body stays complete.
 
 **Admission.** This entrance asks the same capability table as the tool surface:
 a session whose template does not grant an operation is refused with `403` and

@@ -30,6 +30,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/open-mcp-ai/termcp/term"
 	"github.com/open-mcp-ai/termcp/term/envelope"
@@ -177,6 +179,8 @@ func ReplyStatus(reply envelope.Reply) int {
 	return reply.Slots[0].Code
 }
 
+const maxTextHeader = 4 << 10
+
 // WriteEnvelope serves one reply.
 //
 // The body is the tool's structured projection, SLOT FOR SLOT: one slot arrives as
@@ -197,7 +201,18 @@ func WriteEnvelope(w http.ResponseWriter, status int, reply envelope.Reply) {
 	// rather than emptying the reply — one rule, both entrances.
 	if !reply.NoText {
 		if text := reply.Text(); text != "" {
-			w.Header().Set("X-Termcp-Text", EscapeHeader(text))
+			escaped := EscapeHeader(text)
+			if len(escaped) > maxTextHeader {
+				// Keep the preview on a complete UTF-8 character and escape boundary.
+				cut := maxTextHeader
+				for cut > 0 && (!utf8.RuneStart(escaped[cut]) || escaped[cut-1] == '\\') {
+					cut--
+				}
+				w.Header().Set("X-Termcp-Truncated", "true")
+				w.Header().Set("X-Termcp-Text-Length", strconv.Itoa(len(escaped)))
+				escaped = escaped[:cut]
+			}
+			w.Header().Set("X-Termcp-Text", escaped)
 		}
 	}
 	w.WriteHeader(status)
