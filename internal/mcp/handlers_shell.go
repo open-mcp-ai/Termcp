@@ -31,6 +31,10 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		return bad, nil
 	}
 
+	rows, cols, err := boundedPtySize(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 	cfgName, ent, remote, err := s.resolveSSHFromArgs(args)
 	if err != nil {
 		return toolError(sshConfigErrCode(err), "%s", err.Error()), nil
@@ -78,8 +82,8 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		Mode:         api.SessionMode(mode),
 		Name:         sessName,
 		SSHConfig:    cfgName,
-		Rows:         int(getFloat64(args, "rows", 24)),
-		Cols:         int(getFloat64(args, "cols", 80)),
+		Rows:         rows,
+		Cols:         cols,
 		Remote:       remote,
 		DefaultShell: sshconfig.EffectiveDefaultShell(ent),
 		Approval:     sshconfig.EffectiveApproval(ent),
@@ -380,8 +384,10 @@ func (s *Server) handleStartSubShell(_ context.Context, request mcp.CallToolRequ
 	if mode != "pty" && mode != "pipe" {
 		return toolError(CodeInvalidArgument, "%s", fmt.Sprintf("mode must be 'pty' or 'pipe', got %q", mode)), nil
 	}
-	rows := int(getFloat64(args, "rows", 24))
-	cols := int(getFloat64(args, "cols", 80))
+	rows, cols, err := boundedPtySize(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 
 	sess, bad := s.requireRunningSession(parentID)
 	if bad != nil {
@@ -684,11 +690,22 @@ func windowResult(w transcript.Window, src *transcript.Source) map[string]any {
 	return result
 }
 
+func boundedPtySize(args map[string]any) (int, int, error) {
+	rows, err := boundedInt(args, argBound{"rows", 24, session.MinPtyDim, session.MaxPtyDim})
+	if err != nil {
+		return 0, 0, err
+	}
+	cols, err := boundedInt(args, argBound{"cols", 80, session.MinPtyDim, session.MaxPtyDim})
+	return rows, cols, err
+}
+
 func (s *Server) handleResizePty(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := request.GetArguments()
 	sessionID := getString(args, "shell_id", "")
-	rows := int(getFloat64(args, "rows", 24))
-	cols := int(getFloat64(args, "cols", 80))
+	rows, cols, err := boundedPtySize(args)
+	if err != nil {
+		return toolError(CodeInvalidArgument, "%s", err), nil
+	}
 
 	shell, bad := s.requireShell(sessionID)
 	if bad != nil {

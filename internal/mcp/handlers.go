@@ -29,14 +29,6 @@ func validateStartParams(args map[string]any) (*mcp.CallToolResult, error) {
 	if mode != "pty" && mode != "pipe" {
 		return toolError(CodeInvalidArgument, "%s", fmt.Sprintf("mode must be 'pty' or 'pipe', got %q", mode)), nil
 	}
-	rows := int(getFloat64(args, "rows", 24))
-	if rows < 1 || rows > 1000 {
-		return toolError(CodeInvalidArgument, "%s", fmt.Sprintf("rows must be between 1 and 1000, got %d", rows)), nil
-	}
-	cols := int(getFloat64(args, "cols", 80))
-	if cols < 1 || cols > 1000 {
-		return toolError(CodeInvalidArgument, "%s", fmt.Sprintf("cols must be between 1 and 1000, got %d", cols)), nil
-	}
 	if p := strings.TrimSpace(strings.ToLower(getString(args, "on_exit", ""))); p != "" && p != string(session.OnExitKeep) && p != string(session.OnExitClose) {
 		return toolError(CodeInvalidArgument, "%s", fmt.Sprintf("on_exit must be 'keep' or 'close', got %q", p)), nil
 	}

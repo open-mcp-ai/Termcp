@@ -551,7 +551,7 @@ notification group and a locked screen all leave delivered at 1 while nobody has
 read anything. There is no acknowledgement to wait on. If the answer matters,
 say it in your own reply too, which reaches the human wherever they are.
 
---for N is the toast's lifetime in seconds; --sticky overrides it to "until
+--for N is the toast's lifetime in seconds (1-86400). --sticky overrides it to "until
 dismissed". A sticky toast is the right choice for a blocking ask: it stays on the
 page until it is dealt with, rather than timing out while the human is away.`
 
@@ -569,8 +569,8 @@ does not know whether its path is a file or a directory does not have to find ou
   read a1f3 file /srv/app --limit 500     more rows
   read a1f3 file /C:/tc/a.txt             Windows absolute path (POSIX wire form)
 
---limit (default 200) bounds the rows and --depth (default 1) the levels walked. Neither
-has a ceiling: a caller that names a number gets that number. Whatever the sizes
+--limit (1-10000, default 200) bounds the rows and --depth (1-10, default 1) the levels
+walked. Omit a flag for its default. Whatever the sizes
 withheld is COUNTED in the reply, because "nothing is there" and "you are not being
 shown" have to read differently.
 
@@ -595,7 +595,7 @@ NAMED in the closing line rather than silently skipped, because "no match" and "
 not look" must never arrive in the same shape.
 
 --glob filters which files are searched and --context how many lines surround a match
-(cap 5). --grep-limit (default 200, cap 200) bounds the matches. An empty --grep is
+(0-20 per side). --grep-limit (1-5000, default 200) bounds the matches. An empty --grep is
 refused: it matches every line and would return the file. A symbolic link is reported with
 its target and never followed — a link pointing at its own parent would loop — and an
 entry that cannot be read (permissions, a broken link) is listed WITH the reason
@@ -1440,6 +1440,7 @@ that assumption: a TUI comes back wrapped at 80 columns while the caller's windo
 and a prompt that should fit is truncated. Nothing errors, so the reply reads like a program
 with a layout bug.
 
+Rows and columns each take an integer from 1 to 4096.
 Resize when the SIZE changed, not per call: a pty keeps what it was last told. A pipe
 (--argv, no --pty) has no screen and refuses the verb, because there is nothing to lay out.
 For a person in the Web UI the browser measures their window itself; this is for the caller
@@ -2321,10 +2322,9 @@ THE DIRECTION IS A FLAG, and local is the default — the one meant when someone
   --dynamic         termcp listens as a SOCKS5 proxy on --local-port; the target dials
                     whatever is asked.
 
---local-port 0 means "any free port" for local and dynamic only, and the reply's
-local_port is the one that was chosen. remote REJECTS 0 ("local_port required
-(1-65535)"): there the number is the port the TARGET binds, so the caller has to
-pick it.
+Both ports take integers from 1 to 65535. Omit --local-port for a free port on a
+local or dynamic forward. The reply names the chosen port. A remote forward needs
+--local-port because the target binds that port.
 
 Two different addresses, because the side that listens differs:
   --bind-host   what THIS host listens on for local. Default 127.0.0.1.
@@ -2479,6 +2479,8 @@ The connection fields, all optional except --name:
   --known-hosts --trust-unknown-host --dial-timeout-seconds --proxy --description
   --default-shell --default-mode --default-approval
 
+--port and --jump-port take 1-65535 (default 22). --dial-timeout-seconds takes
+1-600 seconds (default 30).
 A bastion is described by --jump-host with --jump-user / --jump-port; deeper hops
 are NOT expressible as flags (a second bastion only exists in the file shape
 below, nested).

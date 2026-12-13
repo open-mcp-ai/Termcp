@@ -320,10 +320,25 @@ func (cs *ChildShell) PressKeyFrom(key string, repeat int, src InputSource) erro
 	return nil
 }
 
+const MinPtyDim, MaxPtyDim = 1, 4096
+
+func ValidatePtySize(rows, cols int) error {
+	if rows < MinPtyDim || rows > MaxPtyDim {
+		return fmt.Errorf("rows must be between %d and %d, got %d", MinPtyDim, MaxPtyDim, rows)
+	}
+	if cols < MinPtyDim || cols > MaxPtyDim {
+		return fmt.Errorf("cols must be between %d and %d, got %d", MinPtyDim, MaxPtyDim, cols)
+	}
+	return nil
+}
+
 // ResizePty adjusts the child shell's terminal dimensions. Only a pty shell has
 // a terminal: a pipe shell has no TTY, so this reports an error instead of
 // forwarding a meaningless window-change to the transport.
 func (cs *ChildShell) ResizePty(rows, cols int) error {
+	if err := ValidatePtySize(rows, cols); err != nil {
+		return err
+	}
 	if cs.mode != api.ModePTY {
 		return fmt.Errorf("PTY resize only available in pty mode (shell mode %q)", cs.mode)
 	}

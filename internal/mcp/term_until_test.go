@@ -340,7 +340,10 @@ func TestTheWaitWakesOnTheBytesNotOnATimer(t *testing.T) {
 func quietThenMarker(marker string, quiet time.Duration) string {
 	ms := quiet.Milliseconds()
 	if runtime.GOOS == "windows" {
-		return "Start-Sleep -Milliseconds " + strconv.FormatInt(ms, 10) + "; echo " + marker
+		// ConPTY can join the command echo and the first output line. Keep the
+		// marker out of the echo and start the evidence on its own line.
+		return "Start-Sleep -Milliseconds " + strconv.FormatInt(ms, 10) +
+			"; echo ([Environment]::NewLine + '" + marker[:1] + "' + '" + marker[1:] + "')"
 	}
 	return "sleep " + strconv.FormatFloat(quiet.Seconds(), 'f', 3, 64) + "; echo " + marker
 }
