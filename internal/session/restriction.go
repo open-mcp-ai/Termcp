@@ -192,13 +192,18 @@ func ForbiddenToolOn(toolName, extName, capID string) string {
 	if capID != "" {
 		what = " (capability `" + capID + "`)"
 	}
+	return "tool " + toolName + what + " is not permitted on this session: it is an extension session whose capability list does not include it.\n" +
+		ExtensionAllowHint(who, capIDOr(capID, toolName))
+}
+
+// ExtensionAllowHint explains how to inspect and update a template's allow list.
+func ExtensionAllowHint(who, capability string) string {
 	// THE WAY TO CHANGE THIS IS THE DOCUMENT, and this hint used to teach `edit ext …
 	// --allow`, a flag that no longer exists: the reader followed the refusal and got
 	// `unknown flag for edit: --allow`. An extension is its config.toml, so the fix is to
 	// read that file, put the capability in its allow list, and send it back.
-	return "tool " + toolName + what + " is not permitted on this session: it is an extension session whose capability list does not include it.\n" +
-		"Next: `get ext " + who + " --all` says what it does allow (and whether its allow is an empty list, which permits nothing). " +
-		"To change it: `get ext " + who + " --template`, add `" + capIDOr(capID, toolName) + "` to its allow, " +
+	return "Next: `get ext " + who + " --all` says what it does allow (and whether its allow is an empty list, which permits nothing). " +
+		"To change it: `get ext " + who + " --template`, add `" + capability + "` to its allow, " +
 		"`edit ext " + who + " --template $F`, then `apply ext " + who + "` so the running extension matches the file. " +
 		"A missing allow key is not the cause: an extension with no allow key gets the narrow set its shape implies, " +
 		"so the list you are reading was either made narrower by hand or derived from that shape."

@@ -175,7 +175,7 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 // directiveInfo describes one session or channel as `key: value` lines.
 
 func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
-	sess, bad := s.requireSession(stmt.Target)
+	sess, bad := s.infoSession(ctx, stmt.Target)
 	if bad != nil {
 		slot := s.slotFromFailure(ctx, stmt, failureFromResult(bad))
 		// A BARE WORD THAT IS A SAVED PROFILE IS NOT A TYPO. `get internal` answers
@@ -1564,6 +1564,10 @@ func extensionCapability(action string) (string, bool) {
 	return "", false
 }
 
+func capabilityRefusal(capID string) string {
+	return "this session's template does not grant " + capID + ".\n" + session.ExtensionAllowHint("<name>", capID)
+}
+
 // refuseAction applies a capability decision to a directive whose capability came
 // from a flag.
 
@@ -1584,7 +1588,7 @@ func (s *Server) refuseAction(ctx context.Context, stmt directive.Statement, cap
 			"Path":       stmt.Path,
 			"Error-Code": CodeForbidden,
 		},
-		Body: "this session's template does not grant " + capID,
+		Body: capabilityRefusal(capID),
 	}, true
 }
 

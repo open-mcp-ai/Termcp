@@ -102,7 +102,8 @@ shortcut.
 
 THE SHAPE THAT WORKS — the arguments ARE the frame, with no name and no quoting:
 
-  open use:internal cdp http://127.0.0.1:9222          # ls <s> cdp:1 shows the targets
+  connect internal                                    # use the returned session id for <s>
+  open <s> cdp http://127.0.0.1:9222                   # ls <s> cdp:1 shows the targets
   open <s> cdp:1 --target <targetId>                   # pick one; it becomes cdp:1@<id>
   call <s> cdp:1@<id>   vars:{"method":"Runtime.evaluate",
                               "params":{"expression":"document.title","returnByValue":true}}

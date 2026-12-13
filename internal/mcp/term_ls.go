@@ -100,7 +100,7 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 		// inside one. That is the tree rule — a listing shows a node's children — and it
 		// is also the only way to discover that a second browser exists.
 		if stmt.Key == "" {
-			return []envelope.Slot{s.listPeers(stmt)}
+			return []envelope.Slot{s.listPeers(ctx, stmt)}
 		}
 		h, _, bad := s.peerOf(ctx, stmt)
 		if bad != nil {
@@ -215,8 +215,8 @@ func aliasStatement(stmt directive.Statement, off bool) directive.Statement {
 // still answer — that is exactly the moment a caller needs the addresses. The verbs
 // that act on one peer refuse an unqualified address in that case; this one hands
 // them the names to qualify with.
-func (s *Server) listPeers(stmt directive.Statement) envelope.Slot {
-	sess, bad := s.resolveTunnelSession(stmt.Target)
+func (s *Server) listPeers(ctx context.Context, stmt directive.Statement) envelope.Slot {
+	sess, bad := s.resolveTunnelSession(ctx, stmt.Target)
 	if bad != nil {
 		return envelope.Slot{Code: 404, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": CodeSessionNotRunning,

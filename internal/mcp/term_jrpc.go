@@ -165,7 +165,7 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 		return badRequest(stmt, op+" open needs a URL after the session: "+op+" open <session> <url>\n"+
 			"Example: "+op+" open internal http://localhost:9222")
 	}
-	dial, bad := s.dialerForSession(sessionID)
+	dial, bad := s.dialerForSession(ctx, sessionID)
 	if bad != nil {
 		// THE DIALER ALREADY EXPLAINED IT, and its answer is better than a generic one:
 		// resolveTunnelSession distinguishes "nothing running for that host" from "two
@@ -183,7 +183,7 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 	// fetch, the address itself) names the LINK. Keeping the caller's spelling
 	// would leave the reply naming a host that the registry is not keyed by, so the
 	// address printed there could not be pasted back into the next command.
-	if sess, bad := s.resolveTunnelSession(sessionID); bad == nil {
+	if sess, bad := s.resolveTunnelSession(ctx, sessionID); bad == nil {
 		sessionID = sess.ID
 	}
 	var httpBase string
@@ -384,7 +384,7 @@ func (s *Server) refuseDoor(ctx context.Context, stmt directive.Statement, op, s
 	if s.sessMgr == nil || sessionID == "" {
 		return envelope.Slot{}, false
 	}
-	sess, bad := s.resolveTunnelSession(sessionID)
+	sess, bad := s.resolveTunnelSession(ctx, sessionID)
 	if bad != nil || sess == nil {
 		return envelope.Slot{}, false
 	}
@@ -401,7 +401,7 @@ func (s *Server) refuseDoor(ctx context.Context, stmt directive.Statement, op, s
 	return envelope.Slot{Code: 403, Headers: map[string]string{
 		"Path":       stmt.Path,
 		"Error-Code": CodeForbidden,
-	}, Body: "this session's template does not grant " + capID}, true
+	}, Body: capabilityRefusal(capID)}, true
 }
 
 // devtoolsSocket turns a browser's debug endpoint into the socket it advertises.

@@ -333,8 +333,8 @@ func (s *Server) sshClientForSession(sessionID string) (*session.Session, *ssh.C
 // An SSH connection that has already gone away answers here rather than at the far
 // end of a five-second TCP timeout: the caller is told the session is not running,
 // which is the true reason and the one it can act on.
-func (s *Server) dialerForSession(name string) (jrpc.DialFunc, *mcp.CallToolResult) {
-	sess, bad := s.resolveTunnelSession(name)
+func (s *Server) dialerForSession(ctx context.Context, name string) (jrpc.DialFunc, *mcp.CallToolResult) {
+	sess, bad := s.resolveTunnelSession(ctx, name)
 	if bad != nil {
 		return nil, bad
 	}
@@ -356,6 +356,15 @@ func (s *Server) dialerForSession(name string) (jrpc.DialFunc, *mcp.CallToolResu
 	}, nil
 }
 
+// An explicit host locator in get names a live link. Plain session references
+// can also describe archived sessions.
+func (s *Server) infoSession(ctx context.Context, name string) (*session.Session, *mcp.CallToolResult) {
+	if host, ok := s.parseUseHost(name); ok && host != name {
+		return s.runningHostSession(ctx, host)
+	}
+	return s.requireSession(name)
+}
+
 // resolveTunnelSession accepts EITHER a session id or a host name.
 //
 // `mcp open` needs a session, and the two names a caller has at that moment are
@@ -369,20 +378,23 @@ func (s *Server) dialerForSession(name string) (jrpc.DialFunc, *mcp.CallToolResu
 // Two running links to the same host is genuinely ambiguous — they can differ in jump
 // host, proxy or user — and answering with either would silently pick a network the
 // caller did not choose. That case names both ids and lets the caller say which.
-func (s *Server) resolveTunnelSession(name string) (*session.Session, *mcp.CallToolResult) {
+func (s *Server) resolveTunnelSession(ctx context.Context, name string) (*session.Session, *mcp.CallToolResult) {
 	// THE LOCATOR COMES OFF FIRST, because everything below compares against the profile
 	// name a session records — `info.SSHConfig` is "internal", never "use:internal", so a
 	// caller that typed the locator every other verb accepts found no match at all.
 	if host, ok := s.parseUseHost(name); ok && host != name {
-		name = host
+		return s.runningHostSession(ctx, host)
 	}
 	if sess, bad := s.requireSession(name); bad == nil {
 		return sess, nil
 	}
-	// Not an id: try it as a host name.
+	return s.runningHostSession(ctx, name)
+}
+
+func (s *Server) runningHostSession(ctx context.Context, name string) (*session.Session, *mcp.CallToolResult) {
 	var matches []*session.Session
-	for _, info := range s.sessMgr.ListAll() {
-		if info.SSHConfig != name || info.Status != api.SessionRunning {
+	for _, info := range listableSessions(s.sessMgr.ListAll(), callerNamespace(ctx)) {
+		if info.SSHConfig != name {
 			continue
 		}
 		if live := s.sessMgr.Get(info.ID); live != nil {
@@ -394,15 +406,16 @@ func (s *Server) resolveTunnelSession(name string) (*session.Session, *mcp.CallT
 		return matches[0], nil
 	case 0:
 		return nil, toolError(CodeSessionNotRunning, "%s", fmt.Sprintf(
-			"no running session for %q. A gateway tunnels through a session, so open one first: `connect %s`. `ls` lists what exists.",
+			"no running session for %q. Start one with `connect %s`. `ls` shows your running sessions.",
 			name, name))
 	default:
 		ids := make([]string, 0, len(matches))
 		for _, m := range matches {
 			ids = append(ids, m.ID)
 		}
+		sort.Strings(ids)
 		return nil, toolError(CodeInvalidArgument, "%s", fmt.Sprintf(
-			"%q has %d running sessions, so the tunnel target is ambiguous: %s. Pass one of those ids instead.",
+			"%q is ambiguous. Choose one of the %d running session ids shown by `ls` for this host: %s.",
 			name, len(matches), strings.Join(ids, ", ")))
 	}
 }
