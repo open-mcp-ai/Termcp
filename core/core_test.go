@@ -18,7 +18,10 @@ import (
 	"time"
 
 	"github.com/open-mcp-ai/termcp/config"
+	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/internal/ns"
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/pkg/api"
 	"github.com/open-mcp-ai/termcp/term"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/server"
@@ -778,7 +781,7 @@ func TestServingStartsBeforeTheHistoryIsRestored(t *testing.T) {
 	// would wait out its bound for a reason the test created.
 	t.Cleanup(open)
 	restored := make(chan struct{})
-	srv.restoreSessions = func() error {
+	srv.restoreSessions = func() (map[string]bool, error) {
 		defer close(restored)
 		/* Bounded, not open-ended: a Start that waits for this (the bug this test is
 		   about) must fail the assertions below rather than hang the run. */
@@ -786,7 +789,7 @@ func TestServingStartsBeforeTheHistoryIsRestored(t *testing.T) {
 		case <-release:
 		case <-time.After(3 * time.Second):
 		}
-		return nil
+		return nil, nil
 	}
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -815,5 +818,63 @@ func TestServingStartsBeforeTheHistoryIsRestored(t *testing.T) {
 	// The flag clears on its own once the work is done.
 	for srv.Restoring() {
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRestoreKeepsResidentExtension(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Headless = true
+	srv, err := New(Options{Config: cfg, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close("test done") })
+	old := api.Session{ID: "old", Namespace: ns.ForExtensions("internal"), Status: api.SessionExited}
+	if err := srv.store.SaveSession(old); err != nil {
+		t.Fatal(err)
+	}
+	ext := &extensions.Extension{Name: "docs", Target: "internal", Resident: true, Paths: []string{cfg.DataDir}}
+	if err := srv.extensions.Store().Save(ext); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	open := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(open)
+	restore := srv.restoreSessions
+	var restored map[string]bool
+	srv.restoreSessions = func() (map[string]bool, error) {
+		<-release
+		ids, err := restore()
+		restored = ids
+		return ids, err
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var liveID string
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		st, _ := srv.extensions.Status(ext.Name)
+		if st.Status == extensions.StatusAvailable && st.SessionID != "" {
+			liveID = st.SessionID
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resident unavailable: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	open()
+	select {
+	case <-srv.restoreDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("restore hung")
+	}
+	if !restored[old.ID] || srv.sessMgr.Get(old.ID) != nil {
+		t.Fatal("legacy extension was not restored and swept")
+	}
+	if s := srv.sessMgr.Get(liveID); restored[liveID] || s == nil || s.Info().Status != api.SessionRunning {
+		t.Fatal("resident session lost during restore")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -365,16 +366,23 @@ func (s *Store) DeleteSession(sessionID string) error {
 // list file: one session is one directory, so there is no second copy of the
 // list to fall out of sync with the data.
 func (s *Store) LoadSessions() ([]api.Session, error) {
+	list, _, err := s.LoadSessionsForRestore()
+	return list, err
+}
 
+// LoadSessionsForRestore also identifies sessions whose shell list cannot
+// safely be used to remove directories missing from the snapshot.
+func (s *Store) LoadSessionsForRestore() ([]api.Session, map[string]bool, error) {
 	root := s.sessionsDir()
 	dirs, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []api.Session{}, nil
+			return []api.Session{}, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
+	incomplete := make(map[string]bool)
 	out := make([]api.Session, 0, len(dirs))
 	for _, d := range dirs {
 		if !d.IsDir() {
@@ -386,20 +394,20 @@ func (s *Store) LoadSessions() ([]api.Session, error) {
 			// describe; skip it rather than failing the whole load.
 			continue
 		}
-		shells, err := s.loadShells(sess.ID)
+		shells, complete, err := s.loadShells(sess.ID)
 		if err != nil {
-			// A SESSION WHOSE SHELLS COULD NOT ALL BE READ IS NOT DESCRIBED AT ALL. The
-			// channel numbering is derived from those manifests, so a session shown with
-			// one of them missing hands out a locator a closed channel still answers
-			// (issue #364). Skipping the session is visible - the tile is gone until the
-			// next load - and it is the same rule as the manifest above: what cannot be
-			// read completely is not reported.
+			// Retry on the next load rather than renumbering channels after a
+			// directory error or a transient sharing violation (#364).
+			slog.Warn("skipping unreadable session", "session_id", sess.ID, "err", err)
 			continue
+		}
+		if !complete {
+			incomplete[sess.ID] = true
 		}
 		sess.Shells = shells
 		out = append(out, *sess)
 	}
-	return out, nil
+	return out, incomplete, nil
 }
 
 // ReadSession reads one session's manifest from disk, whether or not any process holds
@@ -424,12 +432,16 @@ func (s *Store) ReadSession(sessionID string) (*api.Session, error) {
 // would be a claim the reader cannot make. A corrupt or missing manifest is different
 // and still skipped - it will not heal, and a session with one unreadable shell entry
 // is better described without it.
-func (s *Store) loadShells(sessionID string) ([]api.Session, error) {
+func (s *Store) loadShells(sessionID string) ([]api.Session, bool, error) {
 	dir := s.sessionDir(sessionID)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil
+		if os.IsNotExist(err) {
+			return nil, true, nil
+		}
+		return nil, false, err
 	}
+	complete := true
 	var shells []api.Session
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -438,15 +450,23 @@ func (s *Store) loadShells(sessionID string) ([]api.Session, error) {
 		sh, err := s.readManifestRetrying(filepath.Join(dir, e.Name()))
 		if err != nil {
 			if isSharingViolation(err) {
-				return nil, fmt.Errorf("read shell %s: %w", e.Name(), err)
+				return nil, false, fmt.Errorf("read shell %s: %w", e.Name(), err)
 			}
+			// Only a confirmed empty directory is a disposable orphan.
+			if os.IsNotExist(err) {
+				if files, readErr := os.ReadDir(filepath.Join(dir, e.Name())); readErr == nil && len(files) == 0 {
+					continue
+				}
+			}
+			complete = false
+			slog.Warn("skipping unreadable shell manifest", "session_id", sessionID, "shell_id", e.Name(), "err", err)
 			continue
 		}
 		sh.Shells = nil
 		shells = append(shells, *sh)
 	}
 	sortShellsByCreation(shells)
-	return shells, nil
+	return shells, complete, nil
 }
 
 // writeManifest writes a manifest, unless the exact bytes are already on disk.

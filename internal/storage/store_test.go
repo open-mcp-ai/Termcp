@@ -13,6 +13,17 @@ import (
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
 
+func TestLoadShellsDirectoryError(t *testing.T) {
+	s := newStore(t)
+	// NUL forces a non-ENOENT ReadDir error even under elevated privileges.
+	if _, complete, err := s.loadShells("broken\x00"); err == nil || complete {
+		t.Fatal("ReadDir failure reported as empty")
+	}
+	if shells, complete, err := s.loadShells("missing"); err != nil || !complete || len(shells) != 0 {
+		t.Fatalf("missing directory: shells=%v complete=%v err=%v", shells, complete, err)
+	}
+}
+
 // newStore returns a Store whose handles are released when the test ends. The
 // append handle is kept open for the life of a shell, and on Windows an open
 // handle blocks removal of the file, so a test that leaves it open cannot clean
