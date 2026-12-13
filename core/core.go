@@ -601,6 +601,9 @@ func (s *Server) Listen() error {
 func (s *Server) Close(reason string) {
 	s.once.Do(func() {
 		s.shutdown.Store(true)
+		if s.sessMgr != nil {
+			s.sessMgr.StopAuthentication()
+		}
 		slog.Info("shutting down", "reason", reason)
 		// Unblock Listen if it is waiting.
 		close(s.stopCh)

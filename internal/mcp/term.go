@@ -2,12 +2,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/mcp"
+	"github.com/open-mcp-ai/termcp/pkg/api"
 	"github.com/open-mcp-ai/termcp/term"
 
 	"github.com/open-mcp-ai/termcp/term/directive"
@@ -90,6 +93,7 @@ const (
 // can READ), and they never reach the shell — bytes sent to a shell are shaped by
 // the shell, not by this protocol.
 type termArgs struct {
+	authAnswer     *api.AuthAnswer
 	TimeoutSeconds float64
 	// TimeoutSet says the caller NAMED a timeout, which is not the same as the value it
 	// ended up with. `timeout` has a default (2s), so every reply carries a number whether
@@ -275,7 +279,30 @@ func (s *Server) Term(ctx context.Context, cmd string, args map[string]any) enve
 	} else if present {
 		cmd = fromArgs
 	}
+	// Extract before ReadBag: neither $1 nor an echoed path or dry run may
+	// contain the answer object. An auth call owns its whole argument list.
+	var answer *api.AuthAnswer
+	if authCommand(cmd) {
+		if strings.ContainsAny(strings.TrimSpace(cmd), ";&|\n") {
+			return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath("auth must be the only statement because it owns args. Send auth <flow_id> in a separate call.")}}
+		}
+		fields := strings.Fields(cmd)
+		if len(fields) != 2 || strings.ContainsAny(fields[1], ";&|$") {
+			return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath("use auth <flow_id> alone with answers in args")}}
+		}
+		raw := args["args"]
+		if list, ok := raw.([]any); ok && len(list) == 1 {
+			raw = list[0]
+		}
+		data, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(data, &answer) != nil || answer == nil || answer.ChallengeID == "" || answer.Answers == nil {
+			answer = nil
+		}
+		args = maps.Clone(args)
+		delete(args, "args")
+	}
 	win, derr := parseTermArgs(args)
+	win.authAnswer = answer
 	if derr != nil {
 		return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath(derr.Msg)}}
 	}

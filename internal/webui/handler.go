@@ -265,6 +265,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Locator resolution: termcp://<entry> | termcp://#<session>[:index] → ids.
 	mux.HandleFunc("GET /api/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/sessions", h.handleCreateSession)
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		mux.HandleFunc(method+" /api/session-auth/{flow_id}", h.handleSessionAuth)
+	}
 	mux.HandleFunc("GET /api/sessions/{id}", h.handleGetSession)
 	mux.HandleFunc("PATCH /api/sessions/{id}", h.handleRenameSession)
 	// DELETE purges the session (terminate + remove its on-disk directory).

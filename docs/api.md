@@ -905,6 +905,36 @@ No `pid` is returned: the process lives on the remote side and SSH does not repo
 number, so the field could only ever have been a constant. To get the real one, ask the
 shell itself (`echo $$`).
 
+### Keyboard-interactive SSH
+
+Add `"auth_method":"keyboard-interactive"` to `POST /api/sessions` to let SSH
+ask questions before the shell opens. Omit it for the normal synchronous dial.
+When input is needed the response is `202` with `Cache-Control: no-store`.
+
+```json
+{"status":"auth_challenge","flow_id":"FLOW","auth_challenge":{"flow_id":"FLOW","challenge_id":"ROUND","round":1,"hop":"jump.example:22","name":"Login","instruction":"Verify","questions":["Code?"],"echos":[false]}}
+```
+
+`auth_challenge.hop` identifies the host and port asking this round. Check it
+each time because a jump host and the target can ask identical questions.
+
+`POST /api/session-auth/{flow_id}` takes `{"challenge_id":"ROUND","answers":["example"]}`.
+Send one string per question in order. Mask fields whose `echos` entry is false.
+A count mismatch returns `400` and leaves the round open. Reusing a consumed
+challenge returns `409`. A `202` carries the next round with a new challenge ID.
+A `200` returns the session receipt above. Each round allows 90 seconds within
+a five-minute handshake. Finished flows are removed.
+
+`GET /api/session-auth/{flow_id}` returns the current challenge with `200`.
+`DELETE /api/session-auth/{flow_id}` cancels the handshake with `204`.
+Both return `404` after removal. All flow responses use `Cache-Control: no-store`.
+
+With `term`, use `connect mybox --auth keyboard-interactive`, then
+`{"cmd":"auth FLOW","args":[{"challenge_id":"ROUND","answers":["example"]}]}`.
+Send `auth` alone because it takes the entire `args` list. A batch containing
+`auth` is rejected before any statement runs. Only the structured object
+carries answers. The command is echoed in the reply.
+
 ### `GET /api/sessions/{id}`
 
 Returns one session.

@@ -72,7 +72,7 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		sessName = cfgName
 	}
 
-	sess, err := s.sessMgr.Create(session.Config{
+	cfg := session.Config{
 		Command:      cmd,
 		Args:         execArgs,
 		Mode:         api.SessionMode(mode),
@@ -92,11 +92,26 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		// An aborted MCP call cancels this context, and the dial stops with it
 		// rather than registering a session whose caller has already gone away.
 		Ctx: ctx,
-	})
+	}
+	if getString(args, "auth_method", "") == "keyboard-interactive" {
+		result := s.sessMgr.StartAuthentication(cfg)
+		if result.Challenge != nil {
+			return jsonResult(result.Envelope()), nil
+		}
+		if result.Session == nil {
+			return toolError(CodeConnectionFailed, "%s", result.Message), nil
+		}
+		return jsonResult(sessionReceipt(result.Session, cfgName, mode)), nil
+	}
+	sess, err := s.sessMgr.Create(cfg)
 	if err != nil {
 		return toolError(CodeConnectionFailed, "%s", sshclient.DescribeDialError(err)), nil
 	}
 
+	return jsonResult(sessionReceipt(sess, cfgName, mode)), nil
+}
+
+func sessionReceipt(sess *session.Session, cfgName, mode string) map[string]any {
 	// No pid: the process runs on the remote, and SSH does not report its number
 	// back to us, so any value here could only be a constant. Clients that need a
 	// pid can take it from the shell itself (e.g. `echo $$`).
@@ -116,7 +131,7 @@ func (s *Server) handleStartSession(ctx context.Context, request mcp.CallToolReq
 		"index":      sess.PrimaryShellIndex(),
 		"stderr":     stderrReceipt(mode),
 	}
-	return jsonResult(result), nil
+	return result
 }
 
 // stderrReceipt names a shell mode's stderr visibility, in the shell_open and

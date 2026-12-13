@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/open-mcp-ai/termcp/mcp"
 )
@@ -82,6 +83,9 @@ func withLogging(name string, h toolHandler, s *Server) toolHandler {
 				// the reply's text is not written down either. Nothing here inspects the reply.
 				if declaredSecrets(request) {
 					exitAttrs = append(exitAttrs, "reply", fmt.Sprintf("%d B (not logged: the call declared secrets)", len(toolResultText(result))))
+				} else if (name == "term" || name == "session_start") && strings.Contains(toolResultText(result), `"auth_challenge"`) {
+					// A connect reply can carry a prompt before any answer exists.
+					exitAttrs = append(exitAttrs, "reply", "SSH challenge (not logged)")
 				} else if preview := extractOutputPreview(result); preview != "" {
 					exitAttrs = append(exitAttrs, "output_preview", truncate(preview, 200))
 				}
@@ -98,13 +102,58 @@ func withLogging(name string, h toolHandler, s *Server) toolHandler {
 	}
 }
 
-// declaredSecrets reports whether this call carried a non-empty secrets table.
+// declaredSecrets reports whether this call carries private arguments.
 //
-// It reads the CALLER's arguments, so it is true only where the caller said the values
-// are secret. Nothing infers it from the shape or content of a value.
+// The auth directive declares its entire argument object secret, including
+// malformed attempts. This must happen before parsing or previewing the call.
 func declaredSecrets(request mcp.CallToolRequest) bool {
+	if authCall(request.GetArguments()) {
+		return true
+	}
 	obj, ok := request.GetArguments()["secrets"].(map[string]any)
 	return ok && len(obj) > 0
+}
+
+func authCommand(cmd string) bool {
+	// Inspect only statement heads, even when the rest of the call is malformed.
+	// Quoted payloads can contain literal separators.
+	var quote rune
+	head, escaped := true, false
+	for i, ch := range cmd {
+		switch {
+		case escaped:
+			escaped = false
+		case ch == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			}
+		case strings.ContainsRune(";&|\n", ch):
+			head = true
+		case head && unicode.IsSpace(ch):
+			continue
+		default:
+			if head {
+				word := cmd[i:]
+				if end := strings.IndexAny(word, " \t\r\n;&|"); end >= 0 {
+					word = word[:end]
+				}
+				if strings.EqualFold(strings.Trim(word, `"'`), "auth") {
+					return true
+				}
+				head = false
+			}
+			if ch == '\'' || ch == '"' {
+				quote = ch
+			}
+		}
+	}
+	return false
+}
+
+func authCall(args map[string]any) bool {
+	return authCommand(getString(args, "cmd", "")) || authCommand(getString(args, "command", ""))
 }
 
 // restrictionAttrs names the target a refusal applied to, so the log line can
@@ -150,6 +199,9 @@ func isInnerCall(ctx context.Context) bool {
 // full, so nothing is lost from the record, and there is no pattern to miss.
 func appendSafeArgsFrom(ctx context.Context, attrs []any, request mcp.CallToolRequest) []any {
 	args := request.GetArguments()
+	if authCall(args) {
+		return append(attrs, "cmd", "auth", "args", "not logged")
+	}
 	if args == nil {
 		return attrs
 	}

@@ -56,10 +56,11 @@ type Config struct {
 	Name string
 	// SSHConfig is the profile name that established this session. It is kept
 	// separately from Name because the display name is user-editable.
-	SSHConfig string
-	Rows      int
-	Cols      int
-	Remote    *RemoteSSH
+	SSHConfig           string
+	Rows                int
+	Cols                int
+	Remote              *RemoteSSH
+	KeyboardInteractive api.KeyboardInteractiveFunc `json:"-"`
 	// DefaultShell is the profile's default_shell, kept so shells opened later on
 	// this connection resolve their shell the same way the first one did: the
 	// caller's command, then this, then the server's own login shell.
@@ -538,13 +539,13 @@ func DialClient(internal *sshserver.Server, cfg Config) (*ssh.Client, []io.Close
 		return nil, nil, "", fmt.Errorf("ssh_port must be between 1 and 65535, got %d", port)
 	}
 	if r.Jump != nil {
-		client, closers, err := buildChainClient(ctx, r)
+		client, closers, err := buildChainClient(ctx, r, cfg.KeyboardInteractive)
 		if err != nil {
 			return nil, nil, "", err
 		}
 		return client, closers, "remote", nil
 	}
-	clientCfg, err := remoteClientConfig(r)
+	clientCfg, err := remoteClientConfig(ctx, r, cfg.KeyboardInteractive)
 	if err != nil {
 		return nil, nil, "", err
 	}
