@@ -950,6 +950,12 @@ func (s *Session) Disconnect() {
 
 func (s *Session) beginClosing() {
 	s.enterReaders()
+	s.beginClosingWithReaderToken()
+}
+
+// beginClosingWithReaderToken consumes the caller's token. CloseLater already
+// holds it across the workload decision, so entering it again would deadlock.
+func (s *Session) beginClosingWithReaderToken() {
 	first := s.closing.CompareAndSwap(false, true)
 	s.leaveReaders()
 	if !first {

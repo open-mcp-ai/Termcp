@@ -15,24 +15,19 @@ var ErrUnboundedWorkload = errors.New("close --later needs a session that ends b
 // STATE TRANSITIONS HAVE ONE OWNER EACH. A deferred close is two separate pieces of
 // state, and each is written from exactly one place:
 //
-//   - closeLater is the REQUEST. It is set only here, after the workload has been
-//     checked, and it is cleared only when closeIfLastShellEnded fulfils it. It is
+//   - closeLater is the REQUEST. It is set here, rolled back on refusal, and
+//     cleared on fulfilment by closeIfLastShellEnded. It is
 //     what refuses a new channel (see CreateChildShell) and what the MCP surface
 //     reads to say "this session is closing".
-//   - closing is the TEARDOWN that is already underway. beginClosing owns it; this
-//     function never writes it, because the only honest way to leave a teardown
+//   - closing is the TEARDOWN that is already underway. Only an accepted request
+//     reaches it, because the only honest way to leave a teardown
 //     would be to unwind side effects (deliberateClose marks on every shell, an
 //     approval queue already disabled) that have no matching reopen. A refused
-//     request must mutate nothing, so a refused request never reaches beginClosing.
+//     request must mutate nothing.
 //
 // Keeping the two apart is what makes the refusal side-effect-free: an earlier draft
 // set closing first and stored it back on the failure path, which silently undid the
 // CAS while leaving every other consequence of beginClosing in place.
-//
-// SET-THEN-CHECK INSTEAD OF A MUTEX. closeLater is set first, so any channel that
-// passes its own check during this decision is caught by createChildShell's re-check
-// and torn down. An unbounded workload rolls the bit back, leaving the session as
-// it was.
 
 // CloseLater marks the session as closing and lets its existing work finish.
 //
@@ -66,31 +61,31 @@ func (s *Session) CloseLater() error {
 		return nil
 	}
 
-	// SET THE FLAG FIRST, THEN JUDGE, THEN ROLL BACK ON REFUSAL.
-	//
-	// The flag is what refuses new channels, so setting it before the judgement closes
-	// the window the old lock closed: a channel that passes its own check afterwards is
-	// re-checked when its SSH channel exists (createChildShell) and tears itself down.
-	// Rolling back on refusal keeps the promise exact — a caller that gets 400 finds
-	// the session exactly as it was, still accepting channels.
+	// REGISTRATION AND THE DECISION SHARE ONE TOKEN. A channel that passed its
+	// re-check holds it through Store, so the walk sees that channel. If we get
+	// here first, the re-check sees closing even if the last exit watcher has
+	// already cleared closeLater. Release before callbacks or termination, which
+	// may themselves enter the gate.
+	s.enterReaders()
 	if !s.closeLater.CompareAndSwap(false, true) {
+		s.leaveReaders()
 		return nil // idempotent: what the first call established is still in effect
 	}
 	if unbounded := s.unboundedWorkload(); unbounded != "" {
 		s.closeLater.Store(false)
+		s.leaveReaders()
 		return fmt.Errorf("%w: %s", ErrUnboundedWorkload, unbounded)
 	}
 
-	// The request is in force: new channels are refused whether or not the teardown
-	// flag below has been set yet.
-	s.beginClosing()
+	idle := s.noWorkOutstanding()
+	s.beginClosingWithReaderToken()
 
 	// FULFIL IT NOW IF THERE IS NOTHING LEFT TO WAIT FOR. The deferred close is
 	// normally fulfilled by the last channel's exit watcher (closeIfLastShellEnded),
 	// but a session holding no live channel has no watcher that could ever run, so
 	// --later on it would hang forever. Same rule, checked at the moment it is asked
 	// rather than only at the moment work ends.
-	if s.noWorkOutstanding() {
+	if idle {
 		s.closeIfLastShellEnded()
 	}
 	return nil
@@ -99,8 +94,6 @@ func (s *Session) CloseLater() error {
 // noWorkOutstanding reports whether no live channel remains, which is the whole of
 // what a deferred close waits for.
 func (s *Session) noWorkOutstanding() bool {
-	// NO LOCK: the answer comes from a sync.Map walk, and a channel registered after
-	// the walk is caught by the same re-check that refuses a channel after close.
 	live := false
 	s.shells.Range(func(_, v any) bool {
 		if v.(*ChildShell).statusValue() == api.SessionRunning {

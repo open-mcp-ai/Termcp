@@ -96,8 +96,7 @@ func (s *Session) CreateChildShellLine(line string, pty bool, rows, cols int, na
 
 func (s *Session) createChildShell(command string, args []string, line, pty bool, rows, cols int, name string) (*ChildShell, error) {
 	// NO LOCK IS HELD ACROSS THE CHANNEL OPEN. The open below is an SSH round trip,
-	// and the mutual exclusion this function needs is a state machine the atomics
-	// already express: the flags are checked here, the channel is opened, and the
+	// so the flags are checked here, the channel is opened, and the
 	// flags are RE-CHECKED after it exists — a `close --later` that arrived while we
 	// were dialling is then honoured by closing the brand-new channel instead of by
 	// having held a mutex for the length of the network call (AGENTS.md rule 1).
@@ -162,10 +161,9 @@ func (s *Session) createChildShell(command string, args []string, line, pty bool
 	}
 
 	// THE RE-CHECK: a close that was requested while this channel was being opened
-	// wins, and the channel we just made is torn down rather than registered. This is
-	// what the old lock bought, expressed as a state transition instead of a critical
-	// section: the flag is set before the decision to close is made, so an open that
-	// started earlier always sees it here.
+	// wins, and the channel we just made is torn down rather than registered.
+	// CloseLater takes this same token before walking shells, so it cannot miss
+	// a pty between this check and Store.
 	//
 	// THE GATE: this re-check and the reader registration at the end of this block are
 	// ONE step against the DEAD transition. The store read above and the WaitGroup Add
