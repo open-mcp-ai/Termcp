@@ -194,12 +194,12 @@ func HasSummaries(op string) bool {
 var summaryExamples = map[string]string{
 	"read":  "read a1f3:1 --grep 'error|fail' --tail 5        # the last 5 failures, with line numbers",
 	"run":   `run a1f3:1 $1                                 # one line, one wait; args: ["ls -la"]`,
-	"input": `input a1f3:1 $1 -- args ["echo hi"]           # type without submitting`,
+	"input": `input a1f3:1 $1                               # type without submitting; args: ["echo hi"]`,
 	"key":   "key a1f3:1 enter                              # submit what was typed",
 	// THE EXAMPLE IS THE SPELLING THAT WORKS: a frame written into the line is refused, so
 	// both peer examples carry the arguments the way they actually travel.
-	"send":    `send a1f3:1 $1                                # a raw frame, from args`,
-	"call":    `call a1f3:1 mcp:1 ping  args:[{"a":1}]         # a tool; the object IS the arguments`,
+	"call": `call a1f3 mcp:1 ping                          # a tool; args: [{"a":1}]` + "\n" +
+		`call a1f3:1 $1                                # a raw frame, from args`,
 	"open":    "open a1f3 --pty --argv bash                   # a second channel on a session",
 	"connect": "connect internal --name build                 # a session, then `ls` shows it",
 	"close":   "close a1f3:1                                  # one channel; the session stays",
@@ -217,9 +217,9 @@ var summaryExamples = map[string]string{
 	"help":   "help run --all                               # the whole page for one verb",
 	"notify": `notify --level warn "deploy needs a key"      # reach the human in the Web UI`,
 	"auth":   `auth a1f3 --answer $1                          # the code a keyboard-interactive connect asked for`,
-	"reader": "reader a1f3:1 --register                      # a cursor from now, no replay",
-	"resize": "resize a1f3:1 --rows 40 --cols 120             # a pty follows the size",
-	"span":   "span a1f3:1 --from 120 --to 480               # bytes between two cursors",
+	"reader": "reader a1f3:1                                 # a cursor from now, no replay",
+	"resize": "resize a1f3:1 40 120                          # a pty follows the size",
+	"span":   "span a1f3:1                                   # byte and line ranges of channel output",
 }
 
 // SummaryExample returns the worked example for a verb, if it has one.

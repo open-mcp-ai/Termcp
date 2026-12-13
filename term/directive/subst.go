@@ -409,9 +409,8 @@ func (r *resolver) one(start, end int, name string, positional bool) error {
 	if mode == SpanCommandLine && !raw {
 		return fmt.Errorf("a variable cannot sit inside a shell line: %s is mixed with other shell text. "+
 			"termcp keeps DSL and shell apart — the whole shell command is a VALUE, so put it in the variable and "+
-			"leave the reference alone in cmd:\n"+
-			"  cmd: \"run <channel> $1\"   args: [\"cat /etc/hosts | head -5\"]\n"+
-			"If the line is literal (no values), write it directly: cmd: \"run <channel> cat /etc/hosts\"", name)
+			"leave the reference alone in cmd. Put run flags before the reference:\n"+
+			`  cmd: "run a1f3:1 --until done $1"   args: ["echo done"]`, name)
 	}
 
 	// INSERTION IS A PROPERTY OF THE DESTINATION, NOT OF THE QUOTES.
