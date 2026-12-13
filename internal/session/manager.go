@@ -25,6 +25,9 @@ import (
 
 // Manager is a thread-safe registry of sessions with persistence.
 type Manager struct {
+	authFlows   sync.Map // flow ID -> *authFlow
+	authContext context.Context
+	cancelAuth  context.CancelFunc
 	// approvalListeners fan approval transitions out to every interested
 	// subsystem (the web UI hub, the notify wake-up).
 	//
@@ -111,7 +114,9 @@ type Manager struct {
 
 // NewManager creates a Manager. internalSSH must be the built-in sshserver.Server (after Start) when using internal profiles; may be nil if only remote sessions are used in tests.
 func NewManager(msgMgr *message.Manager, store *storage.Store, internalSSH *sshserver.Server) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
+		authContext: ctx, cancelAuth: cancel,
 		internalSSH: internalSSH,
 		msgMgr:      msgMgr,
 		store:       store,
@@ -240,6 +245,10 @@ func (m *Manager) ListAll() []api.Session {
 // credentials or command text; the error already carries the failing host:port.
 func (m *Manager) logCreateFailure(cfg Config, err error) {
 	attrs := []any{"err", err}
+	if cfg.KeyboardInteractive != nil {
+		// SSH disconnect messages are peer-controlled and may repeat an answer.
+		attrs = []any{"auth_method", "keyboard-interactive"}
+	}
 	if cfg.Mode != "" {
 		attrs = append(attrs, "mode", cfg.Mode) // mode of the first shell
 	}

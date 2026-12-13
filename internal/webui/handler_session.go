@@ -28,6 +28,7 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type startSessionBody struct {
+	AuthMethod      string   `json:"auth_method,omitempty"`
 	Command         string   `json:"command"`
 	Args            []string `json:"args"`
 	Mode            string   `json:"mode"`
@@ -43,6 +44,10 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body startSessionBody
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if body.AuthMethod != "" && body.AuthMethod != "keyboard-interactive" {
+		writeAuthResult(w, session.AuthResult{Code: 400, Message: "auth_method must be keyboard-interactive or omitted for default authentication"})
 		return
 	}
 	if strings.TrimSpace(body.Command) == "" && len(body.Args) > 0 {
@@ -115,7 +120,7 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := h.Sessions.Create(session.Config{
+	cfg := session.Config{
 		Command:      cmd,
 		Args:         args,
 		Mode:         api.SessionMode(mode),
@@ -131,11 +136,20 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		// so the dial has to stop with it: otherwise the connect completes into a
 		// session no window is showing.
 		Ctx: r.Context(),
-	})
+	}
+	if body.AuthMethod != "" {
+		writeAuthResult(w, h.Sessions.StartAuthentication(cfg))
+		return
+	}
+	sess, err := h.Sessions.Create(cfg)
 	if err != nil {
 		http.Error(w, sshclient.DescribeDialError(err), http.StatusBadRequest)
 		return
 	}
+	writeCreatedSession(w, sess, cfgName)
+}
+
+func writeCreatedSession(w http.ResponseWriter, sess *session.Session, cfgName string) {
 	// No pid here either - see the MCP session_start handler for why (the process
 	// is remote and SSH does not report its number).
 	//

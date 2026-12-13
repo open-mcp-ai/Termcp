@@ -164,11 +164,19 @@ var ops = []Op{
 		// `connect h --mode nonsense` answered 200 and `--mode pty --argv echo hi`
 		// answered with a pipe — the two ways a flag can lie at once. Removing it makes
 		// the refusal name the flag instead of the caller guessing (issue #143).
-		Flags:     []string{"name", "argv", "rows:number", "cols:number", "size:geometry", "on-exit:enum=keep,close"},
+		Flags:     []string{"name", "argv", "rows:number", "cols:number", "size:geometry", "on-exit:enum=keep,close", "auth:enum=keyboard-interactive"},
 		RestValue: []string{"argv"},
 		MaxArgs:   1,
-		Usage:     "connect <host> [--argv <command>] [--on-exit keep|close] [--name …]",
+		Usage:     "connect <host> [--auth keyboard-interactive] [--argv <command>] [--on-exit keep|close] [--name …]",
 		Detail:    connectDetail},
+	{Name: "auth", Kind: KindFlags, Target: true, MaxArgs: 1, Usage: "auth <flow_id>", Detail: `Answer one SSH challenge from connect --auth keyboard-interactive.
+auth_challenge.hop identifies the host:port asking this round, including jumps.
+Send auth alone because it takes the entire args list. Send one object
+in args, with one string per question in order. Keep answers
+out of cmd because the reply echoes the command. The object stays private.
+  {"cmd":"auth FLOW_ID","args":[{"challenge_id":"CHALLENGE_ID","answers":["example"]}]}
+202 gives another challenge. Use its new challenge_id. 200 gives the channel.
+Each round expires after 90 seconds and the whole connection after 5 minutes.`},
 	{Name: "open", Core: true, Kind: KindFlags, Target: true, TargetKind: TargetSession,
 		// "ext" IS A KIND WITHOUT A TARGET. `open ext <name>` names the extension in
 		// the key position — there is no session to name, because the reconciler owns
@@ -1251,6 +1259,9 @@ which is why it cannot be confused with one: the two words name different steps.
 ` + jrpcDetail + "\n"
 
 const connectDetail = `Start a session: one SSH link to a host.
+
+For SSH prompts use 'connect mybox --auth keyboard-interactive'. A 202
+returns a flow_id and questions. See 'help auth' to answer them privately.
 
 TWO WAYS IN, AND THE CHOICE CHANGES WHAT YOU GET. ` + "`connect`" + ` is the live link: a channel
 to type into now, read now, and read again later. When the job is ONE non-interactive

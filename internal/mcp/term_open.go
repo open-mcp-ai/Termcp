@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -140,6 +141,9 @@ func (s *Server) directiveOpen(ctx context.Context, stmt directive.Statement, wi
 			name = host
 		}
 		args["ssh_config"] = name
+		if method, ok := stmt.Flag("auth"); ok {
+			args["auth_method"] = method
+		}
 		res, fail = s.callTool(ctx, "session_start", args)
 	} else {
 		args["session_id"] = stmt.Target
@@ -152,7 +156,15 @@ func (s *Server) directiveOpen(ctx context.Context, stmt directive.Statement, wi
 	if !ok {
 		return []envelope.Slot{s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)})}
 	}
+	return s.openReceipt(ctx, stmt, doc, mode)
+}
+
+func (s *Server) openReceipt(ctx context.Context, stmt directive.Statement, doc map[string]any, mode string) []envelope.Slot {
 	headers := map[string]string{"Path": stmt.Path}
+	if doc["status"] == "auth_challenge" {
+		data, _ := json.Marshal(doc)
+		return []envelope.Slot{{Code: 202, Headers: headers, Body: string(data)}}
+	}
 	// The handle is NEWS here — the whole reason this call exists — so it is the
 	// one reply that always carries it.
 	handle := shortHandle(doc)

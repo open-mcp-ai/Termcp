@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -85,6 +86,31 @@ func attrValue(r slog.Record, key string) (slog.Value, bool) {
 		return true
 	})
 	return v, found
+}
+
+func TestAAuthStatementInsideABatchIsStillRedacted(t *testing.T) {
+	for _, cmd := range []string{"connect host --auth keyboard-interactive; auth FLOW", "help&&AuTh FLOW", "help &\tAUTH FLOW", "help\n auth FLOW", "help; auth; help"} {
+		t.Run(cmd, func(t *testing.T) {
+			logs := withCapturedLogger(t)
+			secret := rand.Text()
+			wrapped := withLogging("term", func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return mcp.NewToolResultText(secret), nil
+			}, nil)
+			_, err := wrapped(t.Context(), makeRequest(argsOf("cmd", cmd, "args", []any{map[string]any{"answers": []string{secret}}})))
+			records := logs.snapshot()
+			if err != nil || len(records) != 2 {
+				t.Fatalf("expected entry and exit, got %d records, err=%v", len(records), err)
+			}
+			for _, r := range records {
+				r.Attrs(func(a slog.Attr) bool {
+					if strings.Contains(a.String(), secret) {
+						t.Errorf("%s leaked answer in %s", r.Message, a.Key)
+					}
+					return true
+				})
+			}
+		})
+	}
 }
 
 func TestWithLogging_PassesThroughResultAndError(t *testing.T) {

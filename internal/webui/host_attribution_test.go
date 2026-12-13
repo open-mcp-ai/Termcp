@@ -81,10 +81,18 @@ func (e *hostAttributionEnv) post(t *testing.T, body string) *httptest.ResponseR
 // needs the profile separately or a renamed session drops off its host.
 func TestSessionReportsItsProfile(t *testing.T) {
 	e := newHostAttributionEnv(t)
+	bad := e.post(t, `{"ssh_config":"internal","auth_method":"unknown"}`)
+	if bad.Code != 400 || !strings.Contains(bad.Body.String(), "keyboard-interactive") {
+		t.Fatal("invalid method must list the supported method")
+	}
 
 	rr := e.post(t, `{"ssh_config":"internal","name":"renamed-by-hand","rows":24,"cols":80}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("create = %d: %s", rr.Code, rr.Body.String())
+	}
+	var receipt map[string]any
+	if json.Unmarshal(rr.Body.Bytes(), &receipt) != nil || len(receipt) != 4 || receipt["shell_id"] == nil || receipt["ssh_config"] != "internal" || receipt["index"] != float64(1) || receipt["session_id"] == nil {
+		t.Fatal("default session receipt changed")
 	}
 	var created struct {
 		SessionID string `json:"session_id"`

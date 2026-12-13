@@ -310,6 +310,19 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 	// --- connect: a new SSH link ---
 	case "connect":
 		return s.directiveOpen(ctx, stmt, win, wantPTY(stmt))
+	case "auth":
+		if win.authAnswer == nil {
+			return []envelope.Slot{badRequest(stmt, "auth needs one object in args with challenge_id and answers. See help auth.")}
+		}
+		result := s.sessMgr.Authentication(stmt.Target, callerNamespace(ctx), win.authAnswer, false)
+		if result.Challenge != nil {
+			return s.openReceipt(ctx, stmt, result.Envelope(), "")
+		}
+		if result.Session == nil {
+			return []envelope.Slot{{Code: result.Code, Headers: map[string]string{"Path": stmt.Path}, Body: result.Message}}
+		}
+		doc := sessionReceipt(result.Session, result.Session.Info().SSHConfig, result.Mode)
+		return s.openReceipt(ctx, stmt, doc, result.Mode)
 
 	// --- open: a child of an existing session, or a peer through it ---
 	case "open":

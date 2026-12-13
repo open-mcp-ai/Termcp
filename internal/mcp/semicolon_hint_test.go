@@ -84,6 +84,7 @@ func TestHelpRunDocumentsArgs(t *testing.T) {
 // payload rule instead of the unknown-directive path — so it must not print the
 // table either. That caller needs `$1` and args, not a list of verb names.
 func TestHintSuppressesTheDirectiveTable(t *testing.T) {
+	const table = "connect | auth | open | ls"
 	s := newTestServer(t)
 	got := termText(t, s, map[string]any{
 		"cmd":  "run a:1 $1; whoami",
@@ -92,7 +93,7 @@ func TestHintSuppressesTheDirectiveTable(t *testing.T) {
 	if !strings.Contains(got, "HINT") {
 		t.Fatalf("expected a hint:\n%s", got)
 	}
-	if strings.Contains(got, "connect | open | ls") {
+	if strings.Contains(got, table) {
 		t.Errorf("the directive table competes with the hint:\n%s", got)
 	}
 
@@ -100,13 +101,13 @@ func TestHintSuppressesTheDirectiveTable(t *testing.T) {
 	if !strings.Contains(got, "takes a VARIABLE") {
 		t.Fatalf("a literal payload must be refused by the payload rule:\n%s", got)
 	}
-	if strings.Contains(got, "connect | open | ls") {
+	if strings.Contains(got, table) {
 		t.Errorf("the directive table competes with the payload refusal:\n%s", got)
 	}
 
 	// A plain typo still gets the table: that caller DOES need the name list.
 	got = termText(t, s, map[string]any{"cmd": "ls; bogus"})
-	if !strings.Contains(got, "connect | open | ls") {
+	if !strings.Contains(got, table) {
 		t.Errorf("a bare typo should still carry the table:\n%s", got)
 	}
 }
