@@ -181,6 +181,8 @@ type Session struct {
 	// plausible stale value, so the mistake shows up in the first test instead of at
 	// 3am. Info() is what rebuilds one complete record for readers.
 	api.Session
+	incompleteShells bool // immutable after restore, protects unreadable shell logs
+
 	live          atomic.Pointer[liveMeta]
 	closing       atomic.Bool // blocks new child channels and approval reconfiguration
 	closeLater    atomic.Bool // a deferred close was requested (#255); fulfilled by closeIfLastShellEnded

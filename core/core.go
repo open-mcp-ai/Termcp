@@ -158,7 +158,7 @@ type Server struct {
 	restoreDone chan struct{}
 	// restoreSessions is the work, replaceable so a test can hold it open and
 	// prove the listener does not wait for it.
-	restoreSessions func() error
+	restoreSessions func() (map[string]bool, error)
 }
 
 // New builds an instance and its dependencies, but does not serve. Nothing here
@@ -207,7 +207,7 @@ func New(opts Options) (*Server, error) {
 	s.sessMgr = session.NewManager(s.msgMgr, s.store, s.sshSrv)
 	/* NOT RESTORED HERE — see the Server field comment. Start runs this after the
 	   surfaces are up, so the socket is bound before the history is read. */
-	s.restoreSessions = func() error { return s.sessMgr.RestoreDead() }
+	s.restoreSessions = s.sessMgr.RestoreDeadIDs
 	/* The unlock chain, not just a data dir: without it an initialized store opens
 	   locked on every restart and the password is the only way back in — which for
 	   an MCP deployment means the agent cannot connect a host until a human opens
@@ -685,7 +685,8 @@ func (s *Server) restoreSessionHistory() {
 		}
 	}()
 	started := time.Now()
-	if err := s.restoreSessions(); err != nil {
+	restored, err := s.restoreSessions()
+	if err != nil {
 		slog.Warn("failed to restore previous DEAD sessions", "err", err)
 		return
 	}
@@ -694,7 +695,7 @@ func (s *Server) restoreSessionHistory() {
 	   extensions.Start before, when the restore had already happened; the order is
 	   the other way round now, so it runs here — after the sessions exist. */
 	if s.extensions != nil {
-		s.extensions.SweepRestored()
+		s.extensions.SweepRestored(restored)
 	}
 	slog.Info("session history restored", "sessions", len(s.sessMgr.ListAll()), "took", time.Since(started).Round(time.Millisecond).String())
 }

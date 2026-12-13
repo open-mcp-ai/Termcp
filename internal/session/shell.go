@@ -338,9 +338,8 @@ func (cs *ChildShell) ResizePty(rows, cols int) error {
 	return nil
 }
 
-// TerminateShell closes this shell's exec session channel without closing the
-// parent Session's SSH client. The parent owns that connection, and the other
-// child shells on it must keep running.
+// TerminateShell leaves sibling channels running unless a stalled write
+// forces us to close the shared transport.
 func (cs *ChildShell) TerminateShell() {
 	if cs.statusValue() != api.SessionRunning {
 		return // already terminated
@@ -359,12 +358,25 @@ func (cs *ChildShell) TerminateShell() {
 	//
 	// Best-effort: a peer that does not implement signal requests (or a channel that
 	// is already gone) leaves the close below to do what it always did.
-	_ = cs.execSession.Signal(ssh.SIGTERM)
-
-	cs.execSession.CloseSessionOnly()
+	// Both writes can block in the kernel. Share one deadline with the exit wait.
+	deadline := time.After(2 * time.Second)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_ = cs.execSession.Signal(ssh.SIGTERM)
+		_ = cs.execSession.CloseSessionOnly()
+	}()
 	select {
-	case <-cs.execSession.Done():
-	case <-time.After(2 * time.Second):
+	case <-sent:
+		select {
+		case <-cs.execSession.Done():
+		case <-deadline:
+		}
+	case <-deadline:
+		if c := cs.execSession.SSHClient(); c != nil {
+			_ = c.Close()
+		}
+		_ = cs.execSession.Close()
 	}
 	// Flush output already handed to the process before sealing the buffer,
 	// otherwise the tail of the transcript is dropped. The exit state is
