@@ -107,11 +107,211 @@ function extRowOrder(a, b) {
   return String(a.name || '').localeCompare(String(b.name || ''));
 }
 
-/** Every extension the panel lists, in the order it lists them: the set the
- *  batch keys act on, read from the last frame rather than from the DOM. */
-function selectableExtensionNames() {
-  return (_extRows || []).slice().sort(extRowOrder).map(function (e) { return e.name; })
+/* ---- Tag filter ---
+ * A template may carry `tags = ["media", "OCR"]`. The panel turns them into one row
+ * of chips above the grid (.ext-tagbar, the grid's previous sibling): All, one chip
+ * per tag, and Untagged. One chip is pressed at a time; pressing the pressed tag
+ * again returns to All.
+ *
+ * The selection is a mode plus a key rather than one string, so no tag a template
+ * could spell can collide with the two fixed chips. */
+var _extTagMode = 'all'; // 'all' | 'tag' | 'none'
+var _extTagKey = '';
+
+/** The row's tags, trimmed at both ends and deduplicated without regard to case.
+ *  Whitespace INSIDE a tag is kept exactly as written, to match the backend: a
+ *  panel that collapsed it would merge two tags the store keeps apart. `key` is
+ *  what is compared, `label` is the first spelling seen and is only ever written
+ *  with textContent. */
+function extTagsOf(ext) {
+  var raw = ext ? ext.tags : null;
+  if (typeof raw === 'string') raw = [raw];
+  if (!raw || typeof raw.forEach !== 'function') return [];
+  var seen = Object.create(null);
+  var out = [];
+  raw.forEach(function (v) {
+    if (v === null || v === undefined) return;
+    var label = String(v).trim();
+    if (!label) return;
+    var key = label.toLowerCase();
+    if (seen[key]) return;
+    seen[key] = true;
+    out.push({ key: key, label: label });
+  });
+  return out;
+}
+
+/** Does the row answer the filter box? The needle arrives lowercased. */
+function extMatchesNeedle(ext, needle) {
+  if (!needle) return true;
+  var facts = [ext.name, ext.status, extStatusLabel(ext.status), ext.target, ext.description];
+  if (ext.needs && ext.needs.length) facts = facts.concat(ext.needs);
+  (ext.targets || []).forEach(function (row) {
+    facts.push(row && typeof row === 'object' ? row.target : row);
+  });
+  extTagsOf(ext).forEach(function (tag) { facts.push(tag.label); });
+  return facts.some(function (v) { return v && String(v).toLowerCase().indexOf(needle) >= 0; });
+}
+
+/** Does the row answer the pressed chip? */
+function extMatchesTag(ext) {
+  if (_extTagMode === 'all') return true;
+  var tags = extTagsOf(ext);
+  if (_extTagMode === 'none') return tags.length === 0;
+  return tags.some(function (tag) { return tag.key === _extTagKey; });
+}
+
+/** The rows the grid is showing: the last frame, through the filter box AND the
+ *  pressed chip. One function, so the cards and the batch keys cannot disagree:
+ *  the painter calls it too, handing over the needle it has already read, and a
+ *  caller with none lets it read the box itself. */
+function extVisibleRows(needle) {
+  if (needle === undefined) {
+    var grid = document.getElementById('ext-grid');
+    needle = grid ? gridSearchNeedle(grid) : '';
+  }
+  return (_extRows || []).slice().sort(extRowOrder).filter(function (ext) {
+    return extMatchesNeedle(ext, needle) && extMatchesTag(ext);
+  });
+}
+
+/** What the batch keys may act on: only what is on screen. A card hidden by the
+ *  filter box or by a chip is not counted, not inverted, and not sent with a verb;
+ *  the component's prune drops its tick on the next repaint. */
+function visibleExtensionNames() {
+  return extVisibleRows().map(function (e) { return e.name; })
     .filter(function (n) { return !!n; });
+}
+
+/** Every tag in the frame, with how many rows it would leave under the current
+ *  filter box. The SET of chips comes from all rows, so typing does not make chips
+ *  come and go; the COUNT follows the box, so the number is what a press yields. */
+function extTagCatalog(rows, needle) {
+  var byKey = Object.create(null);
+  var tags = [];
+  var info = { tags: tags, byKey: byKey, hits: 0, untagged: 0, untaggedHits: 0 };
+  (rows || []).slice().sort(extRowOrder).forEach(function (ext) {
+    var match = extMatchesNeedle(ext, needle);
+    if (match) info.hits++;
+    var own = extTagsOf(ext);
+    if (!own.length) {
+      info.untagged++;
+      if (match) info.untaggedHits++;
+      return;
+    }
+    own.forEach(function (tag) {
+      var slot = byKey[tag.key];
+      if (!slot) {
+        slot = byKey[tag.key] = { key: tag.key, label: tag.label, count: 0 };
+        tags.push(slot);
+      }
+      if (match) slot.count++;
+    });
+  });
+  tags.sort(function (a, b) { return a.key.localeCompare(b.key); });
+  return info;
+}
+
+function extSelectTag(kind, key) {
+  if (kind === 'all' || (kind === _extTagMode && (kind !== 'tag' || key === _extTagKey))) {
+    _extTagMode = 'all';
+    _extTagKey = '';
+  } else {
+    _extTagMode = kind;
+    _extTagKey = kind === 'tag' ? key : '';
+  }
+  renderExtensionGrid(_extRows || []);
+}
+
+/** Drop the pressed chip and empty the filter box: the way out of a filter that
+ *  matches nothing. The box is cleared through its own input event so whoever owns
+ *  its state hears about it. */
+function extClearFilters() {
+  _extTagMode = 'all';
+  _extTagKey = '';
+  var input = document.querySelector('.grid-search[data-grid-search-for="ext-grid"] input');
+  if (input && input.value) {
+    input.value = '';
+    try {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    } catch (e) { /* no Event constructor: the repaint below still drops the chip */ }
+  }
+  renderExtensionGrid(_extRows || []);
+}
+
+/** The chip row. Present only while some extension carries a tag; with none the
+ *  whole bar leaves the DOM. Rebuilt only when what it shows changed, so a frame
+ *  that touches nothing here leaves the chip under the pointer alone. Every label
+ *  is written with textContent: a tag is the author's text, never markup. */
+function paintExtTagBar(grid, needle) {
+  var info = extTagCatalog(_extRows, needle);
+  /* A pressed chip whose tag left the frame would filter on nothing forever. */
+  if (!info.tags.length ||
+      (_extTagMode === 'tag' && !info.byKey[_extTagKey]) ||
+      (_extTagMode === 'none' && !info.untagged)) {
+    _extTagMode = 'all';
+    _extTagKey = '';
+  }
+  var bar = document.getElementById('ext-tagbar');
+  if (!info.tags.length) {
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    return;
+  }
+  var chips = [{ kind: 'all', key: '', label: t('ext.tags.all'), count: info.hits, i18n: 'ext.tags.all' }];
+  info.tags.forEach(function (tag) {
+    chips.push({ kind: 'tag', key: tag.key, label: tag.label, count: tag.count, i18n: '' });
+  });
+  if (info.untagged) {
+    chips.push({ kind: 'none', key: '', label: t('ext.tags.untagged'), count: info.untaggedHits, i18n: 'ext.tags.untagged' });
+  }
+  chips.forEach(function (c) {
+    c.pressed = c.kind === _extTagMode && (c.kind !== 'tag' || c.key === _extTagKey);
+  });
+  var aria = t('ext.tags.aria');
+  var sig = JSON.stringify([aria, chips]);
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'ext-tagbar';
+    bar.id = 'ext-tagbar';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('data-i18n-aria', 'ext.tags.aria');
+  }
+  if (grid.parentNode && (bar.parentNode !== grid.parentNode || bar.nextElementSibling !== grid)) {
+    grid.parentNode.insertBefore(bar, grid);
+  }
+  if (bar._extSig === sig) return;
+  bar._extSig = sig;
+  bar.setAttribute('aria-label', aria);
+  var held = document.activeElement;
+  var heldKind = held && bar.contains(held) ? held.getAttribute('data-ext-tag-kind') : null;
+  var heldKey = heldKind ? (held.getAttribute('data-ext-tag') || '') : '';
+  /* Emptying the bar collapses its scroll width, which snaps a scrolled bar back
+     to its start: pressing the last chip would send the reader to the first. The
+     offset is read before the wipe and written back once the chips exist again. */
+  var keepLeft = bar.scrollLeft;
+  while (bar.firstChild) bar.removeChild(bar.firstChild);
+  chips.forEach(function (c) {
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'ext-tag-chip';
+    chip.setAttribute('aria-pressed', String(c.pressed));
+    chip.setAttribute('data-ext-tag-kind', c.kind);
+    if (c.kind === 'tag') chip.setAttribute('data-ext-tag', c.key);
+    chip.title = c.label;
+    var nameEl = document.createElement('span');
+    nameEl.className = 'ext-tag-name';
+    nameEl.textContent = c.label;
+    if (c.i18n) nameEl.setAttribute('data-i18n', c.i18n);
+    var countEl = document.createElement('span');
+    countEl.className = 'ext-tag-count';
+    countEl.textContent = String(c.count);
+    chip.appendChild(nameEl);
+    chip.appendChild(countEl);
+    chip.addEventListener('click', function () { extSelectTag(c.kind, c.key); });
+    bar.appendChild(chip);
+    if (heldKind === c.kind && heldKey === c.key) chip.focus();
+  });
+  bar.scrollLeft = keepLeft;
 }
 
 function extRowByName(name) {
@@ -299,13 +499,12 @@ function renderExtensionGrid(rows) {
     }
   }
   var extNeedle = gridSearchNeedle(grid);
-  var list = _extRows.slice().sort(extRowOrder).filter(function (ext) {
-    if (!extNeedle) return true;
-    var facts = [ext.name, ext.status, extStatusLabel(ext.status), ext.target];
-    if (ext.needs && ext.needs.length) facts = facts.concat(ext.needs);
-    if (ext.targets && ext.targets.length) facts = facts.concat(ext.targets);
-    return facts.some(function (v) { return v && String(v).toLowerCase().indexOf(extNeedle) >= 0; });
-  });
+  /* The chip row is painted BEFORE the list is cut: painting it is also what drops a
+     pressed chip whose tag is no longer in the frame, and the cut below has to read
+     the selection after that. The two filters stack: the box narrows, the chip
+     narrows again. */
+  paintExtTagBar(grid, extNeedle);
+  var list = extVisibleRows(extNeedle);
   /* The column is permanent in the markup (.ext-on is on the frame from the
      start), so an empty list is laid out exactly like a full one and the empty
      state is where the first extension is created from — a panel that
@@ -374,12 +573,30 @@ function renderExtensionGrid(rows) {
      the DOM (it is part of the plate) and is toggled, never re-created: a node
      that came and went would be another thing the next render has to know about. */
   var inscription = document.getElementById('ext-inscription');
-  if (inscription) inscription.hidden = list.length > 0;
+  /* Keyed on the FRAME, not on what was drawn: a filter that matches nothing has
+     its own line to say so, and the watermark behind that line would be text
+     behind text. Only a list that is really empty lets the inscription speak. */
+  if (inscription) inscription.hidden = _extRows.length > 0;
+  /* Two empties, and they are not the same statement: no extensions at all (the
+     bare slot, the plate's inscription speaks), and extensions that the filter
+     hides (a line saying so, with the key that clears the filter). The slot is
+     swapped when the kind changes and its words are refreshed in place, so a
+     language switch repaints them without a new node. */
+  var filteredOut = _extRows.length > 0 && list.length === 0;
   var empty = grid.querySelector('.ext-empty');
+  if (empty && (list.length > 0 || empty.classList.contains('ext-filter-empty') !== filteredOut)) {
+    if (empty.parentNode) empty.parentNode.removeChild(empty);
+    empty = null;
+  }
   if (list.length === 0) {
-    if (!empty) grid.appendChild(renderExtensionEmpty());
-  } else if (empty && empty.parentNode) {
-    empty.parentNode.removeChild(empty);
+    if (!empty) {
+      grid.appendChild(filteredOut ? renderExtensionFilterEmpty() : renderExtensionEmpty());
+    } else if (filteredOut) {
+      var emptyText = empty.querySelector('.ext-filter-empty-text');
+      if (emptyText) emptyText.textContent = t('ext.filter.empty');
+      var emptyClear = empty.querySelector('.ext-filter-clear');
+      if (emptyClear) emptyClear.textContent = t('ext.filter.clear');
+    }
   }
   /* Selection is derived from the set, never read back from the DOM, and it is
      pruned against what is still listed: a template that disappeared while the
@@ -408,6 +625,31 @@ function renderExtensionGrid(rows) {
  * So this function is down to keeping the flow's shape: the grid keeps its place, and
  * the inscription behind it never moves. Nothing is added, so nothing changes height.
  */
+/* The one exception is a FILTERED empty: rows exist and the filter box or a tag
+ * chip hides them all. That is not the plate's empty state, it is the filter's, so
+ * it says so and offers the way out (.ext-filter-empty, .ext-filter-clear). */
+function renderExtensionFilterEmpty() {
+  var slot = renderExtensionEmpty();
+  slot.className += ' ext-filter-empty';
+  var msg = document.createElement('span');
+  msg.className = 'ext-filter-empty-text';
+  msg.setAttribute('data-i18n', 'ext.filter.empty');
+  msg.textContent = t('ext.filter.empty');
+  var clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'ext-filter-clear';
+  clear.setAttribute('data-i18n', 'ext.filter.clear');
+  clear.textContent = t('ext.filter.clear');
+  clear.addEventListener('click', function (e) {
+    e.stopPropagation();
+    extClearFilters();
+  });
+  slot.appendChild(msg);
+  slot.appendChild(clear);
+  return slot;
+}
+
+/* The plate's own empty: the bare slot, no copy, no parameters. */
 function renderExtensionEmpty() {
   var slot = document.createElement('div');
   slot.className = 'ext-empty';
@@ -454,6 +696,9 @@ function renderExtensionCard(ext) {
   tile.setAttribute('data-ext-name', ext.name || '');
   tile.setAttribute('data-ext-status', ext.status || '');
   var name = ext.name || '';
+  /* One line under the name. The full text rides the title; the cut is CSS's. */
+  var desc = (ext.description === null || ext.description === undefined)
+    ? '' : String(ext.description).trim();
   var running = ext.status === 'available' || (ext.instances > 0);
   var stopped = !!ext.stopped;
   var runBtn = '';
@@ -545,6 +790,9 @@ function renderExtensionCard(ext) {
     runBtn +
     gearBtn +
     '</div>' +
+    /* Empty on purpose: the description is the author's text and is written with
+       textContent once the markup exists. */
+    (desc ? '<div class="ext-card-desc"></div>' : '') +
     /* THE SWITCH RIDES THE STATUS LINE, at its far right. It is a second reading of the
        same question the word beside it answers (is this extension doing anything here),
        so the two belong on one line: on a row of its own it floated under the gear and
@@ -554,6 +802,11 @@ function renderExtensionCard(ext) {
     fail +
     '</div>' +
     '</div>';
+  var descEl = tile.querySelector('.ext-card-desc');
+  if (descEl) {
+    descEl.textContent = desc;
+    descEl.title = desc;
+  }
   var inner = tile.querySelector('.entry-card-inner');
   if (inner) {
     /* The card OPENS. It used to branch on the component's mode flag, which this
@@ -693,7 +946,9 @@ var _extBatch = createBatchBar({
   nameAttr: 'data-ext-name',
   selectingClass: 'ext-selecting',
   selectKey: 'nethub.batch.select',
-  names: selectableExtensionNames,
+  /* Only what the filter box and the tag chips leave on screen: a batch must not
+     reach a card the reader cannot see. */
+  names: visibleExtensionNames,
   render: function () { renderExtensionGrid(_extRows || []); },
   tipFor: function () { return t('ext.tip.status'); },
   onExport: function (names) { exportSelectedExtensions(names); },
@@ -1827,6 +2082,7 @@ function extTomlSeed() {
     '# ==== For the person and for the agent (with any of the above) ====',
     '# description is the line a person reads; notes is what the agent is told.',
     '#   description = "what this extension is for"',
+    '#   tags = ["media", "OCR"]',
     '#   notes = "when to reach for it, and how"'
   ].join(String.fromCharCode(10)) + String.fromCharCode(10);
 }

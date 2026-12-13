@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,10 +72,36 @@ func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRe
 	if err != nil {
 		return toolError(CodeOperationFailed, "listing extensions: %s", err), nil
 	}
+	args := request.GetArguments()
+	tag := getString(args, "tag", "")
+	var search *regexp.Regexp
+	if text := getString(args, "search", ""); text != "" {
+		// Literal substring with the same Unicode case folding as EqualFold.
+		search, err = regexp.Compile("(?i)" + regexp.QuoteMeta(text))
+		if err != nil {
+			return toolError(CodeInvalidArgument, "invalid search text"), nil
+		}
+	}
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		ext, err := s.extensions.Store().Load(name)
-		st, _ := s.extensions.Status(name)
+		var tags []string
+		var description string
+		if err == nil {
+			tags, description = ext.Tags, ext.Description
+		}
+		if tag != "" && !slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, tag) }) {
+			continue
+		}
+		if search != nil && !search.MatchString(name) && !search.MatchString(description) && !slices.ContainsFunc(tags, search.MatchString) {
+			continue
+		}
+		var st extensions.Status
+		if tag != "" || search != nil {
+			st = s.extensions.SnapshotFor(name, ext)
+		} else {
+			st = s.extensions.StatusFor(name, ext)
+		}
 		entry := map[string]any{"name": name}
 		if err == nil {
 			entry["name"] = ext.Name
@@ -82,6 +110,9 @@ func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRe
 				entry["targets"] = targets
 			}
 			entry["description"] = ext.Description
+			if len(tags) > 0 {
+				entry["tags"] = tags
+			}
 			entry["enabled"] = ext.IsEnabled()
 		} else if missing, mErr := s.extensions.Store().Missing(name); mErr == nil && len(missing) > 0 {
 			// AN INSTALLED TEMPLATE WITH UNFILLED HOLES IS NOT A BROKEN ONE. It is
@@ -693,6 +724,9 @@ func extensionConfigMap(ext *extensions.Extension) map[string]any {
 		"allow":       ext.Allow,
 		"paths":       ext.Paths,
 		"notes":       ext.Notes,
+	}
+	if len(ext.Tags) > 0 {
+		entry["tags"] = ext.Tags
 	}
 	if ext.URL != "" {
 		entry["url"] = ext.URL

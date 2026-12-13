@@ -43,6 +43,13 @@ func ApplyArgs(ext *Extension, args map[string]any, update bool) error {
 	if hasOpt(args, "target") {
 		ext.Target = strings.TrimSpace(optString(args, "target", ""))
 	}
+	if hasOpt(args, "tags") {
+		tags, err := optStringSlice(args, "tags")
+		if err != nil {
+			return err
+		}
+		ext.Tags = tags
+	}
 	if hasOpt(args, "description") {
 		ext.Description = strings.TrimSpace(optString(args, "description", ""))
 	}

@@ -2452,13 +2452,19 @@ connection is not a caller's to close.
 
 ### `GET /api/extensions`
 
-Lists every extension with its reconciler status.
+Lists every extension with its reconciler status. The optional root field
+`tags = ["media", "OCR"]` in config.toml adds search labels. Termcp trims each
+label, drops blanks and keeps the first spelling of each case-insensitive match.
+`ls ext --tag media --search scan` requires the whole tag and a substring of
+the name, description or any tag. Both filters ignore case, work separately
+and run before the ten-row limit. Only explicit `--tools` discovery can start
+lazy extensions. `--json` returns all matching metadata without probing tools.
 
 ```
 Response 200:
 {
   "extensions": [
-    { "name": "docs", "target": "internal", "description": "docs tree",
+    { "name": "docs", "target": "internal", "description": "docs tree", "tags": ["reference", "text"],
       "enabled": true, "status": "available", "session_id": "8f2c1b", "shell_id": "3a91d0" }
   ]
 }

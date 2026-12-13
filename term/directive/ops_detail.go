@@ -188,9 +188,9 @@ var ops = []Op{
 		// each, and turns are the expensive resource here (a call is milliseconds, a turn is
 		// seconds). This flag answers "what does each of them offer" in one reply, starting
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
-		Flags:     []string{"all", "json", "tools"},
+		Flags:     []string{"all", "json", "tools", "tag", "search"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all] [--json] [--tools]   |   ls host   |   ls ext   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext [--tag <tag>] [--search <text>] [--all] [--json] [--tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -1318,6 +1318,12 @@ verb:
   ls ext             lift the ten-row view; the cap is a view, not a limit on what is
                      addressable by name
 
+ls ext --tag media --search scan
+  Match a whole tag and a substring of the name, description or any tag.
+  Both filters ignore case and work independently. Filtering reads metadata
+  before the ten-row limit. --all shows every match. --json returns all
+  matching rows without probing tools, even with --tools.
+
 --tools ON ` + "`ls ext`" + ` ANSWERS "WHICH ONE PUBLISHES THE TOOL I WAS TOLD ABOUT", in one call.
 It prints each extension's tool names instead of a placeholder, starting the
 lazy ones to find out — which is the same start the eventual ` + "`call ext:<name>`" + ` would do,
@@ -1951,6 +1957,7 @@ this build, so a key from a newer termcp survives an edit.
   target = "internal"        the connection everything travels through (default internal)
   targets = [{host = "pi"}]  several machines: one row, one status, one set of handles each
   description = "..."        one line, for the list
+  tags = ["media", "OCR"]    optional search labels at the document root
   enabled = false            a package's DEFAULT for this key (see below): a fresh
                              install obeys it, and a person turning it on or off
                              afterwards writes ext:<name>/state.toml instead

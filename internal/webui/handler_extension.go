@@ -15,11 +15,12 @@ import (
 // extensionSummary is one row of the right panel: its name, the reconciler's
 // verdict, and the holes a human on this installation still has to fill.
 type extensionSummary struct {
-	Name        string `json:"name"`
-	Target      string `json:"target"`
-	Description string `json:"description,omitempty"`
-	Enabled     bool   `json:"enabled"`
-	Status      string `json:"status"`
+	Name        string   `json:"name"`
+	Target      string   `json:"target"`
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Status      string   `json:"status"`
 	// URL is set for a template that names an HTTP MCP endpoint instead of a
 	// program: the card shows what it talks to, which is the one field that says
 	// which of the two shapes this is.
@@ -70,6 +71,7 @@ func summarizeExtension(ext *extensions.Extension, st extensions.Status) extensi
 		Name:        ext.Name,
 		Target:      ext.Target,
 		Description: ext.Description,
+		Tags:        ext.Tags,
 		Enabled:     ext.IsEnabled(),
 		Status:      st.Status,
 		URL:         ext.URL,

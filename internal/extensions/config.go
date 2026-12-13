@@ -14,6 +14,7 @@ package extensions
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,8 @@ type Extension struct {
 	// listed. It does NOT reach the model by itself: nothing about the set of
 	// installed extensions goes into the MCP instructions, because the tool surface
 	// must not grow with what is installed (see docs/clients.md).
-	Description string `toml:"description,omitempty"`
+	Description string   `toml:"description,omitempty"`
+	Tags        []string `toml:"tags,omitempty"`
 	// Enabled is this installation's answer, and it is READ from config.toml but
 	// never written there: the package's file is replaced wholesale on an upgrade
 	// and committed to a repository, so a local switch kept in it would be lost by
@@ -381,6 +383,14 @@ func (e *Extension) IdleTimeoutDuration() (time.Duration, error) {
 // safe and keeps hand-edited files tidy after one save.
 func (e *Extension) Normalize() {
 	e.Name = strings.TrimSpace(e.Name)
+	var tags []string
+	for _, raw := range e.Tags {
+		tag := strings.TrimSpace(raw)
+		if tag != "" && !slices.ContainsFunc(tags, func(prev string) bool { return strings.EqualFold(prev, tag) }) {
+			tags = append(tags, tag)
+		}
+	}
+	e.Tags = tags
 	e.IdleTimeout = strings.TrimSpace(e.IdleTimeout)
 	e.Target = strings.TrimSpace(e.Target)
 	e.Mode = strings.TrimSpace(e.Mode)

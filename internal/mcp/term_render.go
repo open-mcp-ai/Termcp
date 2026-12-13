@@ -309,9 +309,16 @@ func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement,
 			// so the only way back was to run `open ext` again.
 			handle = peer
 		}
-		notes := strings.ReplaceAll(getString(item, "notes", ""), "\n", " ")
-		if len(notes) > 60 {
-			notes = notes[:60] + "…"
+		notes := getString(item, "notes", "")
+		if strings.TrimSpace(notes) == "" {
+			notes = getString(item, "description", "")
+		}
+		notes = strings.Join(strings.Fields(notes), " ")
+		if runes := []rune(notes); len(runes) > 60 {
+			notes = string(runes[:60]) + "…"
+		}
+		if tags := getStringSlice(item, "tags"); len(tags) > 0 {
+			notes += " [" + strings.Join(strings.Fields(strings.Join(tags, ", ")), " ") + "]"
 		}
 		b.WriteString(fmt.Sprintf("%s\t%s\t%s\t%s\n", name, dash(state), dash(handle), notes))
 		// THE LIST ANSWERS "HOW DO I USE IT", not only "what is installed". A handle
@@ -340,6 +347,9 @@ func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement,
 		}
 	}
 	if b.Len() == 0 {
+		if stmt.FlagState("tag") != directive.FlagAbsent || stmt.FlagState("search") != directive.FlagAbsent {
+			return "(no matching extensions)\n"
+		}
 		return "(no extensions installed)\n"
 	}
 	if hidden > 0 {

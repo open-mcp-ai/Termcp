@@ -365,6 +365,29 @@
    from the gauge's end. In the themes without a gauge the tail keeps its push
    (see the base sheet). */
 .ext-head-bar .ext-head-tail { margin-left: 0; }
+/* PHONE, this theme only: the gauge and its /∞ readout are cyberpunk's own, and
+   they spend the width the shared bar counts on at this size. With a selection
+   the batch keys appear and the cluster no longer fits beside the gauge — the
+   rightmost key (invert) was pushed past the viewport edge, so a selection could
+   not be cleared. The bar becomes two rows here: title, gauge and count on the
+   first, the action cluster on a row of its own, right-aligned. The cluster takes
+   that row ALWAYS, not only when it overflows, so invert stays the rightmost key
+   in the same place before and after a tick; the filter box is still the elastic
+   item and gains the row's spare width. Folded, the cluster is hidden by the
+   shared sheet and the bar is one 50px row again. */
+@media (max-width: 479px) {
+  .ext-head .ext-head-bar.nethub-btn { flex-wrap: wrap; height: auto; min-height: 50px; }
+  .ext-head .ext-head-bar .ext-fold-btn { height: auto; min-height: 48px; }
+  .ext-head .ext-head-bar .ext-head-tail { height: auto; align-self: stretch; }
+  /* The gauge keeps stretching, but its floor drops: lines are broken on the
+     items' unshrunk sizes, so an 80px floor beside a long title would send the
+     count to a row of its own. */
+  .ext-head .ext-head-bar .ext-capacity-track { min-width: 32px; }
+  .ext-head .ext-head-bar .ext-head-actions {
+    flex: 1 1 100%; height: auto; justify-content: flex-end;
+    padding: 0 10px 8px; border-left: 0;
+  }
+}
 .ext-capacity-track .ext-capacity-fill {
   display: block; height: 100%;
   /* Segmented, the way a capacity gauge is drawn: solid bars with gaps, not a smooth

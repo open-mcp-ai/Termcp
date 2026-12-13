@@ -70,16 +70,14 @@
   grid-column: 2;
   width: 100%;
 }
-/* The plate's body is ONE wrapping flow holding the cards AND the two authoring
-   keys. The keys are cards in this list — the two ways an extension enters it —
-   so they have to share its row; a row of their own would put a full-width
-   dashed plank under an 832px grid, which is exactly what the drawer's geometry
-   did when it moved here from a 276px column.
+/* The plate's body is a COLUMN: the tag bar (present only while some extension
+   carries a tag) and, under it, the card grid. It used to be one wrapping flow
+   with the grid dissolved into it (`display: contents`); that arrangement is gone.
 
-   The grid dissolves into that flow (`display: contents`): it stops being a box,
-   its tiles become items of the body's wrap row, and the body itself is what
+   `.conn-grid` on this plate is a real `display: grid` box with auto-fill tracks
+   (see `.workspace-exts .conn-grid` below) and the body itself is still what
    scrolls. JS keeps replacing the grid's children, which is unaffected — the
-   element is still the mount point, it just has no box of its own. */
+   element is still the mount point. */
 .workspace-exts {
   display: flex; flex-direction: column; min-width: 0;
   /* THE MIDDLE COLUMN HAD NO CEILING AT ALL, and it is the one that grows without
@@ -325,7 +323,21 @@
    * on one line are all 77px: zero shift when the author creates their first extension. */
   min-height: 77px; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
 }
-.workspace-exts .conn-grid { display: contents; }
+/* A REAL GRID NOW, no longer dissolved into the body's wrap flow. The tag bar sits
+   above the cards as a row of its own, so the cards need a box of their own under
+   it; the body became a column (see the catalog block further down) and this is its
+   second row. JS still replaces the grid's children, which is unaffected.
+ *
+ * `auto-fill` keeps the empty tracks, so a lone card is one column wide instead of
+ * a full-width plank, and there is NO max-width: a wide screen gets more columns
+ * rather than a dead margin on the right. `min(100%, 270px)` lets a plate narrower
+ * than one column still hold a card without overflowing. */
+.workspace-exts .conn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  gap: 12px; align-items: start;
+  flex: 0 0 auto; min-width: 0;
+}
 /* Only this plate reparents the row; the drawer's own rule below is untouched,
    which is what the layout test pins. The attribute selector is deliberate: the
    tests that read this file take the FIRST textual occurrence of the drawer row's
@@ -742,11 +754,12 @@
    centre that same rule stretched a card to the full track (measured: 730px for
    a two-word name).
 
-   The shared `.conn-grid` is `display: flex; flex-wrap: wrap`, and an entry card
-   already sizes itself between its own 188px floor and 300px ceiling, so
-   removing the override is all it takes for the cards to sit in a wrapped row of
-   their natural size — the same arrangement the session cards have, which is the
-   point. Re-adding `width: 100%` or a `1fr` grid here would undo it. */
+   The shared `.conn-grid` is `display: flex; flex-wrap: wrap`, but this plate
+   overrides it to a real grid (`.workspace-exts .conn-grid`: auto-fill tracks of
+   at least 270px), and the cards there drop the shared 188px floor and 300px
+   ceiling, so the track is the card's width and a lone card is one column wide
+   rather than a full-row plank. Re-adding `width: 100%` to the card is still
+   wrong; the `1fr` belongs to the grid's tracks, never to the card. */
 .conn-tile.ext-card .entry-card-inner { gap: 9px; align-items: flex-start; }
 /* The card's tick sits where the lamp's row starts, before the lamp: the tick is
    what the pointer aims AT, and the lamp is a readout it should not have to hit.
@@ -1752,6 +1765,169 @@
 .workspace-sessions .section-body { padding: 8px 16px; }
 .workspace-sessions:not(.workspace-exts) .section-body { min-height: 180px; }
 .workspace-sessions .conn-grid { gap: 12px; }
+
+/* ---- The extension catalog: a tag bar over a card grid ----------------------
+   The plate's body is a COLUMN now: the tag bar (present only while some extension
+   carries a tag) and, under it, the grid. This supersedes the single wrap flow the
+   header comments describe.
+
+   NO `display` IS DECLARED HERE, and that is deliberate. The body's display belongs
+   to two rules above: flex while open, none while the plate is folded. Restating it
+   at any specificity that could beat `.workspace-exts.is-folded .section-body` is
+   how a folded plate keeps its body on screen, so this rule only turns the existing
+   flex flow on its side. The 77px floor and the 8/16px inset are untouched too. */
+.workspace-exts .section-body {
+  flex-direction: column; flex-wrap: nowrap; align-items: stretch;
+}
+
+/* The tag bar: one row of chips that scrolls sideways when the tags outgrow it.
+ *
+ * It bleeds to the plate's edges (the negative margin undoes the body's 16px inset,
+ * the padding puts it back) so the hairline under it spans the plate and a chip can
+ * scroll out under the edge instead of being cut 16px short of it.
+ *
+ * THE SCROLLBAR IS VISIBLE HERE, thin and in the panel's own colours. theme.css
+ * hides scrollbars on the page layer, which is right for a region a wheel can
+ * scroll; a wheel does not scroll sideways, so on a desktop with a mouse a hidden
+ * bar would leave the far chips unreachable. Setting scrollbar-width is also what
+ * makes the ::-webkit-scrollbar rules stand down in Chromium. Touch keeps its swipe
+ * and gets no bar (see the coarse-pointer block below).
+ *
+ * `flex: 0 0 auto`: a scroll container's automatic minimum size is zero, so as a
+ * flex item in a capped column it would be the first thing squeezed flat. */
+.workspace-exts .ext-tagbar {
+  flex: 0 0 auto; min-width: 0;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+  margin: 0 -16px; padding: 4px 16px 8px;
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  border-bottom: 1px solid var(--border-subtle);
+  scroll-padding-inline: 16px; -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin; scrollbar-color: var(--term-border-4) transparent;
+}
+.workspace-exts .ext-tag-chip {
+  appearance: none; -webkit-appearance: none;
+  /* Never shrinks (the bar scrolls instead), but never grows past a cap either: a
+     tag is the author's text and one long tag must not become the whole bar. The
+     name inside is what gives up width; the chip's title carries the full label. */
+  flex: 0 0 auto; max-width: min(240px, 70vw); min-width: 0; margin: 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 12px;
+  font: 500 12px/1 var(--font-sans); letter-spacing: -0.005em; white-space: nowrap;
+  color: var(--text-secondary); background: transparent;
+  border: 1px solid var(--border-subtle); border-radius: 999px;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.workspace-exts .ext-tag-chip:hover { color: var(--text-primary); background: var(--bg-subtle); }
+.workspace-exts .ext-tag-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Pressed: a solid fill. The text takes --bg-canvas, the token this sheet already
+   uses for a glyph on a solid fill; --bg-card is translucent in the glass themes
+   and would let the fill show through the letters. */
+.workspace-exts .ext-tag-chip[aria-pressed="true"] {
+  color: var(--bg-canvas); background: var(--text-primary); border-color: var(--text-primary); font-weight: 600;
+}
+.workspace-exts .ext-tag-name {
+  flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* The line box is 1 tall for the chip's vertical rhythm, which clips descenders
+     once overflow is hidden; the padding gives them room without moving the text. */
+  padding-block: 3px;
+}
+/* The count is what a press yields, so it stays readable: it never shrinks, and it
+   is only a step quieter than the name rather than a ghost beside it. */
+.workspace-exts .ext-tag-count {
+  flex: 0 0 auto;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; opacity: .8;
+}
+
+/* The cards, as grid items. GEOMETRY ONLY: the border, the fill and the corner are
+   the shared card's and the theme's (its corner strokes are background-image layers,
+   so nothing here may use the background shorthand or a radius). What is undone is
+   the shared card's 188px floor and 300px ceiling, which belong to a wrap row; in a
+   grid the track is the width. */
+.workspace-exts .conn-grid > .ext-card {
+  box-sizing: border-box; width: auto; min-width: 0; max-width: none; margin: 0;
+  padding: 8px 14px;
+}
+.workspace-exts .conn-grid > .ext-card:not(.batch-selected):hover { background-color: var(--bg-card-hover); }
+.workspace-exts .conn-grid > .ext-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workspace-exts .conn-grid > .ext-card:not(.batch-selected):focus-within { border-color: var(--accent); }
+.workspace-exts .ext-card .entry-card-inner,
+.workspace-exts .ext-card .entry-card-main { min-width: 0; }
+
+/* The name row: the name gives up width, the keys beside it never do.
+ *
+ * The name lives inside .conn-nm-cluster, so the CLUSTER is the row's elastic item
+ * and it has to be allowed below its content width (`min-width: 0`) or a long name
+ * pushes the run and gear keys out of the card. Everything else in the row is a key
+ * and keeps its size. */
+.workspace-exts .ext-card .conn-nm-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workspace-exts .ext-card .conn-nm-row > .conn-nm-cluster {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+}
+.workspace-exts .ext-card .conn-nm-row > :not(.conn-nm-cluster) { flex: 0 0 auto; }
+.workspace-exts .ext-card .conn-nm {
+  flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal;
+  font-size: 13.5px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em;
+}
+.workspace-exts .ext-card .conn-nm-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The description: one line, the author's text, cut with an ellipsis (its title
+   carries the rest). */
+.workspace-exts .ext-card .ext-card-desc {
+  margin: 3px 0 0; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 12px/1.5 var(--font-sans); color: var(--text-secondary);
+}
+.workspace-exts .ext-card .ext-card-desc + * { margin-top: 4px; }
+/* On a card the verdict is ONE line, cut with an ellipsis: the card's window
+   carries the full reason, and a second line here only made a failing card
+   taller than its row-mates. The base rule's dashed edge and colour stand. */
+.workspace-exts .ext-card .ext-fail {
+  display: block; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* The FILTERED empty: rows exist and the filter box or a chip hides them all. The
+   bare empty slot stays hidden by `.ext-empty` above, because the plate's
+   inscription is its empty state; this one is the filter's, so it is laid out, says
+   so, and carries the key that clears the filter. It spans every track, or it would
+   sit in the first 270px column. */
+.workspace-exts .ext-empty.ext-filter-empty {
+  grid-column: 1 / -1;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px;
+  padding: 14px 8px; text-align: center;
+  font: 400 .74rem/1.5 var(--font-sans); color: var(--text-muted);
+}
+/* The way out, dressed as one of the plate's own keys so it reads as a control and
+   not as a second sentence. */
+.workspace-exts .ext-filter-empty .ext-filter-clear {
+  appearance: none; -webkit-appearance: none;
+  flex: 0 0 auto; height: 28px; margin: 0; padding: 0 10px;
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--border-strong); border-radius: 0;
+  background: var(--bg-elevated); color: var(--text-secondary); cursor: pointer;
+  font: 600 .66rem var(--font-mono); letter-spacing: .07em; text-transform: uppercase;
+  white-space: nowrap;
+  transition: color .12s ease, border-color .12s ease, background .12s ease;
+}
+.workspace-exts .ext-filter-empty .ext-filter-clear:hover,
+.workspace-exts .ext-filter-empty .ext-filter-clear:focus-visible {
+  color: var(--accent); border-color: var(--accent-border); background: var(--accent-surface);
+}
+.workspace-exts .ext-filter-empty .ext-filter-clear:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+
+/* Small screens: one column, and chips tall enough for a thumb. */
+@media (max-width: 640px) {
+  .workspace-exts .conn-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .workspace-exts .ext-tag-chip { min-height: 36px; padding: 0 14px; font-size: 13px; }
+  .workspace-exts .conn-grid > .ext-card { padding: 12px; }
+  .workspace-exts .ext-card .conn-nm { font-size: 14px; }
+  .workspace-exts .ext-filter-empty .ext-filter-clear { height: 36px; padding: 0 14px; }
+}
+/* Touch: the bar is swiped, so the scrollbar that a mouse needs is only clutter. */
+@media (pointer: coarse) and (hover: none) {
+  .workspace-exts .ext-tagbar { scrollbar-width: none; }
+  .workspace-exts .ext-tagbar::-webkit-scrollbar { display: none; }
+}
 
 /* The resource list is the only scrolling region, and it GROWS ONLY WHEN IT
    OVERFLOWS. `flex: 0 1 auto` is the whole rule: the list is as tall as its
