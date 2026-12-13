@@ -1297,6 +1297,13 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	/* --values fills the template's holes. It is the installation step, and the
 	   one place a caller names what goes into the recipe. JSON, because a value is
 	   a TOML value — a number, a list of host tables — not a word. */
+	for _, flag := range []string{"values", "template"} {
+		if v, ok := stmt.Flag(flag); ok && strings.HasPrefix(strings.TrimSpace(v), "@") {
+			if bad := s.refuseLocalFile(); bad != nil {
+				return s.slotFromFailure(ctx, stmt, failureFromResult(bad))
+			}
+		}
+	}
 	if err := setFlagJSONObject(args, stmt, "values", "values"); err != nil {
 		return badRequest(stmt, err.Error())
 	}
@@ -2148,7 +2155,7 @@ func setFlagJSONObject(args map[string]any, stmt directive.Statement, flag, arg 
 	var out map[string]any
 	if jerr := json.Unmarshal([]byte(v), &out); jerr != nil {
 		return fmt.Errorf("--%s must be a JSON object, e.g. --%s $F with vars:{\"F\":{\"X-Api-Key\":\"...\"}}, "+
-			"or --%s @/tmp/v.json (got %q)", flag, flag, flag, v)
+			"or --%s @/tmp/v.json (got %d bytes)", flag, flag, flag, len(v))
 	}
 	args[arg] = out
 	return nil

@@ -29,7 +29,10 @@ func withLogging(name string, h toolHandler, s *Server) toolHandler {
 		// harness), so the wrapper passes the call through.
 		// THE PATH SPELLING IS SETTLED BEFORE ANYTHING READS IT (issue #186): the
 		// whitelist, the handler and the log then all see one path. See pathspell.go.
-		adapted := s.adaptCallPaths(lookupGate(name), request.GetArguments())
+		adapted, refusal := s.adaptCallPaths(lookupGate(name), request.GetArguments())
+		if refusal != nil {
+			return refusal, nil
+		}
 		if s != nil {
 			if bad, held := s.checkAdmission(ctx, name, request); bad != nil || held {
 				if bad != nil {
