@@ -3,10 +3,38 @@ package session
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/open-mcp-ai/termcp/pkg/api"
 )
+
+// A channel that passed its final re-check already owns the reader token, but
+// Range cannot see it until Store. Hold that registration interval open until
+// CloseLater parks on the token. It used to park in beginClosing, having already
+// accepted the empty map, and then wait forever for the pty.
+func TestCloseLaterCannotMissAChannelThatIsRegistering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Session{
+			Session:    api.Session{Status: api.SessionRunning},
+			readerGate: make(chan struct{}, 1),
+		}
+		sh := &ChildShell{ID: "registering", mode: api.ModePTY}
+		sh.setStatus(api.SessionRunning)
+
+		s.enterReaders()
+		result := make(chan error, 1)
+		go func() { result <- s.CloseLater() }()
+		synctest.Wait()
+		s.shells.Store(sh.ID, sh)
+		s.leaveReaders()
+
+		if err := <-result; !errors.Is(err, ErrUnboundedWorkload) || s.Closing() {
+			t.Fatalf("want pty refusal with session open, got err=%v, closing=%t, deferred=%t, session=%s, pty=%s",
+				err, s.closing.Load(), s.DeferredCloseRequested(), s.liveStatus(), sh.statusValue())
+		}
+	})
+}
 
 // TestCloseLaterRefusesPTY pins that a session with an active PTY shell cannot be
 // deferred: an interactive pty does not end on its own, so --later would leave it
