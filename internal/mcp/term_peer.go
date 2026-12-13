@@ -271,7 +271,7 @@ func (s *Server) peerChannel(ctx context.Context, stmt directive.Statement, win 
 	case "write":
 		sub = "send"
 	}
-	frame, frameBad := callFrameBytes(stmt)
+	frame, frameBad := s.callFrameBytes(ctx, stmt)
 	if frameBad != nil {
 		return []envelope.Slot{*frameBad}
 	}
@@ -356,7 +356,7 @@ func (s *Server) peerChannel(ctx context.Context, stmt directive.Statement, win 
 // `@` CANNOT BE MISTAKEN FOR AN ADDRESS: a peer's `@<targetId>` is part of the ADDRESS
 // (`cdp:1@7D87`), which the parser has already consumed as the key by the time the
 // payload starts, and a JSON frame never begins with `@`.
-func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
+func (s *Server) callFrameBytes(ctx context.Context, stmt directive.Statement) (string, *envelope.Slot) {
 	frame := strings.TrimSpace(stmt.Payload)
 	// --file AND @<path> ARE TWO SPELLINGS OF ONE THING, so they are refused together
 	// when both are present: guessing which one the caller meant is how a frame is sent
@@ -375,6 +375,9 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 				"`read <session> file <path> --raw | write internal file /tmp/frame.json` then "+
 				"`call <peer> --file /tmp/frame.json` — or pass the frame as a named value when it is short.")
 			return "", &slot
+		}
+		if bad := s.admitFrameFile(ctx, stmt, flagPath); bad != nil {
+			return "", bad
 		}
 		body, err := readFrameFile(flagPath)
 		if err != nil {
@@ -398,6 +401,9 @@ func callFrameBytes(stmt directive.Statement) (string, *envelope.Slot) {
 			"The frame then travels as the file's bytes instead of as the line's, which is how a large "+
 			"frame or one full of quotes is sent without a quoting layer touching it.")
 		return "", &slot
+	}
+	if bad := s.admitFrameFile(ctx, stmt, path); bad != nil {
+		return "", bad
 	}
 	body, err := readFrameFile(path)
 	if err != nil {
@@ -447,6 +453,30 @@ func frameFilePath(frame string) (string, bool) {
 // the frame is already on disk. A file over the limit is refused rather than truncated:
 // half a JSON document is not a smaller frame.
 func maxFrameFileBytes() int64 { return jrpc.FrameCap() }
+
+// Resolve the owner before reading. The ordinary guard leaves unknown
+// sessions to the handler, but here the file is opened before peer dispatch.
+func (s *Server) admitFrameFile(ctx context.Context, stmt directive.Statement, path string) *envelope.Slot {
+	if bad := s.refuseLocalFile(); bad != nil {
+		slot := s.slotFromFailure(ctx, stmt, failureFromResult(bad))
+		return &slot
+	}
+	var sid string
+	if isPeerKind(stmt.Kind) {
+		sess, bad := s.resolveTunnelSession(ctx, stmt.Target)
+		if bad != nil {
+			slot := s.slotFromFailure(ctx, stmt, failureFromResult(bad))
+			return &slot
+		}
+		sid = sess.ID
+	} else if sess := s.sessionForStatement(stmt); sess != nil {
+		sid = sess.ID
+	} else {
+		slot := badRequest(stmt, "A local frame file needs a session to check file.read. Use a live peer or channel from ls.")
+		return &slot
+	}
+	return s.admitCopyEnd(ctx, stmt, copyEnd{tool: "file_read", args: argsOf("session_id", sid, "local_path", path)})
+}
 
 // readFrameFile reads one frame from disk, bounded and trimmed.
 //

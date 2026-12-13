@@ -31,6 +31,9 @@ import (
 // because they are properties of a CALL (which action this one invoked), not of
 // the capability.
 func kindFor(tool string, args map[string]any) approval.Kind {
+	if isDownload(lookupGate(tool), args) {
+		return approval.KindFileWrite
+	}
 	action := getString(args, "action", "")
 	switch tool {
 	case "forward":
@@ -85,6 +88,8 @@ func summarizeOperation(tool string, args map[string]any) string {
 	n := func(k string, def float64) float64 { return getFloat64(args, k, def) }
 
 	switch tool {
+	case "file_read":
+		return fmt.Sprintf("download %q to local file %q", args["remote_path"], args["local_path"])
 	case "file_write":
 		path := s("remote_path")
 		// A PIPELINE'S WRITE HAS NO `data` ARGUMENT — the bytes come from the other end —

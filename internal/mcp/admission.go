@@ -22,6 +22,20 @@ func lookupGate(tool string) gate {
 	return gate{Capability: c, known: ok}
 }
 
+func (s *Server) refuseLocalFile() *mcp.CallToolResult {
+	if s != nil && s.NoInternal {
+		return toolError(CodeForbidden, "%s", "This instance runs with --no-internal, so it cannot read or write local files.")
+	}
+	return nil
+}
+
+// isDownload says whether this call is a download: a file_read in file mode with a
+// local destination. It asks the CAPABILITY, not the tool's spelling — a tool name
+// is a spelling, and the capability table is where the meaning of a call lives.
+func isDownload(g gate, args map[string]any) bool {
+	return g.ID == capability.FileRead && getString(args, "mode", "") == "file" && getString(args, "local_path", "") != ""
+}
+
 // checkAdmission is the one place an MCP call is admitted or refused.
 //
 // It asks the three questions every surface used to re-derive for itself:
@@ -41,7 +55,31 @@ func lookupGate(tool string) gate {
 // the operation was queued for a human and the reply reports that.
 func (s *Server) checkAdmission(ctx context.Context, toolName string, request mcp.CallToolRequest) (*mcp.CallToolResult, bool) {
 	g := lookupGate(toolName)
-	if bad := s.admission(ctx, toolName, g, request); bad != nil {
+	// Check the two ends separately. Keep the original request intact for
+	// approval replay, which must still run the download handler.
+	args := request.GetArguments()
+	for _, key := range g.LocalPathArgs {
+		if getString(args, key, "") != "" {
+			if bad := s.refuseLocalFile(); bad != nil {
+				return bad, false
+			}
+		}
+	}
+	reviewTool := toolName
+	if isDownload(g, args) {
+		source := request
+		source.Params.Arguments = argsOf("session_id", targetSessionID(request), "remote_path", getString(args, "remote_path", ""))
+		if bad := s.admission(ctx, toolName, g, source); bad != nil {
+			return bad, false
+		}
+		reviewTool = capability.ToolForID(capability.FileWrite)
+		dest := request
+		dest.Params.Name = reviewTool
+		dest.Params.Arguments = argsOf("session_id", targetSessionID(request), "local_path", getString(args, "local_path", ""))
+		if bad := s.admission(ctx, reviewTool, lookupGate(reviewTool), dest); bad != nil {
+			return bad, false
+		}
+	} else if bad := s.admission(ctx, toolName, g, request); bad != nil {
 		return bad, false
 	}
 	// A SHORT-CIRCUIT TARGET HAS NO SESSION, SO REVIEW HAS NOWHERE TO PUT IT.
@@ -51,13 +89,13 @@ func (s *Server) checkAdmission(ctx context.Context, toolName string, request mc
 	// SFTP handler ungated while `connect prod` + `write` was held, so a profile's
 	// default_approval depended on which spelling the caller picked. Every tool that
 	// names a target passes through here, including the ones `term` calls for itself.
-	if bad := s.refuseUseReview(targetSessionID(request), toolName); bad != nil {
+	if bad := s.refuseUseReview(targetSessionID(request), reviewTool); bad != nil {
 		return bad, false
 	}
 	// Review holds the operation for a human. Whether THIS call is reviewable is
 	// the capability's own answer plus the call's action (see kindFor): a
 	// `forward --action list` and a `forward --action local` are one capability
-	// and only one of them is a decision. Reads are absent by construction, which
+	// and only one of them is a decision. Pure reads are absent by construction, which
 	// is deliberate — putting a listing behind a decision trains a reviewer to
 	// click Accept without reading, which is how a gate stops working.
 	if kindFor(toolName, request.GetArguments()) == "" {
