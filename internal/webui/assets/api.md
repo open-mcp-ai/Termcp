@@ -2823,6 +2823,12 @@ Response 200:
   "Path": "ls", "body": "(nothing is running)\n" }
 ```
 
+For an attached CDP tab, send `{"cmd":"get a1f3 cdp:1@T1 text --limit 20"}`
+with the page address returned by `open`. The same address accepts `url`, `html`,
+`links`, `table`, `shot` and `health`. Text, markup and links default to 200 lines,
+tables to 200 rows. Screenshots travel as image blocks on MCP. See `help get`
+for capture options and the event domains used by health reports.
+
 <!-- BEGIN termdoc: args -->
 | `run` | Execute one shell line verbatim without DSL parsing, placeholders, or flags. Pair with `session` (one-shot pipe returning exit_code) or `shell` (existing interactive shell). Mutually exclusive with `cmd` |
 | `session` | Target session id, channel (uses its session), or `use:<host>` for `run`: runs the line in a fresh pipe and returns `exit_code` + stdout. Mutually exclusive with `shell` |
