@@ -265,6 +265,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Locator resolution: termcp://<entry> | termcp://#<session>[:index] → ids.
 	mux.HandleFunc("GET /api/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/sessions", h.handleCreateSession)
+	// A session whose host asks a question during the handshake: two routes, because
+	// the question arrives after the request that started it (see handler_auth.go).
+	mux.HandleFunc("POST /api/sessions/{id}/auth", h.handleAuthSession)
 	mux.HandleFunc("GET /api/sessions/{id}", h.handleGetSession)
 	mux.HandleFunc("PATCH /api/sessions/{id}", h.handleRenameSession)
 	// DELETE purges the session (terminate + remove its on-disk directory).

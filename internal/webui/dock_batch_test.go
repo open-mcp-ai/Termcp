@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,10 +115,20 @@ func TestTheDockIsOneRowWideAndTwoRowsNarrow(t *testing.T) {
 	if !strings.Contains(batchRule, "order: -1") {
 		t.Error("the batch group leads the row by CSS order: it must not be the first child in the markup")
 	}
-	// The cap follows the shape: one row wide.
+	// The cap follows the shape: one row wide, plus whatever the phone's gesture
+	// bar needs. The inset is added rather than left to eat the row — the dock is
+	// the page's last row, so a bare cap would clip its keys to pay for it.
 	dockRule := between(t, css, ".sessdock {", "}")
-	if !strings.Contains(dockRule, "max-height: 42px") {
-		t.Error("the wide dock is ONE row: its cap must be the one-row height (26px tab + padding)")
+	if !strings.Contains(dockRule, "max-height: calc(42px + env(safe-area-inset-bottom, 0px))") {
+		t.Error("the wide dock is ONE row: its cap must be the one-row height (26px tab + padding), " +
+			"with the safe-area inset added on top")
+	}
+	/* The dock is the page's LAST row, which is where a phone draws the home
+	   indicator. The bar is the element whose keys sit there, so the inset belongs
+	   on it — the cap on .sessdock only has to stop clipping it. */
+	if !strings.Contains(dockRule, "padding-bottom: env(safe-area-inset-bottom, 0px)") {
+		t.Error("the dock must lift itself clear of the home indicator: the last row of the page is " +
+			"exactly where a notched phone draws it")
 	}
 
 	// The NARROW layout: the wrap, the two-row cap, and the right-pinned controls.
@@ -130,8 +141,8 @@ func TestTheDockIsOneRowWideAndTwoRowsNarrow(t *testing.T) {
 	if !strings.Contains(narrow, ".sessdock-bar { flex-wrap: wrap") {
 		t.Error("the narrow block is what turns the dock into two rows")
 	}
-	if !strings.Contains(narrow, ".sessdock { max-height: 70px; }") {
-		t.Error("two rows need the taller cap, and only the narrow block may raise it")
+	if !strings.Contains(narrow, ".sessdock { max-height: calc(70px + env(safe-area-inset-bottom, 0px)); }") {
+		t.Error("two rows need the taller cap (plus the safe-area inset), and only the narrow block may raise it")
 	}
 	if !strings.Contains(narrow, ".sessdock-actions { margin-left: auto; }") {
 		t.Error("with the strip on its own line, the window controls need the auto margin to reach the right edge")
@@ -576,5 +587,345 @@ async function run(name, tabs, snap) {
 	}
 	if !strings.Contains(string(out), "DOCK CLOSE OK") {
 		t.Fatalf("dock close probe did not pass:\n%s", out)
+	}
+}
+
+// TestTheNarrowPageScrollsUnderTheDock pins the two halves of one bug reported on
+// a phone: the extension list would not scroll, and the dock was nowhere to be
+// found once the list was expanded.
+//
+// Both came from the narrow block's `body { height: auto }`, which makes the PAGE
+// the scroller. Measured at 390x844 with 30 extensions: the document was 2849px
+// tall and #sessdock sat at top 2813 — 2000px below the fold, so the sessions and
+// the way back to them were simply gone. And the plate's body still carried the
+// desktop rule's `overflow-y: auto` with `overscroll-behavior: contain`: sized to
+// its content it had nothing to scroll (scrollHeight == clientHeight), but it
+// still swallowed the swipe, so the page never received the gesture either. The
+// list read as frozen and the dock as missing; there was one cause.
+//
+// The assertions are on the declarations, because the two elements involved are in
+// different files and the failure mode is them disagreeing about who scrolls.
+func TestTheNarrowPageScrollsUnderTheDock(t *testing.T) {
+	css := readAssetLF(t, "static/css/workspace.css")
+
+	// Anchor on the narrow block's own comment: there are two narrow blocks on
+	// this page and only one of them is about the stacked layout.
+	narrow := between(t, css, "/* ONE COLUMN, STACKED, SO THE PAGE SCROLLS AGAIN.", "\n  /* The centre plate takes")
+	if !strings.Contains(narrow, "body { height: auto; }") {
+		t.Fatal("the narrow layout is the one that makes the page its own scroller; without it the plate has no room")
+	}
+
+	// The plate's body must not compete for the axis. `overflow-y: visible` is the
+	// fix; `contain` is what made the competing claim unobservable.
+	if !strings.Contains(narrow, ".workspace-exts .section-body { overflow-y: visible; overscroll-behavior: auto; }") {
+		t.Error("the plate's body must not be a scroll container on narrow screens: the page is. " +
+			"Left as a scroller it has nothing to scroll but still eats the swipe (overscroll-behavior: contain)")
+	}
+
+	// And the dock has to stay at the bottom of the viewport, not the bottom of the
+	// document. `sticky` is what keeps it reachable without covering anything: its
+	// normal position is the end of the document, so at the end of the scroll it is
+	// exactly where it always was.
+	if !strings.Contains(narrow, ".sessdock { position: sticky; bottom: 0; }") {
+		t.Error("on a page that scrolls, the dock must stick to the bottom of the VIEWPORT: " +
+			"as the document's last row it ends up 2000px below the fold with the list expanded")
+	}
+}
+
+// TestTheBuildStringTruncatesBeforeItDisappears pins the header's version label
+// across the narrow breakpoint.
+//
+// It used to be retired outright at 768px, on the grounds that at 40 characters it
+// is the widest thing in the wordmark. Measured at 390x844 that reasoning cost more
+// than it bought: the label is 247px of text in a 60px h1, but the row is the
+// wordmark, a 12px gap and three 32px keys — so a CAPPED label fits beside them all
+// the way down to 300px. Retiring it took the one item on this bar that says which
+// build is running, on the platform where "is this the version with the fix" is
+// hardest to answer any other way.
+//
+// The cap is what makes it affordable, and it has to be on the label rather than
+// left to the flex row: h1 is a flex item with the default `min-width: auto`, so an
+// uncapped label GROWS the header instead of truncating, and `flex-wrap: wrap` then
+// spends a second row on the nav — 57px of chrome becoming ~91px on the one screen
+// with no height to spare. Both halves are asserted because either alone breaks it.
+func TestTheBuildStringTruncatesBeforeItDisappears(t *testing.T) {
+	css := readAssetLF(t, "static/css/workspace.css")
+
+	narrow := between(t, css, "@media (max-width: 768px) {", "\n}\n")
+	if !strings.Contains(narrow, "max-width: min(96px, 24vw)") {
+		t.Error("the build string must keep a cap of its own: h1 is `min-width: auto`, so an " +
+			"uncapped label grows the header and wraps the nav onto a second row")
+	}
+	if !strings.Contains(narrow, "text-overflow: ellipsis") || !strings.Contains(narrow, "white-space: nowrap") {
+		t.Error("a capped label needs ellipsis and nowrap, or the build string is cut mid-glyph instead of truncated")
+	}
+	if strings.Contains(narrow, ".app-version { display: none; }") {
+		t.Error("the build string must not be retired at 768px: capped, it fits beside the wordmark " +
+			"and the three keys down to 300px")
+	}
+
+	/* And it is retired at the ONE width where it no longer fits. Measured: the
+	   header starts wrapping onto a second row under 287px. 299 is the round number
+	   below it, so 320 (the narrowest phone in the wild) keeps the label. */
+	retired := between(t, css, "@media (max-width: 299px) {", "\n}\n")
+	if !strings.Contains(retired, ".app-version { display: none; }") {
+		t.Error("below 300px the header has no room for the build string; that is the only width that retires it")
+	}
+
+	// Read base.css once, before either header assertion needs it.
+	base := readAssetLF(t, "static/css/base.css")
+
+	// AND THE TWO HALVES OF THE HEADER SHARE ONE BASELINE, which is what "centred" means
+	// for runs of two sizes. Not `align-items: center`: that centres the BOXES, and a
+	// 17.6px line box and an 11.52px one do not carry their ink symmetrically — measured
+	// with canvas ink metrics, box-centring floated the label 2px high, and `flex-end`
+	// hung it 1px low, against 0.5px for the baseline.
+	wordmark := between(t, base, ".app-header h1 {", "}")
+	if !strings.Contains(wordmark, "display: flex; align-items: baseline;") {
+		t.Error("the wordmark and the build string sit on one baseline; with align-items:center " +
+			"the boxes are centred instead and the smaller label floats 2px above the wordmark")
+	}
+	// The label must NOT redeclare its own display: as a flex item it is already
+	// blockified, and `inline-block` gave it a formatting context whose baseline is the
+	// box's bottom edge — the exact 2.5px drop the row is there to prevent.
+	labelRule := between(t, base, ".app-header .app-version {", "}")
+	if strings.Contains(labelRule, "display:") {
+		t.Error("the label is a flex item; declaring a display on it reintroduces the baseline shift")
+	}
+
+	// The wide header is untouched: no cap, no ellipsis, the whole string. Compared
+	// against the label's OWN rule — base.css uses both properties elsewhere, so asking
+	// the sheet at large would answer about some other element.
+	for _, unwanted := range []string{"max-width", "text-overflow", "overflow"} {
+		if strings.Contains(labelRule, unwanted) {
+			t.Errorf("the wide header has room for the whole build string; %q belongs to the narrow block", unwanted)
+		}
+	}
+}
+
+// THE DOCK CAP IS MEASURED, NOT ASSUMED. `env(safe-area-inset-bottom)` is 0 on
+// every desktop browser, so the string assertions above can only prove the calc()
+// is spelled right. Emulation.setSafeAreaInsetsOverride makes the browser report a
+// phone's insets, and then the question becomes answerable: does the cap actually
+// grow by the inset instead of clipping the keys to pay for it?
+//
+// 34px is a real iPhone home indicator. Under it the one-row cap must read 42+34=76
+// and the padding 34, which is the whole point of "add the inset to the cap": a bare
+// 42px cap would have left 8px for a 26px key.
+func TestTheDockCapGrowsWithTheSafeAreaInsteadOfEatingTheKeys(t *testing.T) {
+	chrome := findChrome()
+	if chrome == "" {
+		t.Skip("no browser to measure the dock's rendered height")
+	}
+	dir := t.TempDir()
+	copyEmbeddedAssets(t, dir)
+	index := filepath.Join(dir, "index.html")
+	// WAITS FOR THE STYLESHEET TO APPLY, NOT FOR A DURATION. Six ticks of 80ms was the
+	// first version and it was a delay wearing a state's clothes: on a loaded runner the
+	// sheets can still be arriving when the sixth tick fires, and the reading is then
+	// `max-height: none` — a failure about the machine, not about the calc(). The state
+	// that actually matters is "the cap has resolved to a length", so that is what is
+	// polled, with a deadline that is only a hang detector. On timeout it records what it
+	// has and lets the assertion fail with the real numbers.
+	script := `
+(function () {
+  var deadline = Date.now() + 20000;
+  function px(v) { return typeof v === 'string' && /px$/.test(v); }
+  function sample() {
+    var d = document.querySelector('.sessdock');
+    var bar = document.querySelector('.sessdock-bar');
+    // The dock only renders in tile mode; that is where it is the page's last row.
+    return {
+      dockCap: d ? getComputedStyle(d).maxHeight : null,
+      dockPadBottom: d ? getComputedStyle(d).paddingBottom : null,
+      barPadLeft: bar ? getComputedStyle(bar).paddingLeft : null,
+      barPadRight: bar ? getComputedStyle(bar).paddingRight : null
+    };
+  }
+  var tick = setInterval(function () {
+    var got = sample();
+    if (!px(got.dockCap) && Date.now() < deadline) return;
+    clearInterval(tick);
+    document.title = 'RESULT::' + JSON.stringify([got]);
+  }, 40);
+})();
+`
+	if err := os.WriteFile(filepath.Join(dir, "sa.js"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := os.ReadFile(index)
+	page = []byte(strings.Replace(string(page), "</body>", `<script src="sa.js"></script></body>`, 1))
+	if err := os.WriteFile(index, page, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// BOTH caps, because the inset is added to whichever one applies: 42px is the
+	// one-row cap on a wide screen, 70px the two-row cap in the narrow block. A test
+	// that only measured one would pass while the other ate the indicator.
+	for _, tc := range []struct {
+		width int
+		cap   string
+		rows  string
+	}{
+		{1400, "76px", "one row (42px)"},
+		{390, "104px", "two rows (70px)"},
+	} {
+		dom := renderedProbeDOMInsets(t, chrome, index, tc.width, 844, &safeArea{Bottom: 34})
+		got := probeFirstJSON(t, dom)
+		if got["dockCap"] != tc.cap {
+			t.Errorf("%dpx wide: the %s cap must grow with the home indicator, not be eaten by "+
+				"it: got max-height %v, want %s", tc.width, tc.rows, got["dockCap"], tc.cap)
+		}
+		if got["dockPadBottom"] != "34px" {
+			t.Errorf("%dpx wide: padding-bottom is what lifts the keys clear of the indicator: "+
+				"got %v, want 34px", tc.width, got["dockPadBottom"])
+		}
+	}
+}
+
+// probeFirstJSON pulls the first object out of a probe page's RESULT:: document
+// title. Every browser-backed test here ends the same way; this keeps the parse in
+// one place instead of seven.
+func probeFirstJSON(t *testing.T, dom string) map[string]any {
+	t.Helper()
+	const marker = "RESULT::"
+	i := strings.Index(dom, marker)
+	if i < 0 {
+		t.Fatal("the probe page produced no RESULT:: marker")
+	}
+	rest := dom[i+len(marker):]
+	end := strings.Index(rest, "</title>")
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(htmlUnescape(rest[:end])), &out); err != nil {
+		t.Fatalf("decode probe result: %v", err)
+	}
+	if len(out) == 0 {
+		t.Fatal("the probe page produced no result rows")
+	}
+	return out[0]
+}
+
+// THE API PAGE IS A PAGE ON A PHONE TOO, and it was broken in three ways that a
+// desktop browser cannot show: the header stopped 115px short of the content
+// because a 420px unbreakable table set the wrap's min-content, the theme key had
+// twelve characters crammed into 32px because its spans had lost the class names
+// the shared stylesheet targets, and the page was letterboxed inside the safe area
+// because its viewport meta never opted into `viewport-fit=cover`.
+//
+// The geometry is asserted by rendering, because every one of these is a computed
+// result: `width: 100%` is only correct in combination with `margin: 0 auto` inside a
+// column flex container, and that combination is not readable off the sheet.
+func TestTheAPIPageFitsAPhoneAndItsHeaderSpansIt(t *testing.T) {
+	chrome := findChrome()
+	if chrome == "" {
+		t.Skip("no browser to measure the API page's layout")
+	}
+	dir := t.TempDir()
+	copyEmbeddedAssets(t, dir)
+	page := filepath.Join(dir, "api.html")
+	raw, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `
+(function () {
+  var deadline = Date.now() + 20000;
+  function ready() {
+    var h = document.querySelector('.app-header');
+    return h && h.getBoundingClientRect().width > 0;
+  }
+  var tick = setInterval(function () {
+    if (!ready() && Date.now() < deadline) return;
+    clearInterval(tick);
+    var vw = document.documentElement.clientWidth;
+    var h = document.querySelector('.app-header');
+    var wrap = document.querySelector('.wrap');
+    var btn = document.querySelector('.theme-btn');
+    var label = document.querySelector('.theme-label');
+    var table = document.querySelector('table');
+    document.title = 'RESULT::' + JSON.stringify([{
+      vw: vw,
+      docW: document.documentElement.scrollWidth,
+      headerW: Math.round(h.getBoundingClientRect().width),
+      wrapW: Math.round(wrap.getBoundingClientRect().width),
+      btnW: Math.round(btn.getBoundingClientRect().width),
+      labelDisplay: label ? getComputedStyle(label).display : '(missing)',
+      tableOverflowX: table ? getComputedStyle(table).overflowX : '(none)'
+    }]);
+  }, 40);
+})();
+`
+	if err := os.WriteFile(filepath.Join(dir, "api_probe.js"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), "</body>", `<script src="api_probe.js"></script></body>`, 1))
+	if err := os.WriteFile(page, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A phone width, and a desktop width for the other side of the same rules.
+	for _, tc := range []struct {
+		width int
+		phone bool
+	}{{1400, false}, {390, true}} {
+		got := probeFirstJSON(t, renderedProbeDOMSized(t, chrome, page, tc.width, 844))
+		if got["docW"] != got["vw"] {
+			t.Errorf("%vpx: the page scrolls sideways (%v wide in a %v viewport); the API table's "+
+				"unbreakable paths must not set the page's width", tc.width, got["docW"], got["vw"])
+		}
+		// ONLY ON THE PHONE: a desktop header is the full window while the wrap is
+		// centred at 860px, and that difference is the design. The bug was that the
+		// wrap could EXCEED the header, which is only reachable below 860px.
+		if tc.phone {
+			if hw, _ := got["headerW"].(float64); hw > 0 {
+				if ww, _ := got["wrapW"].(float64); ww > hw {
+					t.Errorf("%vpx: the content reaches %v while the header ends at %v — the wrap is a "+
+						"flex item whose `margin: 0 auto` cancelled the stretch, so it fell back to "+
+						"fit-content and min-content (a 420px table) won", tc.width, ww, hw)
+				}
+			}
+		}
+		if got["tableOverflowX"] != "auto" {
+			t.Errorf("%vpx: the API table needs its own horizontal scroller; got overflow-x %v",
+				tc.width, got["tableOverflowX"])
+		}
+		if !tc.phone {
+			continue
+		}
+		// The shared narrow block retires these words; api.html's spans have to carry
+		// the class names it targets or the 32px key keeps all twelve characters.
+		if got["labelDisplay"] != "none" {
+			t.Errorf("the theme label must be retired on a phone (its class is what the narrow block "+
+				"hides); got display %v", got["labelDisplay"])
+		}
+		if w, _ := got["btnW"].(float64); w > 40 {
+			t.Errorf("the theme key is a glyph on a phone, not a 119px label: got %vpx", w)
+		}
+	}
+}
+
+// And the meta is the pair to that geometry: `viewport-fit=cover` is the only way
+// the browser reports a non-zero inset, so without it the env() padding above is
+// dead code and the page is letterboxed inside the safe area instead.
+func TestTheAPIPageOptsIntoTheSafeArea(t *testing.T) {
+	page := readAssetLF(t, "api.html")
+	if !strings.Contains(page, "viewport-fit=cover") {
+		t.Error("api.html needs viewport-fit=cover: without it env(safe-area-inset-*) is 0 on a " +
+			"notched phone and the page is squeezed inside the safe area instead")
+	}
+	css := readAssetLF(t, "static/css/docs.css")
+	header := between(t, css, ".app-header {", "}")
+	if !strings.Contains(header, "env(safe-area-inset-top, 0px)") {
+		t.Error("with viewport-fit=cover the header starts at y=0, so it has to inset itself")
+	}
+	wrap := between(t, css, ".wrap {", "}")
+	if !strings.Contains(wrap, "env(safe-area-inset-bottom, 0px)") {
+		t.Error("the page's last line has to clear the home indicator")
+	}
+	// width: 100% is the half that restores the flex stretch; max-width alone leaves
+	// fit-content in charge, which is how the header ended up 115px short.
+	if !strings.Contains(wrap, "width: 100%") {
+		t.Error("the wrap needs `width: 100%`: `margin: 0 auto` cancels the flex stretch, and " +
+			"fit-content never goes below the table's min-content width")
 	}
 }

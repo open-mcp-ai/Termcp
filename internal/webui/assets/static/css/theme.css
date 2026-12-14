@@ -13,7 +13,6 @@
 
 /* ---- Cards: hairline in, glow on hover -------------------------------- */
 .conn-tile.entry-card {
-  border-radius: 10px;
   transition: background .16s ease, box-shadow .2s ease, transform .2s ease, border-color .16s ease;
 }
 .conn-tile.ext-card:hover {
@@ -24,7 +23,7 @@
 .conn-tile.sess-tile {
   padding: 10px 8px 8px;
   background-color: var(--glass-tile);
-  border-radius: 10px; transition: background .16s ease, box-shadow .16s ease;
+  transition: background .16s ease, box-shadow .16s ease;
 }
 .conn-tile.sess-tile:hover {
   background-color: var(--bg-card-hover);
@@ -37,7 +36,7 @@
   background: var(--accent-surface-soft);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
-.sess-terminal-ic { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; }
+.sess-terminal-ic { background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
 /* The batch action keys are revealed by a selection, not disabled. A `hidden`
    attribute alone would NOT hide them: `.icon-btn` sets `display: inline-flex`,
    which outranks the UA's `[hidden] { display: none }` on specificity. Each key
@@ -238,7 +237,7 @@
 }
 .shell-window-header { position: relative; }
 .shell-window-title .sw-conn { font-family: var(--font-mono); letter-spacing: .015em; }
-.shell-window-title .shell-dead-badge { border-radius: 0; letter-spacing: .1em; }
+.shell-window-title .shell-dead-badge { letter-spacing: .1em; }
 .shell-window-title .shell-dead-badge::before { content: '— '; opacity: .55; }
 
 /* State markers live beside the identity, so connecting/live/dead is visible
@@ -266,8 +265,6 @@
    cluster, the title's copy key and the channel tab keys are all covered; the
    14px close keys keep their shape because a hover target that small reads as a
    dot rather than a button once its corners are cut. */
-.shell-window-header-btns button, .title-copy-btn, .shell-channel-tab-add,
-.shell-channel-add-caret, .shell-tab-btn { border-radius: 0; }
 .shell-window-header-btns button:hover { background: rgba(var(--cyan-rgb), .1); }
 
 /* Product connecting readout: a state line, not a generic spinner. The state word
@@ -322,14 +319,14 @@
 .page-backdrop { display: none; }
 .app-header { box-shadow: 0 1px 3px var(--shadow-soft); }
 .app-header h1 { font-weight: 650; letter-spacing: -.025em; }
-.workspace-sessions, #sec-entries-body, .modal { border-radius: 12px; box-shadow: 0 4px 18px var(--shadow-card); }
+.workspace-sessions, #sec-entries-body, .modal { box-shadow: 0 4px 18px var(--shadow-card); }
 .workspace-sessions .section-header { border-bottom: 1px solid var(--border-subtle); font-weight: 600; }
 .conn-tile.entry-card { border-radius: 9px; }
 .conn-tile.ext-card:hover { transform: none; }
 .conn-tile.sess-tile, .sess-terminal-ic { border-radius: 9px; }
 .conn-tile.sess-tile .sess-status-ic.is-live { box-shadow: none; animation: none; }
 .sess-terminal-ic img.terminal-shell-icon { filter: var(--theme-icon-filter); }
-.btn, .icon-btn, .lang-btn, .theme-btn { border-radius: 7px; }
+.btn, .icon-btn, .lang-btn { border-radius: 7px; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); box-shadow: none; }
 .modal-body input:not([type="checkbox"]):not([type="radio"]), .modal-body select, .modal-body textarea { border-radius: 7px; }

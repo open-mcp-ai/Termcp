@@ -31,7 +31,9 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 
 	sessions := s.sessMgr.ListAll()
 	callerNS := callerNamespace(ctx)
+	hiddenSessions := 0
 	if !boolFlag(stmt, "all") {
+		hiddenSessions = countHiddenSessions(sessions, callerNS)
 		sessions = listableSessions(sessions, callerNS)
 	}
 	// `ls <session>` narrows the same listing to one link. Done here rather than in a
@@ -127,6 +129,9 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 	}
 	if hidden > 0 {
 		b.WriteString(fmt.Sprintf("(%d finished channel(s) not shown; `ls --all` lists them, and their output is still readable)\n", hidden))
+	}
+	if hiddenSessions > 0 {
+		b.WriteString(fmt.Sprintf("(%d finished session(s) not shown; `ls --all` lists them, and their output is still readable)\n", hiddenSessions))
 	}
 	body := b.String()
 	// PEERS ARE NODES ON THE SAME LISTING. `ls <session>` is the only place a caller
@@ -231,6 +236,35 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 		writeKV(&b, "exit_code", fmt.Sprint(*info.ExitCode))
 	}
 	writeKV(&b, "created", ageOf(info.CreatedAt))
+	// THE QUESTION IS PART OF THE RECORD WHILE IT IS STILL OPEN. A session parked on
+	// keyboard-interactive auth was described only by its status, so the one thing the
+	// caller needs — what the host is asking — lived in the 202 body alone: lose that
+	// (a compaction, a long turn, a reconnect) and the question was gone, leaving
+	// `close` and start over as the only way out. A bridge that is still waiting holds
+	// the questions, so they are printed here too, in the same shape the 202 used.
+	if br := sess.AuthBridge(); br != nil && info.Status == api.SessionAwaitingAuth {
+		if st := br.State(); !st.Done && st.Questions != nil {
+			writeKV(&b, "challenge_round", fmt.Sprint(st.Round))
+			if st.Name != "" {
+				writeKV(&b, "challenge_name", st.Name)
+			}
+			if st.Instruction != "" {
+				writeKV(&b, "challenge_instruction", st.Instruction)
+			}
+			for i, q := range st.Questions {
+				echo := "masked"
+				if i < len(st.Echos) && st.Echos[i] {
+					echo = "visible"
+				}
+				writeKV(&b, fmt.Sprintf("question_%d", i+1), q+"  ["+echo+"]")
+			}
+			// THE NAMED FORM, because $1 is the positional spelling of `args` and
+			// `answer_with` is billed as the exact call: a caller following it would put a
+			// one-time code in `args`, which the server log records verbatim. The 202 body
+			// uses the secrets spelling, and this line has to agree with it.
+			writeKV(&b, "answer_with", "auth "+info.ID+" --answer $CODE (secrets: {\"CODE\": \"<the answer>\"})")
+		}
+	}
 	// WHY IT IS NOT RUNNING, right after the state it explains. A session that is
 	// `exited` with no reason is the shape issue #176 reported: every surface agreed it
 	// was gone and none said why. Deliberate closes record their reason too, so the line
@@ -679,6 +713,12 @@ func (s *Server) directiveNotify(ctx context.Context, stmt directive.Statement, 
 	if v, ok := stmt.Flag("on"); ok {
 		args["session_id"] = v
 	}
+	if boolFlag(stmt, "show") {
+		args["show"] = true
+	}
+	if boolFlag(stmt, "quiet") {
+		args["quiet"] = true
+	}
 	if boolFlag(stmt, "sticky") {
 		args["duration_seconds"] = float64(0)
 	} else if v, ok := stmt.Flag("for"); ok {
@@ -694,6 +734,124 @@ func (s *Server) directiveNotify(ctx context.Context, stmt directive.Statement, 
 	}
 	doc, _ := toolResultMap(res)
 	return generatedSlot(stmt, win, compactDocument(doc))
+}
+
+// directiveAuth answers a keyboard-interactive challenge.
+//
+// THE ANSWER IS A FLAG BECAUSE IT IS A CREDENTIAL, and this is where that is not
+// cosmetic: the directive's own text (`$1`) is what the server log records, and a
+// value substituted into a flag is what a caller can supply from `secrets`. Reading
+// a positional word here would work and would teach the wrong habit.
+func (s *Server) directiveAuth(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
+	answer, ok := stmt.Flag("answer")
+	if !ok || strings.TrimSpace(answer) == "" {
+		return badRequest(stmt, "`auth` needs the answer: auth <session> --answer $1, with the value in `secrets`")
+	}
+	if slot, refused := s.refuseAction(ctx, stmt, capability.SessionStart); refused {
+		return slot
+	}
+	args := argsOf("session_id", stmt.Target, "answer", answer)
+	res, fail := s.callTool(ctx, "session_auth", args)
+	if fail != nil {
+		return s.slotFromFailure(ctx, stmt, fail)
+	}
+	doc, ok := toolResultMap(res)
+	if !ok {
+		return s.slotFromFailure(ctx, stmt, &toolFailure{code: CodeOperationFailed, msg: toolResultText(res)})
+	}
+	if body, pending := authPendingBody(doc); pending {
+		// 202 IS THE WHOLE POINT: another round is not a failure and not a success, it
+		// is one more question — and a caller branching on 200/4xx would read it as one
+		// of the two if it were sent as either.
+		return envelope.Slot{Code: 202, Headers: map[string]string{"Path": stmt.Path}, Body: body}
+	}
+	headers := map[string]string{"Path": stmt.Path, "Handle": shortHandle(doc)}
+	return envelope.Slot{Code: 200, Headers: headers, Body: createdBody(doc, "pty")}
+}
+
+// authPendingBody renders a session that is still waiting for an answer, and
+// reports whether it was one.
+//
+// IT SAYS WHAT THE HOST ASKED, in the host's own words: a caller that has to relay a
+// question to a person cannot do it from "authentication required".
+func authPendingBody(doc map[string]any) (string, bool) {
+	if getString(doc, "status", "") != string(api.SessionAwaitingAuth) {
+		return "", false
+	}
+	sid := getString(doc, "session_id", "")
+	ch, _ := doc["challenge"].(map[string]any)
+	if ch == nil {
+		return fmt.Sprintf("202  session %s %s\n  the host has not asked anything yet; nothing can be read or run until it does.\n", sid, api.SessionAwaitingAuth), true
+	}
+	round := int(getFloatAny(ch, "round", 0))
+	name := getString(ch, "name", "")
+	instruction := getString(ch, "instruction", "")
+	questions := stringList(ch["questions"])
+	echos := boolList(ch["echos"])
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "202  session %s %s\n", sid, api.SessionAwaitingAuth)
+	asked := questions
+	if len(asked) == 0 {
+		asked = []string{"(no question text)"}
+	}
+	fmt.Fprintf(&b, "     this host asked: round %d — %s\n", round, strings.Join(asked, " / "))
+	// NAME AND INSTRUCTION ARE TWO LINES. They are the host's own words and the
+	// first one is a heading ("Two-factor"), so joining them makes the reply read
+	// as one garbled sentence — which is what the smoke test caught.
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		fmt.Fprintf(&b, "     %s\n", trimmed)
+	}
+	if trimmed := strings.TrimSpace(instruction); trimmed != "" {
+		fmt.Fprintf(&b, "     %s\n", trimmed)
+	}
+	// THE ECHO FLAG IS PER QUESTION and it is the one thing a caller cannot guess: a
+	// hidden answer is a password or a code, an echoed one is a value shown back.
+	if len(echos) > 0 {
+		hidden := make([]string, 0, len(echos))
+		for i, e := range echos {
+			if !e {
+				hidden = append(hidden, fmt.Sprintf("question %d", i+1))
+			}
+		}
+		if len(hidden) > 0 {
+			fmt.Fprintf(&b, "     input hidden for %s\n", strings.Join(hidden, ", "))
+		}
+	}
+	fmt.Fprintf(&b, "\n     ask the human for it, then:\n       term(cmd: \"auth %s --answer $CODE\", secrets: {\"CODE\": \"<the answer>\"})\n", sid)
+	fmt.Fprintf(&b, "\n     next time, if you already have THIS round's answer, connect can carry it:\n")
+	fmt.Fprintf(&b, "       term(cmd: \"connect <host> --answer $CODE\", secrets: {\"CODE\": \"<the answer>\"})\n")
+	fmt.Fprintf(&b, "     --answer covers ONE round: a host that asks twice still parks here, so the\n")
+	fmt.Fprintf(&b, "     saving is real only for a single-question host.\n")
+	fmt.Fprintf(&b, "\n     no channel exists yet: nothing to read or run until this is answered.\n")
+	fmt.Fprintf(&b, "     close %s cancels it; unanswered it expires in %ds.\n", sid, session.DefaultAuthTimeoutSeconds)
+	return b.String(), true
+}
+
+func stringList(v any) []string {
+	items, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if str, ok := it.(string); ok {
+			out = append(out, str)
+		}
+	}
+	return out
+}
+
+func boolList(v any) []bool {
+	items, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]bool, 0, len(items))
+	for _, it := range items {
+		out = append(out, it == true)
+	}
+	return out
 }
 
 // directiveForward maps `fwd` onto the forward tool.
@@ -1005,8 +1163,32 @@ func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, wi
 	// right for a program and wrong for the caller that asked "what is in this
 	// directory": eleven lines of `{"name":…,"size":…}` is the same information with
 	// the columns unaligned, and it costs more tokens than the table it replaces.
+	//
+	// ONLY A DOCUMENT THAT CARRIES entries IS A LISTING. `get <session> file <dir>`
+	// goes through file_stat, which answers is_dir without reading the directory —
+	// and rendering that as a listing printed "(empty)" over a directory with
+	// fourteen entries in it. A stat is a field list, so it is rendered as one.
 	if isDir, _ := doc["is_dir"].(bool); isDir {
-		return generatedSlot(stmt, win, renderDirListing(doc))
+		if _, listed := doc["entries"]; listed {
+			return generatedSlot(stmt, win, renderDirListing(doc))
+		}
+		// A STAT OF A DIRECTORY IS NOT A LISTING, and both wrong answers were worse
+		// than this one: rendering it as a listing printed "(empty)" over a directory
+		// with fourteen entries, and falling through printed the whole children array
+		// as JSON. Name the directory, count what stat saw, and point at the verb that
+		// lists it.
+		n := 0
+		if ch, ok := doc["children"].([]any); ok {
+			n = len(ch)
+		}
+		path := getString(doc, "path", stmt.Key)
+		body := path + "  (directory"
+		if n > 0 {
+			body += fmt.Sprintf(", %d entries", n)
+		}
+		body += ")\n"
+		body += "`read " + stmt.Target + " file " + path + "` lists them\n"
+		return generatedSlot(stmt, win, body)
 	}
 	if taskID := getString(doc, "task_id", ""); taskID != "" {
 		// A TRANSFER IS A RECEIPT (202 Accepted). The transfer has started in the
@@ -1171,6 +1353,9 @@ func (s *Server) directiveHost(ctx context.Context, stmt directive.Statement, wi
 		if v, ok := args["name"]; ok {
 			args["target_name"] = v
 		}
+	}
+	if boolFlag(stmt, "keyboard-interactive") {
+		args["keyboard_interactive"] = true
 	}
 	if boolFlag(stmt, "trust-unknown-host") {
 		args["trust_unknown_host"] = true
@@ -1884,8 +2069,8 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// THE ONE LINE THAT PREVENTS THE WHOLE CLASS OF `run` MISREADING: the bytes go to
 	// whoever owns the channel's input, not to a queue. A caller that thinks it is
 	// submitting a job reads an eaten command as a successful one.
-	b.WriteString("                               into the TERMINAL: whoever owns the input reads it\n")
-	b.WriteString("                               (a program waiting for an answer TAKES your line).\n")
+	b.WriteString("                               But `run a1f3:1` types into the TERMINAL: whoever owns the input\n")
+	b.WriteString("                               reads it (a program waiting for an answer TAKES your line).\n")
 	// State the missing signal, then the practical reading: a pty reports bytes,
 	// while pipe mode also reports process exit.
 	b.WriteString("                               A terminal has no exit signal for the command\n")
@@ -1907,7 +2092,10 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// has a page — `help run`, `help session`, `help shell`, `help args` all answer — but a
 	// caller that has only ever seen `cmd` in an example does not know to ask, and the
 	// difference between `cmd` and `run` is the one mistake this tool costs a turn on.
-	b.WriteString("Each argument has a page of its own: help run | session | shell | cmd | args." + "\n")
+	b.WriteString("An argument with no verb or node of the same name has a page of its own:\n")
+	b.WriteString("  help shell | cmd | args | vars | secrets | encoding | timeout | dry_run" + "\n")
+	b.WriteString("`help run` and `help session` answer the VERB and the NODE of those names," + "\n")
+	b.WriteString("which is why they are not in that list." + "\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")
@@ -1937,7 +2125,9 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("           cdp peers: call <peer> speaks DevTools, frame in args\n")
 	b.WriteString("           All reach the peer through that session's network.\n")
 	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1`\n")
-	b.WriteString("  or `read|write use:<host> file <path>`; no session is created or archived.\n\n")
+	b.WriteString("  or `read|write use:<host> file <path>`; you get no session of your own.\n")
+	b.WriteString("  A pooled session still appears in `ls` (labelled by the host, \"no live\n")
+	b.WriteString("  channel\") and is reaped when idle — `help run` has the details.\n\n")
 
 	// A TASK INDEX, BECAUSE A VERB LIST ANSWERS "WHAT CAN I TYPE" AND NOT "CAN IT DO MY
 	// JOB". Driving the product with a task in hand — copy a file, read a page somebody

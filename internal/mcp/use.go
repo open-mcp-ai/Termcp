@@ -96,6 +96,18 @@ func (s *Server) acquireSSHTransport(ctx context.Context, target string) (*ssh.C
 		return nil, nil, fmt.Errorf("internal profile is disabled")
 	}
 
+	// A HOST THAT ASKS A QUESTION DURING THE HANDSHAKE CANNOT BE POOLED, and the
+	// refusal has to say that by name. Keyboard-interactive needs somebody to answer,
+	// and a pooled transport is held by whatever call happened to dial it: the pool
+	// has no caller to ask, so the dial answered `500 operation_failed: session has
+	// exited` — a server fault for a configuration this caller can see and change.
+	if cfg.Remote != nil && cfg.Remote.KeyboardInteractiveWanted() {
+		return nil, nil, fmt.Errorf("use:%s needs a keyboard-interactive answer during the handshake, "+
+			"and a pooled connection has nobody to ask: `connect %s` answers 202 with the question, "+
+			"then `auth <session> --answer $1` finishes it — and from then on that session's channels "+
+			"serve the commands you would have sent through the pool", host, host)
+	}
+
 	lease, err := s.sessMgr.AcquireTransport(ctx, cfg)
 	if err != nil {
 		return nil, nil, err

@@ -89,7 +89,11 @@ func (h *Handler) BroadcastShellActivity(shellID string, src session.InputSource
 // BroadcastUINotify delivers a user-facing notification to every open Web UI tab
 // and returns the number of tabs that received it. It is the delivery end of the
 // MCP notify_user tool; safe to call with no clients connected.
-func (h *Handler) BroadcastUINotify(level, title, message, sessionID string, durationSec int) int {
+// show asks the page to bring that session's window forward (restored, expanded,
+// in front) instead of waiting for a click on the toast; quiet drops the toast
+// itself, leaving the window. Both are absent from older pages, which simply
+// ignore the extra fields.
+func (h *Handler) BroadcastUINotify(level, title, message, sessionID string, durationSec int, show, quiet bool) int {
 	if level == "" {
 		level = "info"
 	}
@@ -100,5 +104,7 @@ func (h *Handler) BroadcastUINotify(level, title, message, sessionID string, dur
 		"level":            level,
 		"duration_seconds": durationSec,
 		"session_id":       sessionID,
+		"show":             show,
+		"quiet":            quiet,
 	})
 }

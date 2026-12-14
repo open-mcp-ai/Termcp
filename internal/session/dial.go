@@ -22,17 +22,30 @@ import (
 // is tunneled through a direct-tcpip channel opened on the bastion's client.
 // Jump chains recursively (Jump.Jump) for multi-hop.
 type RemoteSSH struct {
-	Host               string
-	Port               int
-	User               string
-	Password           string
-	PrivateKey         string
-	KeyPassphrase      string
-	TrustUnknownHost   bool
-	KnownHosts         string
-	DialTimeoutSeconds int
-	Proxy              *sshclient.Proxy
-	Jump               *RemoteSSH
+	Host          string
+	Port          int
+	User          string
+	Password      string
+	PrivateKey    string
+	KeyPassphrase string
+	// KeyboardInteractive marks the profile as one whose host may ask during the
+	// handshake. The DIAL does not read it: it says what the profile declared, and
+	// Manager.Create turns it into a bridge before the dial starts (see
+	// Config.InteractiveAuth). It is carried here so a hop that must not be asked
+	// can be recognised as one.
+	KeyboardInteractive bool
+	TrustUnknownHost    bool
+	KnownHosts          string
+	DialTimeoutSeconds  int
+	Proxy               *sshclient.Proxy
+	Jump                *RemoteSSH
+}
+
+// KeyboardInteractiveWanted reports whether this profile asked to be able to answer a
+// handshake question. A bastion never does: the callback answers the TARGET's prompt, so
+// buildChainClient hands it to the root hop only.
+func (r *RemoteSSH) KeyboardInteractiveWanted() bool {
+	return r != nil && r.KeyboardInteractive
 }
 
 // isRemote reports whether cfg selects a user-supplied SSH server instead of
@@ -90,15 +103,21 @@ func remoteDialTimeout(r *RemoteSSH) time.Duration {
 }
 
 // remoteClientConfig builds the per-hop SSH client config.
-func remoteClientConfig(r *RemoteSSH) (*ssh.ClientConfig, error) {
+//
+// auth, when non-nil, is offered keyboard-interactive. It is passed in rather than
+// stored on RemoteSSH because a callback cannot travel through a config file: the
+// profile says what the credential IS, and the callback is what answers a question
+// the profile could not predict.
+func remoteClientConfig(r *RemoteSSH, auth sshclient.KeyboardInteractive) (*ssh.ClientConfig, error) {
 	return sshclient.BuildClientConfig(sshclient.DialAuth{
-		User:              strings.TrimSpace(r.User),
-		Password:          r.Password,
-		PrivateKey:        r.PrivateKey,
-		KeyPassphrase:     r.KeyPassphrase,
-		TrustUnknownHost:  r.TrustUnknownHost,
-		KnownHostsContent: r.KnownHosts,
-		DialTimeout:       remoteDialTimeout(r),
+		User:                strings.TrimSpace(r.User),
+		Password:            r.Password,
+		PrivateKey:          r.PrivateKey,
+		KeyPassphrase:       r.KeyPassphrase,
+		TrustUnknownHost:    r.TrustUnknownHost,
+		KnownHostsContent:   r.KnownHosts,
+		DialTimeout:         remoteDialTimeout(r),
+		KeyboardInteractive: auth,
 	})
 }
 
@@ -114,7 +133,7 @@ func remoteClientConfig(r *RemoteSSH) (*ssh.ClientConfig, error) {
 //
 // Host, port and user are printed because they are the three fields a hand-edited
 // config.toml gets wrong, and every one of them is visible in `ls host` anyway.
-func authSummary(r *RemoteSSH) string {
+func authSummary(r *RemoteSSH, interactive bool) string {
 	if r == nil {
 		return ""
 	}
@@ -137,8 +156,15 @@ func authSummary(r *RemoteSSH) string {
 	if r.TrustUnknownHost {
 		verify = "not verified (`trust_unknown_host = true`)"
 	}
-	return fmt.Sprintf("tried user %q at %s with password %s, private_key %s, host key %s",
-		user, remoteDialAddr(r), pw, key, verify)
+	// The interactive line answers the question this summary exists for: a host
+	// that offers ONLY keyboard-interactive fails every password attempt, and
+	// without this word the caller reads that as "wrong password".
+	ki := "not offered"
+	if interactive {
+		ki = "offered (keyboard-interactive: a question asked during the handshake)"
+	}
+	return fmt.Sprintf("tried user %q at %s with password %s, private_key %s, keyboard-interactive %s, host key %s",
+		user, remoteDialAddr(r), pw, key, ki, verify)
 }
 
 // buildChainClient establishes the SSH client for r, recursing through r.Jump
@@ -158,9 +184,9 @@ func authSummary(r *RemoteSSH) string {
 // r.Proxy (socks5) only applies at the chain root (the deepest hop, dialed directly);
 // non-root hops get their connection from the parent bastion's Dial, so their
 // Proxy is ignored.
-func buildChainClient(ctx context.Context, r *RemoteSSH) (*ssh.Client, []io.Closer, error) {
+func buildChainClient(ctx context.Context, r *RemoteSSH, auth sshclient.KeyboardInteractive) (*ssh.Client, []io.Closer, error) {
 	addr := remoteDialAddr(r)
-	cfg, err := remoteClientConfig(r)
+	cfg, err := remoteClientConfig(r, auth)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -172,12 +198,15 @@ func buildChainClient(ctx context.Context, r *RemoteSSH) (*ssh.Client, []io.Clos
 		}
 		client, err := sshclient.Handshake(ctx, conn, addr, cfg)
 		if err != nil {
-			return nil, nil, fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r))
+			return nil, nil, fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r, auth != nil))
 		}
 		return client, nil, nil
 	}
 
-	bastion, subClosers, err := buildChainClient(ctx, r.Jump)
+	// THE BASTION DOES NOT GET THE CALLBACK. A challenge belongs to the host the
+	// person is authenticating TO; answering a bastion's prompt with the target's
+	// code is a credential sent to the wrong machine.
+	bastion, subClosers, err := buildChainClient(ctx, r.Jump, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -191,7 +220,7 @@ func buildChainClient(ctx context.Context, r *RemoteSSH) (*ssh.Client, []io.Clos
 	if err != nil {
 		bastion.Close()
 		sshclient.DrainClosers(subClosers)
-		return nil, nil, fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r))
+		return nil, nil, fmt.Errorf("ssh handshake %s: %w (%s)", addr, err, authSummary(r, auth != nil))
 	}
 	closers := append(subClosers, io.Closer(bastion))
 	return client, closers, nil

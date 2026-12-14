@@ -65,7 +65,7 @@ type Server struct {
 	// uiNotify delivers a user-facing notification to the Web UI (the notify_user
 	// tool). Set by main to webui.Handler.BroadcastUINotify so this package stays
 	// decoupled from webui. Returns the number of open tabs that received it.
-	uiNotify func(level, title, message, sessionID string, durationSec int) int
+	uiNotify func(level, title, message, sessionID string, durationSec int, show, quiet bool) int
 
 	// connections tracks the MCP clients currently attached (see connections.go).
 	// It is fed by the mcp package's session hooks, which is the only place a
@@ -205,7 +205,7 @@ type Option func(*Server)
 //
 // It is a setter rather than a construction option because webui imports this
 // package, so this package cannot name its type: main hands over the function.
-func (s *Server) SetUINotifier(fn func(level, title, message, sessionID string, durationSec int) int) {
+func (s *Server) SetUINotifier(fn func(level, title, message, sessionID string, durationSec int, show, quiet bool) int) {
 	s.uiNotify = fn
 }
 

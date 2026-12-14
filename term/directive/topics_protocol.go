@@ -18,11 +18,15 @@ statement each one belongs to.
 
 CODES
   200  bytes, or a document.
-  202  ACCEPTED, NOT FINISHED: a task was started (Task: <id>) or a call is held for
-       review (a JSON body with review_pending). Both are successes with a next step.
-  204  NO CONTENT, and it means three different things: nothing new arrived (read), the
-       command is still running (Still-Running: true), or the window was 0 and the
-       object was named only. Never "it failed".
+  202  ACCEPTED, NOT FINISHED. Three things answer it and each names its own next
+       step in the body: a task was started (Task: <id>); a call is held for review
+       (review_pending); or a session is parked on a keyboard-interactive question
+       (status awaiting_auth plus a challenge) — that one is answered with ` + "`auth`" + `.
+  204  NO CONTENT, and it means four different things: nothing new arrived (read), the
+       command is still running (Still-Running: true), the window was 0 and the object
+       was named only, or a session parked on an auth question has no bytes to give yet.
+       Never "it failed" — a dead session answers 200 carrying Status: exited or error,
+       not 204, so read Status whenever you need to know which of the four it is.
   206  PARTIAL: Content-Range says which bytes or lines this slot carries; the rest is
        still in the log, and read/span continues from there. A GENERATED reply (a help
        page, a listing, a tool table) is the exception: it is assembled on demand and has
@@ -30,8 +34,11 @@ CODES
        — re-issue with a bigger bytes_limit/lines_limit. Its Content-Range carries the
        'bytes */N' form, which says only how big the whole reply was: N is the whole size,
        nothing is parked for you, and that is also what a zero-byte window answers (204).
-  400  the cmd was refused, and THE WHOLE BATCH DID NOT RUN — not even the statements
-       before the bad one, because parsing precedes execution.
+  400  a statement was refused. WHICH ONE MATTERS, and the reply says: a PARSE error
+       (an unknown verb, a flag that verb does not have) refuses the whole cmd before
+       anything runs, so the slot is the only one; a statement that parsed and was
+       refused by its own handler carries its own 400 in its own slot, and the
+       statements around it ran normally. Read the slots, not the single code.
   401  the REQUEST was not authenticated — this instance was started with --auth-token
        or --auth-hash, and this is
        the transport speaking, not a directive. Resend with the credential the operator

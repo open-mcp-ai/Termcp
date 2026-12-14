@@ -113,6 +113,12 @@ try {
 
 var SVG_COPY_12 = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="currentColor"><path d="M5 2.5V2a1 1 0 011-1h6a1 1 0 011 1v8a1 1 0 01-1 1h-1v.5a1 1 0 01-1 1H4a1 1 0 01-1-1V4a1 1 0 011-1h1zm1 .5H4v8h6v-8H6zm-1-1V2h6v8h-1V3.5a1 1 0 00-1-1H5z"/></svg>';
 
+/* The reveal-the-value toggle's two glyphs. Shared, because two forms ask the
+   same question — the connection dialog's password field and the
+   keyboard-interactive challenge — and two copies of an icon drift. */
+var SVG_EYE_OPEN = '<svg class="eye-open" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2.5"/></svg>';
+var SVG_EYE_CLOSED = '<svg class="eye-closed" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M6 3.5A6.4 6.4 0 018 3.2C12.5 3.2 15 8 15 8s-1 2-2.8 3.8M10 10a3 3 0 01-4-4M3.5 11.5l-2 2M3 8c0 0 2.5-5 7-5 1 0 2 .4 3 1M14.5 1l-13 13"/></svg>';
+
 /* Approval lock glyphs. Closed = gated, open = ungated: the shape carries the
    state, so the switch reads correctly without colour. */
 var SVG_LOCK_CLOSED = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></svg>';
@@ -418,6 +424,23 @@ function showUiNotify(n) {
   if (isNaN(dur) || dur < 0) dur = 10;
   if (dur > 600) dur = 600;
   var sid = String(n.session_id || '');
+
+  /* --show: bring the session's window out instead of waiting for a click on the
+     toast. It reuses focusSessionWindow, which already covers "no window yet (open
+     it) / minimized (restore) / collapsed (expand) / hidden behind 'hide all'", so a
+     push and a click land in exactly the same place. */
+  if (n.show && sid) {
+    var snap = window._lastSessionsSnapshot || [];
+    var wname = '', dead = false;
+    for (var i = 0; i < snap.length; i++) {
+      if (snap[i] && snap[i].id === sid) { wname = snap[i].name || ''; dead = snap[i].status !== 'running'; break; }
+    }
+    /* noFocus: being shown something is not a reason to take the cursor out of
+       whatever the person is typing in. */
+    focusSessionWindow(wname, sid, null, dead ? { readOnly: true, noFocus: true } : { noFocus: true });
+  }
+  /* --quiet: the window was the whole message, so there is no card to build. */
+  if (n.quiet) return;
 
   var card = document.createElement('div');
   card.className = 'ui-notify-card ntf-' + level;

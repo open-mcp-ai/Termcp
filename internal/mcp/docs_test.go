@@ -321,9 +321,10 @@ func TestNotifyHelpRequiresProactiveHumanAlert(t *testing.T) {
 		"confirmation", "approval",
 		"--sticky",
 		"long task ends or fails",
-		"wait for the person's reply", "no acknowledgement signal",
+		"no acknowledgement signal",
 		// The await rule follows from notification delivery having no acknowledgement.
-		"polling cannot tell you whether anyone has seen it",
+		"cannot\nwait for an answer",
+		"say the ask in your own reply",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("help notify misses %q: "+want, desc)

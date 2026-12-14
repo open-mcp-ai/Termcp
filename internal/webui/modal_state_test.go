@@ -25,13 +25,17 @@ func TestConnectionDialogResetsItsStateOnOpen(t *testing.T) {
 		t.Skip("node not on PATH; cannot exercise the connection dialog")
 	}
 	body := readAssetLF(t, "static/js/conn-form.js")
-	modal := between(t, body, "function openConnModal(", "\ndocument.getElementById('conn-f-auth').onchange")
+	modal := between(t, body, "function openConnModal(", "\n/** The connection dialog's open generation.")
 	// The reset helpers are declared after the dialog they serve; splice them in
 	// so the probe runs them as the page does (same script scope, hoisted).
 	for _, fn := range []string{
 		"function bumpConnModalSeq()",
 		"function connModalSeq()",
 		"function resetConnTestResult()",
+		// The auth checkboxes are built on first open and are what a re-open must
+		// find already there; the real one is spliced in rather than stubbed so the
+		// probe also proves it does not rebuild them (that would reset .checked).
+		"function ensureConnAuthChecks()",
 	} {
 		if !strings.Contains(body, fn) {
 			t.Fatalf("conn-form.js no longer defines %s(); a dialog reopened after a Test keeps the previous verdict on screen", fn)

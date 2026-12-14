@@ -6,9 +6,19 @@ source, `docs/` and the CHANGELOG are written for us. So the description has to 
 **checked against the implementation**, and the cheapest instrument is the reader itself:
 an agent that has nothing but the interface.
 
-This page is the procedure, the report format, and the gate. It runs **before a release
-candidate**, because an rc is the first build people and agents actually use, and because
-an interface claim that is wrong in an rc becomes a habit in the release.
+This page is the procedure, the report format, and the gate. It runs whenever the
+**grammar or the vocabulary moves** — a verb, a flag, a node kind, an argument, a help
+page, a refusal, the guide — and again before a release candidate, because an rc is the
+first build people and agents actually use, and because an interface claim that is wrong
+in an rc becomes a habit in the release.
+
+**THE GATE IS "THE READER STOPPED GETTING IT WRONG", NOT "A PASS WAS RUN".** One round
+reports; the `wrong` findings are fixed; the round runs again on the fixed build. A
+grammar change is not done until a fresh agent uses the new spelling without being misled
+by it, and the coverage table has no `unknown` — a module the reader neither claimed nor
+asked about is a capability that does not exist as far as an agent is concerned. The cost
+is several rounds of a subagent; the cost of skipping it is a term or a refusal that
+becomes a habit in the release.
 
 ## Why a reader and not a diff
 
@@ -85,12 +95,14 @@ it expected instead.
 
 ## The gate
 
-Before tagging `vX.Y.Z-rc.N`:
+The gate, in two sizes. **A grammar or vocabulary change** (a verb, a flag, an argument,
+its spelling, a refusal that names one) needs the pass on the working build, with every
+`wrong` finding fixed and the round re-run. **Before tagging `vX.Y.Z-rc.N`** it needs the
+same pass on that exact build, plus:
 
 - `go test ./...` green (the interface tests are part of it: `topics_test.go`,
   `answer_shapes_test.go`, `help_ui_drift_test.go`, the schema budget tests)
-- a dogfood pass on that exact build, with its coverage table pasted into the release PR
-  description or the rc's issue
+- the coverage table pasted into the release PR description or the rc's issue
 - every `wrong` finding fixed in the same branch; every `missing` finding either fixed or
   listed in the PR as deferred with the sentence it needs
 

@@ -5,8 +5,15 @@ type SessionStatus string
 
 const (
 	SessionRunning SessionStatus = "running"
-	SessionExited  SessionStatus = "exited"
-	SessionError   SessionStatus = "error"
+	// SessionAwaitingAuth is a session whose SSH handshake is still waiting for an
+	// answer to a keyboard-interactive question. It exists only for a connect to a
+	// profile that declares `keyboard_interactive`; every other session is running
+	// or gone.
+	// It is a LIVE state — the connection exists, the id is addressable, and the
+	// same id becomes running when the answer lands.
+	SessionAwaitingAuth SessionStatus = "awaiting_auth"
+	SessionExited       SessionStatus = "exited"
+	SessionError        SessionStatus = "error"
 )
 
 // LessShellCreationOrder reports whether a precedes b in creation order: by

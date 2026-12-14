@@ -168,11 +168,27 @@ var ops = []Op{
 		// `connect h --mode nonsense` answered 200 and `--mode pty --argv echo hi`
 		// answered with a pipe — the two ways a flag can lie at once. Removing it makes
 		// the refusal name the flag instead of the caller guessing (issue #143).
-		Flags:     []string{"name", "argv", "rows:number", "cols:number", "size:geometry", "on-exit:enum=keep,close"},
+		Flags:     []string{"name", "argv", "rows:number", "cols:number", "size:geometry", "on-exit:enum=keep,close", "answer"},
 		RestValue: []string{"argv"},
 		MaxArgs:   1,
-		Usage:     "connect <host> [--argv <command>] [--on-exit keep|close] [--name …]",
-		Detail:    connectDetail},
+		// THE SOURCE END OF `connect … | notify …`, and it names its counterpart: the
+		// session this verb makes is the one the right end can announce. A `|` here is
+		// therefore an operator — except when --argv is written, because that flag owns
+		// the rest of the line and a `|` in it is the REMOTE shell's.
+		PipeEnd: "source:notify",
+		Usage:   "connect <host> [--argv <command>] [--on-exit keep|close] [--name …] [--answer $1]   |   connect <host> [flags] | notify <body>",
+		Detail:  connectDetail},
+	// `auth` IS THE SECOND HALF OF A KEYBOARD-INTERACTIVE CONNECT, and it is a verb of
+	// its own because the answer arrives LATER — the question is asked during a
+	// handshake that is already parked, so there is no call left to put the answer in.
+	{Name: "auth", Kind: KindFlags, Target: true, TargetKind: TargetSession, NoPositional: true,
+		// THE ANSWER IS A FLAG, NOT A POSITIONAL WORD. It is a credential, and the way
+		// a credential avoids the server log is `secrets` + `$NAME` substitution into a
+		// FLAG value; a positional word would work the same way syntactically and read
+		// like something safe to type literally, which is the one thing it is not.
+		Flags:  []string{"answer"},
+		Usage:  "auth <session> --answer $1",
+		Detail: authDetail},
 	{Name: "open", Core: true, Kind: KindFlags, Target: true, TargetKind: TargetSession,
 		// "ext" IS A KIND WITHOUT A TARGET. `open ext <name>` names the extension in
 		// the key position — there is no session to name, because the reconciler owns
@@ -285,9 +301,9 @@ var ops = []Op{
 
 	{Name: "read", Core: true, Kind: KindFlags, Target: true, NoPositional: true,
 		Kinds: []string{"file", "cdp", "mcp", "jrpc"},
-		// The left end of the ONE pipeline this language has. Declared here rather
-		// than hardcoded in the parser so the refusal can describe the vocabulary it
-		// is refusing in (see Grammar.PipePair).
+		// The left end of the COPY pair, declared by side alone (see Op.PipeEnd).
+		// Declared here rather than hardcoded in the parser so the refusal can describe
+		// the vocabulary it is refusing in (see Grammar.PipePair).
 		PipeEnd: "source",
 		Flags: []string{"cursor:number", "reader:number", "since:number", "at:number", "offset:number", "bytes:number",
 			"from-line:number", "tail:number", "stream:enum=o,e,all", "raw", "lines", "grep", "grep-limit:number",
@@ -312,8 +328,8 @@ var ops = []Op{
 	// the two legitimate forms. The dispatcher tells them apart by Kind.
 	{Name: "write", Kind: KindFlags, Target: true,
 		Kinds: []string{"file"},
-		// The right end: `read … | write …` is a copy, and it is the only pairing
-		// either side accepts.
+		// The right end of the copy pair: `read … | write …` moves bytes, and no other
+		// left end pairs with it.
 		PipeEnd: "sink",
 		// --size is the truncate target. It was missing, so `--op truncate` could not be
 		// satisfied by any spelling: the handler requires remote_path and size, and the
@@ -369,12 +385,12 @@ var ops = []Op{
 		// fifteen of them and the replacement is one word for all fifteen, so a wall of
 		// "use --template instead" lines would bury the one thing to learn.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
-			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
+			"keyboard-interactive", "trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
 			"source", "target", "link-path", "mode", "op",
 			"template", "values:json=object"},
-		Valueless: []string{"trust-unknown-host", "default-approval"},
+		Valueless: []string{"keyboard-interactive", "trust-unknown-host", "default-approval"},
 		RestValue: nil,
 		Usage:     "create host|ext|alias <name> [flags]   |   create <session> file <path> [--target <path-it-points-at> [--op link]]",
 		Detail:    createDetail + "\n\n" + hostFileFormat}, {Name: "edit", Kind: KindFlags, Target: true,
@@ -385,11 +401,11 @@ var ops = []Op{
 		// is `apply ext <name>` now: a flag that has to refuse every other flag is saying it
 		// belongs to a verb of its own.
 		Flags: []string{"name", "host", "user", "port", "password", "private-key", "key-passphrase",
-			"trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
+			"keyboard-interactive", "trust-unknown-host", "known-hosts", "dial-timeout-seconds", "proxy", "description",
 			"default-shell", "default-mode", "default-approval",
 			"jump-host", "jump-user", "jump-port", "jump-password", "jump-private-key", "jump-key-passphrase",
 			"target", "template", "values:json=object", "old-text", "new-text"},
-		Valueless: []string{"trust-unknown-host", "default-approval"},
+		Valueless: []string{"keyboard-interactive", "trust-unknown-host", "default-approval"},
 		RestValue: nil,
 		Usage:     "edit host|ext|alias <name> [flags]",
 		Detail:    editDetail},
@@ -414,9 +430,13 @@ var ops = []Op{
 
 	// --- no resource ---
 
-	{Name: "notify", Kind: KindPayload, Flags: []string{"level", "sticky", "on", "title", "for"}, Valueless: []string{"sticky"},
-		Usage:  "notify [--level info|success|warn|error] [--sticky] [--on <session>] [--title T] <body>",
-		Detail: notifyDetail},
+	{Name: "notify", Kind: KindPayload, Flags: []string{"level", "sticky", "on", "title", "for", "show", "quiet"}, Valueless: []string{"sticky", "show", "quiet"},
+		// THE SINK END OF `connect … | notify …`: `connect prod | notify "up"` starts
+		// the session and announces THAT session, so --on is taken from the left half
+		// rather than guessed or left empty.
+		PipeEnd: "sink:connect",
+		Usage:   "notify [--level info|success|warn|error] [--sticky] [--for N] [--on <session>] [--show [--quiet]] [--title T] <body>",
+		Detail:  notifyDetail},
 	{Name: "help", Core: true, Kind: KindFlags,
 		// --all asks for the page instead of the summary. The summary is what a
 		// caller wants most of the time (which flag does what), and the page is what
@@ -537,11 +557,13 @@ Typed-By: api header for the window they just returned.`
 const notifyDetail = `Toasts + a system notification on every open Web UI page; --on highlights that
 session's card. Call it BEFORE asking the human for anything — password, sudo,
 MFA, passphrase, confirmation, approval, a choice, interactive input — and when
-a long task ends or fails. Blocking asks: --level warn|error --sticky. Once you
-have asked, wait for the person's reply: a toast has no acknowledgement signal, so
-polling cannot tell you whether anyone has seen it. A reply with no open page was
-delivered to nobody, so say the ask in your own reply too. Defaults: --level
-info; the toast lasts 10 seconds unless --sticky.
+a long task ends or fails. Blocking asks: --level warn|error --sticky. You cannot
+wait for an answer: a toast has no acknowledgement signal, so neither this call nor a
+poll can tell you whether anyone has seen it. Instead say the ask in your own reply
+too — that is the half that reaches a person who is not looking at the page — and then
+check the thing you asked about (the session, the file, the queue) for the change.
+A reply with no open page was delivered to nobody. Defaults: --level info; the toast
+lasts 10 seconds unless --sticky.
 
 PUT THE ACTION IN --title. The OS notification layer collapses long text: only the
 first line or so is shown, and several notifications from the same app fold into
@@ -557,7 +579,37 @@ say it in your own reply too, which reaches the human wherever they are.
 
 --for N is the toast's lifetime in seconds; --sticky overrides it to "until
 dismissed". A sticky toast is the right choice for a blocking ask: it stays on the
-page until it is dealt with, rather than timing out while the human is away.`
+page until it is dealt with, rather than timing out while the human is away.
+
+BRINGING THE PERSON TO THE SESSION. A toast says something happened; it does not
+show the thing it is about. When the human has to LOOK at one session — type a
+verification code, answer a prompt on that terminal, watch a stuck program —
+--show is the difference:
+
+  notify --on 70ab --show "type the code"      toast + that session's window, restored
+  notify --on 70ab --show --quiet              only the window; no toast
+
+--show restores a minimized window, expands a collapsed one, clears "hide all", and
+opens one if the session has none. It does NOT take the keyboard focus: a push that
+moved the cursor out of whatever the person was typing in would be a bug, not a
+feature. --on is required (a window is a thing you point at); --quiet without --show
+is refused, because it would deliver nothing at all.
+
+TOLD ABOUT THE SESSION YOU JUST STARTED. connect <host> | notify … runs this verb with
+--on already filled in from the left half, so the one call both starts the session and
+pulls the person to it:
+
+  connect prod --name web | notify --show "web is up"
+
+THAT HOLDS FOR A PARKED HANDSHAKE TOO, and it is the case where it matters most: a host
+that asks a keyboard-interactive question has no channel yet, but it DOES have an id, and
+the pair fills --on from that id. The reply carries both halves — the question first, then
+the delivered count — so a caller that reads only the count still cannot mistake a park
+for a session. What the person is pulled to is the window holding the question.
+
+Everything above still applies to that right half, including --show/--quiet. Write
+notify --on <session> … on its own when the session already exists; --on is refused
+beside a |, because the left half IS the session.`
 
 // readDetail states the defaults because "read" without a selector is the
 // common call: whether that means "new bytes" or "everything" decides what the
@@ -665,7 +717,7 @@ hold a position, the default read answered with the TAIL of the history — the 
 bytes on every call, offsets that never advanced — which reads exactly like the
 live answer and is a different question. --offset 0 is the full replay, and --tail N is still a tail.
 
-A PIPELINE IS A COPY, AND IT IS THE ONLY PIPELINE IN THIS LANGUAGE.
+A PIPELINE IS A COPY, AND THE COPY IS THE ONE PIPELINE THAT MOVES BYTES HERE.
 
   read a1f3:1 --cursor 0 | write b2c4 file /tmp/log
 
@@ -703,10 +755,11 @@ link's time, not in milliseconds, and a call that waited for it would be killed
 partway by whatever watchdog is in front of you. get task <id> waits, and
 reports progress while it runs.
 
-THE PIPE IS ONE PAIR, NOT AN OPERATOR. read | write connects two termcp file streams,
-and that is the only "|" this language has: cmd1 | cmd2 is refused — not run, not
-guessed at — because "|" one layer down belongs to the remote shell, and one character
-cannot mean two things.
+THE PIPE IS A PAIR, NOT AN OPERATOR. read | write connects two termcp file streams —
+the copy — and the only other pairing this language has is connect | notify, which starts
+a session and tells the person about it (see help connect). Everything else is refused —
+not run, not guessed at: cmd1 | cmd2 is not a pipe here, because "|" one layer down
+belongs to the remote shell, and one character cannot mean two things.
 
 A SHELL PIPELINE IS WRITTEN INSIDE A PAYLOAD, where "|" is the shell's:
 
@@ -714,8 +767,8 @@ A SHELL PIPELINE IS WRITTEN INSIDE A PAYLOAD, where "|" is the shell's:
   cmd: "run h:1 $1"    args: ["grep -rn TODO . | head -20"]
 
 Outside a payload (grep x | head written directly in cmd) there is nothing to pipe:
-grep and head are not directives, and the refusal names the read | write pair so the
-caller learns it rather than guessing a third spelling.
+grep and head are not directives, and the refusal names the pairs this language has so
+the caller learns them rather than guessing a third spelling.
 
 --grep RE FILTERS BEFORE THE WINDOW, AND THE DIFFERENCE MATTERS. The pattern runs
 over this daemon's own transcript — the command already finished, its bytes are
@@ -1118,7 +1171,9 @@ the statement rather than the line:
   run h:1 $1 &                       run this concurrently
   run h:1 $1 ; ls host               this directive, then another
   run h:1 $1 && run h:1 $2           two directives with a condition between
-  run h:1 $1 | write h:2 file /p     a pipeline: copy the bytes there instead
+  run h:1 $1 | write h:2 file /p     REFUSED: a payload verb owns the rest of the line,
+                                     so the "|" here is the shell's and write would be
+                                     a remote program. Use read h:1 | write h:2 file /p.
 
 A shell-level &, | or > is the shell's, so it goes in the VALUE:
 args: ["make -j8 > /tmp/build.log 2>&1 &"].
@@ -1254,27 +1309,140 @@ which is why it cannot be confused with one: the two words name different steps.
 
 ` + jrpcDetail + "\n"
 
+// authDetail is the page for the verb that exists because a question can be asked
+// in the MIDDLE of a handshake — which is the one moment a caller cannot be holding
+// the answer in a flag it already passed.
+const authDetail = `Answer the keyboard-interactive question a pending connect is parked on.
+
+  auth 70ab --answer $CODE     the code the host asked for, from ` + "`secrets`" + `
+
+THE HOST DECLARES WHETHER IT ASKS, in its profile: ` + "`keyboard_interactive = true`" + `.
+That is a METHOD beside ` + "`password`" + ` and ` + "`private_key`" + `, not a substitute for one —
+a profile may name any combination of the three, in the order the client tries them
+(private_key, then password, then keyboard-interactive — the same order ssh(1) uses, so
+a host that would take either never sees the secret), and at least one is required. A
+connect to such a host answers 202 with the question when the handshake reaches it —
+not always: a profile that also has a working key or password is let in before the
+question, and that connect is an ordinary 200. Nothing can be read or run on a parked
+session until it is answered, because its channel does not exist yet. The id in that
+reply is the id this verb takes, and it is the SAME id that becomes running — nothing
+is re-created.
+
+  connect prod                      202: what this host wants to know
+  get 70ab                          the same question, while it is still open
+  auth 70ab --answer $CODE          the answer, from ` + "`secrets`" + `
+  auth 70ab --answer $CODE          ...a second round, if the host asks again
+
+THE QUESTION IS READABLE AGAIN, on purpose: ` + "`get <session>`" + ` on a parked session prints
+challenge_round, challenge_name, challenge_instruction, answer_with, and one line per
+prompt: question_1, question_2 … ([masked] when the host hides what is typed, [visible]
+when it does not). The answer_with line is the exact call, with the id filled in. A 202 that arrived in a turn you no longer have is not a
+question you have to throw away with ` + "`close`" + `.
+
+THE ANSWER COMES FROM A PERSON, and this verb cannot ask one. It is a code from an
+authenticator app or a phrase in somebody's head, so the loop is: read the question out
+of the 202, put the ask to the human with ` + "`notify`" + ` AND in your own reply, then call this
+verb with what they give you. Both halves are needed: ` + "`notify`" + ` is what reaches a person
+who is not reading your reply, and it has NO acknowledgement — see ` + "`help notify`" + ` — so
+waiting on it would be waiting for a signal that does not exist. Those two are what
+reaches a person — and the parked session's own window shows them the question with a
+box to type it into, so they can also answer it there. Either way the code is theirs:
+this verb needs the value, whichever way they choose to hand it over. A
+` + "`connect … | notify …`" + ` pair IS usable here: the left half answers 202 with no channel,
+but it does have an id, and the pair points its notify at that id — so the question and
+the toast arrive in one call. What still takes a second call is the ANSWER.
+
+PUT THE ANSWER IN ` + "`secrets`" + `. A value typed into the command line is recorded verbatim in
+the server log; ` + "`secrets: {\"CODE\": \"123456\"}`" + ` logs the name and never the value, and the reply
+echoes ` + "`$CODE`" + ` rather than the answer. The key is a NAME, never a position: ` + "`$1`" + ` is the
+array form of ` + "`args`" + `, and a digit-only key in ` + "`secrets`" + ` is refused.
+
+WHAT COMES BACK. 200 with the handle when the answer was accepted — the session is running
+and its channel exists. 202 with the question again when the host asks again. 400 when
+nothing is waiting (already answered, or this session never asked). 500 connection_failed
+when the host rejected the answer and dropped the connection: read its body, which names
+the host's reason, and judge it as "the answer did not open it" rather than as a fault on
+this side. ` + "`Idempotent: no`" + ` on that reply says a retry is a second attempt at the host.
+
+A REJECTED ANSWER IS NOT A SEPARATE CASE. Whether a wrong code gets another question is
+the SERVER's decision, not this verb's: most sshd configurations re-ask, and then the
+second round arrives as an ordinary 202; a host that gives one attempt instead drops the
+connection, and that arrives as the handshake failing. Read both as "the answer did not
+open it" — there is no third status that means "wrong code", because SSH has none.
+
+A PENDING CONNECT DOES NOT WAIT FOREVER. An unanswered round is abandoned after 120s and
+the session turns ` + "`error`" + `; ` + "`close <session>`" + ` cancels it at once and releases the
+half-open connection.`
+
 const connectDetail = `Start a session: one SSH link to a host.
 
 TWO WAYS IN, AND THE CHOICE CHANGES WHAT YOU GET. ` + "`connect`" + ` is the live link: a channel
 to type into now, read now, and read again later. When the job is ONE non-interactive
 command, ` + "`run use:<host> $1`" + ` answers with its output and exit code in a single call and
-leaves no session behind — use it when the command line is the whole job, and connect when
-the job is interactive, long, or worth reading twice.
+leaves you no session to look after (the pooled one it used is not yours and is reaped
+when idle) — use it when the command line is the whole job, and connect when the job is
+interactive, long, or worth reading twice.
 
 EVERY CALL IS A NEW LINK. There is no "reuse if one is running" rule, because that
 rule would make the result of a call depend on state the caller cannot see — two
 calls would sometimes give one link and sometimes two. Calling connect twice gives
 two sessions, always.
 
-  connect prod                    a session, ready for open
-  connect prod --argv htop        ...with a first channel already running it
+  connect prod                    a session whose channel :1 is an interactive shell
+  connect prod --argv htop        ...and :1 runs that program instead of the shell
   connect prod --name web         ...giving the session a name you can address it by
+  connect prod --answer $CODE     ...and the host asks a question this code answers
 
-A SESSION IS ADDRESSED BY ID, NAME, OR PREFIX: its full 12-character id, the --name
-it was connected with (run web:1), or any unique prefix of at least four characters
-(get 70ab, ls 70ab). Ambiguous names and prefixes are refused with the matching ids
-rather than guessed, because guessing puts the next close on someone else's session.
+A HOST THAT AUTHENTICATES BY ASKING. Some targets — a two-factor host, a JumpServer —
+offer keyboard-interactive: the question arrives DURING the handshake, so no call made
+before it can carry the answer. The profile declares the method
+(` + "`keyboard_interactive = true`" + `), and a connect to that host that gets as far as
+the question answers 202 with it:
+
+  connect prod                     202 + the question; answer it with ` + "`auth`" + `
+  connect prod --answer $1         the same thing in one call, when you hold the answer
+
+That session is addressable immediately and has NO channel until the question is
+answered: ` + "`auth prod --answer $1`" + ` (value from ` + "`secrets`" + `) is what finishes it.
+` + "`--answer`" + ` covers ONE round; a host that asks twice needs ` + "`auth`" + ` for the second.
+
+A 202 IS NOT GUARANTEED. The profile declares a METHOD, not an outcome: the client
+tries private_key, then password, then keyboard-interactive, so a host that accepts a
+key or a password never asks anything and the connect is an ordinary 200 — the
+` + "`--answer`" + ` you passed simply goes unused. On a profile that does NOT declare the
+method, ` + "`--answer`" + ` is refused by name, because there is nothing it could answer.
+
+A SESSION IS ADDRESSED BY ID, NAME, OR PREFIX: its full 12-character id, a display
+name, or any unique prefix of at least four characters (get 70ab, ls 70ab). The display
+name is the --name you passed, and without one it is the PROFILE's name — so three
+sessions connected from ` + "`prod`" + ` are all called ` + "`prod`" + `, and the name only addresses one
+of them while there is just one. Ambiguous names and prefixes are refused with the matching
+ids rather than guessed, because guessing puts the next close on someone else's session.
+
+START IT AND PULL THE PERSON TO IT, IN ONE LINE. ` + "`|`" + ` pairs connect with notify, and the
+session this call just made is the one the person is told about — the id it returns is
+not something you have to carry into a second call:
+
+  connect prod --name web | notify --show "web is up"
+  connect prod --name web | notify --level warn --show "type the code"
+
+The right half is an ordinary notify: --level, --title, --sticky, --for, --show and
+--quiet mean there what they mean there. --on is the one flag that has no place, because
+the left half IS that session — write ` + "`connect prod; notify --on <session> …`" + ` if you
+want to name it yourself. --show is what brings the window forward; without it the toast
+only says something happened.
+
+TWO THINGS THIS PAIRING DOES NOT DO, and neither is a surprise. ` + "`--argv`" + ` owns the rest of
+the line, so a ` + "`|`" + ` written beside it is not a pair — but it is not the shell's either:
+` + "`--argv`" + ` takes ONE program and its arguments, and a value that is a command line
+(` + "`--argv ls | wc -l`" + `) is refused by name rather than run. A shell pipeline belongs in a
+payload value, where it is the shell's: ` + "`run <channel> $1`" + ` with args ["ls | wc -l"].
+And when the handshake parks on a question (the host declares ` + "`keyboard_interactive`" + `),
+the notify half does not run either: the left half answers 202 with no channel, and this
+pairing only knows how to point at a channel. The session IS addressable, so the two
+statements work — ` + "`connect prod`" + `, read the id out of the 202, then
+` + "`notify --on <that id> --show \"type the code\"`" + ` — and that is the notify shape worth
+sending here: the person has to see the question before they can answer it.
 
 The host must already be configured: ls host lists them, create host adds one.`
 
@@ -1285,7 +1453,6 @@ const lsDetail = `List a node of the resource tree.
   ls ext                capability already configured here
   ls a1f3               a session's channels, each with its mode
   ls a1f3 forward       its tunnels
-  ls a1f3 file /var/log a directory on it
   ls a1f3 cdp           the browser connections on that session
   ls a1f3 cdp:1         the tabs inside one, and which are attached
 
@@ -1307,12 +1474,18 @@ address column holds an address, and an address may itself contain a space
 wrong and sometimes cuts a handle in half. The shape was already right; only the
 rendering stood between the caller and it.
 
-THE COLUMNS ARE NAME, STATE, MODE, ADDRESS, AGE and NOTES, and a row carries the ones its
-node has: a session has no mode, and a channel has no note unless something happened to it.
-A dash is a fact rather than a blank: it means there is nothing of that kind to report. On ` + "`ls ext`" + ` an extension that is not
-mounted has no address, so its column is a dash and its next call is ` + "`open ext <name>`" + ` —
-the row that does carry an address is the one ` + "`call`" + `, ` + "`get … tools`" + ` and the extension's
-own tool form accept verbatim.
+THE COLUMNS ARE TAB-SEPARATED, AND THEY ARE NOT THE SAME ON EVERY KIND OF ROW — there
+is no header line, so read them from the shape:
+  session row   id, state, profile, age
+  channel row   handle, state, mode, name, age
+  host row      name, kind, where it goes
+  ext row       name, state, address (or a dash), notes
+A session row can carry a FIFTH field, a note: ` + "`(no live channel; `open` still works)`" + `
+is what a pooled ` + "`use:<host>`" + ` container shows once its commands have exited.
+A dash is a fact rather than a blank: it means there is nothing of that kind to report.
+On ` + "`ls ext`" + ` an extension that is not mounted has no address, so its column is a dash
+and its next call is ` + "`open ext <name>`" + ` — the row that does carry an address is the one
+` + "`call`" + `, ` + "`get … tools`" + ` and the extension's own tool form accept verbatim.
 
 --all MEANS "THE WHOLE COLLECTION, OR THE WHOLE PAGE", and which one it is belongs to the
 verb:
@@ -2494,16 +2667,25 @@ not something this directive runs. profile --action export is refused.
 --source is the copy source name (copy only); every other action ignores it.
 
 The connection fields, all optional except --name:
-  --host --user --port --password --private-key --key-passphrase
+  --host --user --port --password --private-key --key-passphrase --keyboard-interactive
   --known-hosts --trust-unknown-host --dial-timeout-seconds --proxy --description
   --default-shell --default-mode --default-approval
 
-A bastion is described by --jump-host with --jump-user / --jump-port; deeper hops
-are NOT expressible as flags (a second bastion only exists in the file shape
-below, nested).
+AUTH IS A LIST, NOT A CHOICE. password, private_key and keyboard-interactive are three
+methods, tried in this order: private_key, then password, then keyboard-interactive —
+the order ssh(1) uses, so a host that would take either never sees the secret. A
+profile may set any combination of them and must set at least one.
+keyboard_interactive means the host asks something during the handshake (a one-time
+code), which is what puts a connect to it at 202 — answer with
+` + "`auth`" + `. A BASTION IS NEVER ASKED: the question is answered for the host a hop
+forwards to, and a jump accepts only password or private_key (there is no
+--jump-keyboard-interactive, on purpose: the callback belongs to the host at the far
+end).
 
-The action can also be the first bare word: profile create …, or
-profile --action create …; both are the same.
+A bastion is described by --jump-host with --jump-user / --jump-port / --jump-password /
+--jump-private-key / --jump-key-passphrase / --jump-known-hosts / --jump-trust-unknown-host /
+--jump-proxy / --jump-dial-timeout-seconds; deeper hops are NOT expressible as flags (a
+second bastion only exists in the file shape below, nested).
 
 --trust-unknown-host and --default-approval take no value. A password or key set
 here is write-only: it is never echoed back by list or get.
@@ -2525,7 +2707,9 @@ const hostFileFormat = `host file format (the batch import/export shape):
   kind = "remote"
   host = "10.0.0.5"
   user = "deploy"
-  password = "…"                # or private_key = "…"
+  password = "…"                # any COMBINATION of these three; at least one
+  # private_key = "/home/deploy/.ssh/id_ed25519"
+  # keyboard_interactive = true
   # optional: port, key_passphrase, trust_unknown_host, known_hosts,
   #           dial_timeout_seconds, proxy, description,
   #           default_shell, default_mode, default_approval

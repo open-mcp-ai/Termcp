@@ -1221,7 +1221,7 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 			if _, known := g.Lookup(word); !known {
 				return Statement{}, false, &Error{
 					Op:    left.Op,
-					Msg:   pipeRuleMsg(g, word),
+					Msg:   pipeRuleMsg(g, left.Op, word),
 					Usage: pipeUsage(g),
 				}
 			}
@@ -1248,12 +1248,12 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 			"and each side has exactly one stream. Use `|`, and pick the left side's stream with " +
 			"`read … --stream o|e`.")
 	case left.Pipe != nil || right.Pipe != nil || right.Piped:
-		return refuse("a pipeline here has exactly two ends: `read … | write …`. " +
+		return refuse("a pipeline here has exactly two ends: " + pipePairsPhrase(g) + ". " +
 			"Chaining a third is refused rather than run in an order you would have to guess — " +
 			"write the second copy as its own statement.")
 	case !isPipePair(g, left.Op, right.Op):
-		src, sink := g.PipePair()
-		if src == "" || sink == "" {
+		pairs := g.PipePairs()
+		if len(pairs) == 0 {
 			// THIS VOCABULARY HAS NO PIPE AT ALL. An embedder that inherits this
 			// package without a copy operator must not be told about `read | write`:
 			// the hint would name a verb its own `help` does not list (issue #352).
@@ -1261,9 +1261,16 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 				shellPipeAdvice(g) + "\n" +
 				"To sequence two directives, use `;` or `&&`.")
 		}
-		return refuse("`|` connects two termcp directives only as `" + src + " … | " + sink + " …`, which " +
-			"copies bytes from one node to another without them passing through your context; got `" + left.Op +
-			" | " + right.Op + "`.\n" +
+		// THE COPY PAIR KEEPS ITS OWN SENTENCE, because it is the pair the operator is
+		// named for: bytes moving between two nodes without passing through the
+		// caller's context. A pairing declared by name is listed beside it.
+		copyLine := ""
+		if src, sink := g.PipePair(); src != "" && sink != "" {
+			copyLine = "\n`" + src + " … | " + sink + " …` copies bytes from one node to another " +
+				"without them passing through your context."
+		}
+		return refuse("`|` connects two termcp directives only as " + pipePairsPhrase(g) + "; got `" +
+			left.Op + " | " + right.Op + "`." + copyLine + "\n" +
 			"It is NOT a general pipe: `cmd1 | cmd2` is refused rather than run, because `|` one layer down " +
 			"belongs to the remote shell and the same character cannot mean both.\n" +
 			shellPipeAdvice(g) + "\n" +
@@ -1352,12 +1359,17 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	//
 	// A PAYLOAD VERB KEEPS THE PIPE. `run h:1 $1 | wc -l` is the remote shell's
 	// pipeline and the payload already contains it (`bodyEnd` covers the whole binary
-	// command). The same goes for `--argv`, whose whole point is "the rest of the line
-	// is the program's words". So the operator reading applies only to verbs that take
-	// neither, and those are exactly the ones where a discarded right side is a bug.
+	// command). The same goes for a RestValue flag the caller actually wrote, whose
+	// whole point is "the rest of the line is the program's words": `connect h --argv
+	// ls | wc -l` is a remote shell pipeline inside argv.
+	//
+	// BUT A Verb THAT DECLARES A PIPE END IS READ FOR ITS `|` WHEN THE FLAG IS ABSENT.
+	// `connect prod | notify "up"` is the operator, and it used to be a silent drop:
+	// the old guard asked whether the VERB had a RestValue flag, not whether this line
+	// used it, so the right half of the pair went nowhere with err == nil.
 	if bin, isPipe := stmt.Cmd.(*syntax.BinaryCmd); isPipe &&
 		(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) &&
-		!op.hasPayload() && len(op.RestValue) == 0 {
+		!op.hasPayload() && !restValueWritten(src, bin.X.Cmd, op) {
 		return parsePipeline(src, stmt, bin, holes, g)
 	}
 
@@ -1858,34 +1870,92 @@ func hasPipeOperator(stmt *syntax.Stmt) bool {
 	return bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll
 }
 
-// pipeRule is the sentence that says what `|` is here: the pair this vocabulary
+// restValueWritten reports whether the caller actually wrote one of the verb's
+// RestValue flags (`connect h --argv ls | wc -l`). That flag owns the rest of the line,
+// `|` included, so the character is the remote shell's there and the language's
+// everywhere else — the verb cannot decide alone, the line has to say.
+//
+// IT ASKS THE WORDS, not the parsed flags, because it runs before the statement is
+// parsed: the answer decides WHICH reading produces that statement.
+func restValueWritten(src string, cmd syntax.Command, op Op) bool {
+	if len(op.RestValue) == 0 {
+		return false
+	}
+	call := leadCall(cmd)
+	if call == nil {
+		return false
+	}
+	for _, arg := range call.Args {
+		w, ok := literalWord(src, arg)
+		if !ok || !strings.HasPrefix(w, "--") {
+			continue
+		}
+		if key, _ := splitFlag(w); restValueFlag(op, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// pipeRule is the sentence that says what `|` is here: the pairings this vocabulary
 // declares, or the plain statement that it has none.
 func pipeRule(g *Grammar) string {
-	src, sink := g.PipePair()
-	if src == "" || sink == "" {
+	pairs := pipePairsPhrase(g)
+	if pairs == "" {
 		return "This line has a \"|\" in it, and that is not a general pipe: no verb here pipes into " +
 			"another.\n" + shellPipeAdvice(g)
 	}
-	return "This line has a \"|\" in it, and it is not a general pipe: " + src + " | " + sink +
-		" is the only pairing this language has, and cmd1 | cmd2 is refused rather than run.\n" + shellPipeAdvice(g)
+	return "This line has a \"|\" in it, and it is not a general pipe: this language pairs " + pairs +
+		" and nothing else, and cmd1 | cmd2 is refused rather than run.\n" + shellPipeAdvice(g)
 }
 
-// isPipePair reports whether these two verbs are the ends this vocabulary declares
-// for `|`. Both ends must be declared and must match: a language with a source but no
-// sink has no pipeline, and saying otherwise would refuse with a usage line it cannot
-// honour.
+// pipePairsPhrase names every pairing this vocabulary declares, as prose: one pair is
+// "`read … | write …`", two are "`read … | write …` or `connect … | notify …`". The
+// copy pair leads (see Grammar.PipePairs), which is the pair the sentences below explain.
+func pipePairsPhrase(g *Grammar) string {
+	pairs := g.PipePairs()
+	parts := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		parts = append(parts, "`"+p[0]+" … | "+p[1]+" …`")
+	}
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
+}
+
+// isPipePair reports whether these two verbs are one of the pairs this vocabulary
+// declares for `|`. Both ends must be declared and must match: a language with a source
+// but no sink has no pipeline, and saying otherwise would refuse with a usage line it
+// cannot honour.
 func isPipePair(g *Grammar, left, right string) bool {
-	src, sink := g.PipePair()
-	return src != "" && sink != "" && left == src && right == sink
+	for _, p := range g.PipePairs() {
+		if p[0] == left && p[1] == right {
+			return true
+		}
+	}
+	return false
 }
 
-// pipeUsage is the usage line a `|` refusal prints, from the vocabulary.
+// pipeUsage is the usage line a `|` refusal prints, from the vocabulary: the copy pair
+// spelled out with its arguments (that is the shape worth copying), then any other
+// pairing by name.
 func pipeUsage(g *Grammar) string {
 	src, sink := g.PipePair()
 	if src == "" || sink == "" {
 		return ""
 	}
-	return src + " <session> <index> [--stream o|e] | " + sink + " <session> file <path>"
+	usage := src + " <session> <index> [--stream o|e] | " + sink + " <session> file <path>"
+	for _, p := range g.PipePairs() {
+		if p[0] == src && p[1] == sink {
+			continue
+		}
+		usage += "   |   " + p[0] + " … | " + p[1] + " …"
+	}
+	return usage
 }
 
 // shellPipeAdvice says where a shell pipeline belongs, in this vocabulary.
@@ -1905,15 +1975,14 @@ func shellPipeAdvice(g *Grammar) string {
 }
 
 // pipeRuleMsg is the refusal for a right-hand side that is not a verb at all.
-func pipeRuleMsg(g *Grammar, word string) string {
-	src, sink := g.PipePair()
-	if src == "" || sink == "" {
+func pipeRuleMsg(g *Grammar, left, word string) string {
+	pairs := pipePairsPhrase(g)
+	if pairs == "" {
 		return "`" + word + "` is not a directive, and this language has no `|` operator: no verb " +
 			"here pipes into another.\n" + shellPipeAdvice(g)
 	}
-	return "`" + word + "` is not a directive, and the right side of a termcp `|` must be one: " +
-		"`" + src + " … | " + sink + " …` copies bytes from one node to another, and it is the only " +
-		"pipeline this language has — `" + src + " | " + word + "` is not a pipe.\n" +
+	return "`" + word + "` is not a directive, and the right side of a termcp `|` must be one of the " +
+		"verbs this language pairs: " + pairs + " — `" + left + " | " + word + "` is not a pipe.\n" +
 		shellPipeAdvice(g)
 }
 

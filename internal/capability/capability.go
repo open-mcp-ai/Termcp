@@ -333,7 +333,12 @@ const (
 // missing here is unreachable from a restricted session, which is the correct
 // failure direction.
 var toolIDs = map[string]string{
-	"session_start":           "session.start",
+	"session_start": "session.start",
+	// session_auth answers a keyboard-interactive question, which is the second half
+	// of starting that session: the connection exists and cannot be used until the
+	// answer lands. It is session.start rather than a capability of its own because it
+	// grants nothing the start did not already ask for.
+	"session_auth":            "session.start",
 	"session_list":            "session.list",
 	"session_info":            "session.info",
 	"session_terminate":       "session.terminate",

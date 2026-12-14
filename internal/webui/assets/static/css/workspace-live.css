@@ -58,7 +58,11 @@ html[data-workspace-layout="workspace"][data-live-open="false"] .workspace-frame
   background: var(--accent-surface); font: 600 .7rem var(--font-mono);
 }
 #workspace-live #sessdock {
-  display: flex; position: static; z-index: auto; flex: 0 1 auto; min-height: 0; max-height: none;
+  display: flex; position: static; z-index: auto; flex: 0 1 auto; min-height: 0;
+  /* The dock is the page's last row here too, so the home indicator is added to
+     the cap instead of being paid for out of it (see .sessdock in workspace.css).
+     `none` would have let the bar grow into the gesture area. */
+  max-height: calc(42px + env(safe-area-inset-bottom, 0px));
   background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px;
   box-shadow: 0 2px 8px var(--shadow-soft);
 }
@@ -108,7 +112,12 @@ html[data-live-open="false"] #workspace-live #sessdock { display: none; }
   /* Let the two children participate directly in the frame's wrapping row. */
   #workspace-live { display: contents; }
   #workspace-live-toggle { order: 2; max-width: 52%; min-height: 50px; padding-inline: 8px; gap: 5px; }
-  #workspace-live #sessdock { order: 2; flex: 0 0 100%; min-width: 0; max-height: clamp(110px, 36dvh, 300px); }
+  /* Two caps, because the dock is two things here. Closed, it is the tab bar the
+     page has always had: two rows of keys plus the home indicator, the same 70px
+     + inset the shared sheet uses. Open, it is this layout's scrollable panel and
+     may take the taller clamp — still with the inset added, never eaten. */
+  #workspace-live #sessdock { order: 2; flex: 0 0 100%; min-width: 0; max-height: calc(70px + env(safe-area-inset-bottom, 0px)); }
+  html[data-live-open="true"] #workspace-live #sessdock { max-height: calc(clamp(110px, 36dvh, 300px) + env(safe-area-inset-bottom, 0px)); }
   html:not([data-live-open="true"]) #workspace-live #sessdock { display: none; }
 }
 @media (max-width: 480px) {

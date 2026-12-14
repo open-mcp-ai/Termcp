@@ -20,7 +20,7 @@ func TestATruncatedToastSaysItWasTruncated(t *testing.T) {
 	// The message the browser will show is what has to carry the note, so capture it at
 	// the delivery boundary rather than guessing from the reply.
 	var delivered string
-	s.uiNotify = func(level, title, message, sessionID string, durationSec int) int {
+	s.uiNotify = func(level, title, message, sessionID string, durationSec int, show, quiet bool) int {
 		delivered = message
 		return 1
 	}

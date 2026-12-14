@@ -129,11 +129,75 @@ func NewManager(msgMgr *message.Manager, store *storage.Store, internalSSH *sshs
 // must never land on a client another session already holds — the dial below is
 // what guarantees that.
 func (m *Manager) Create(cfg Config) (*Session, error) {
+	// A PROFILE THAT DECLARES keyboard_interactive IS ASKED FOR BY THE PROFILE, and that
+	// is the only place the request can live: the question arrives while nobody is
+	// looking, so "ask me" has to be a property of the host, not of the call that
+	// happened to dial it. Without this a KI-only host fails its handshake for every
+	// caller and the checkbox on the profile would be decoration.
+	//
+	// A caller may still supply its own bridge (the Web UI create route does), and then
+	// that one is used: the caller is not asking any less than the profile.
+	if cfg.InteractiveAuth == nil && cfg.Remote.KeyboardInteractiveWanted() {
+		cfg.InteractiveAuth = NewAuthBridge(0)
+	}
+	// AN INTERACTIVE AUTH IS THE ONE THING THAT MAKES A SESSION PENDING. Every other
+	// connect dials on this stack: it answers with a running session or with an error,
+	// and never with a third state.
+	if cfg.InteractiveAuth != nil {
+		return m.CreatePending(cfg)
+	}
 	s, err := New(m.internalSSH, cfg, m.msgMgr)
 	if err != nil {
 		m.logCreateFailure(cfg, err)
 		return nil, err
 	}
+	m.register(s, cfg)
+	return s, nil
+}
+
+// CreatePending registers a session and dials it in the background, so a host
+// that asks a keyboard-interactive question during the handshake can be answered
+// by somebody who is not the goroutine that called Create.
+//
+// The record is complete the moment this returns — id, name, endpoint, status
+// `awaiting_auth` — and the SAME id becomes `running` when the answer lands. It
+// is not destroyed and replaced, so a caller that stored the id never has to
+// look it up again.
+func (m *Manager) CreatePending(cfg Config) (*Session, error) {
+	// The dial is bound to a context the SESSION owns, not to the caller's
+	// request: the request ends as soon as the question is reported, and a
+	// half-open connection must not be cancelled by that. Closing the session
+	// cancels this, which is what releases the socket the handshake is parked on.
+	ctx, cancel := context.WithCancel(context.Background())
+	cfg.Ctx = ctx
+
+	s := NewPending(cfg, m.msgMgr)
+	m.register(s, cfg)
+	s.AttachCleanup(func() {
+		if b := s.AuthBridge(); b != nil {
+			b.Cancel(nil)
+		}
+		cancel()
+	})
+
+	s.StartDial(m.internalSSH, cfg)
+	go func() {
+		// The outcome is persisted and announced when it lands, not when it is
+		// asked for: an agent that never polls still leaves a correct manifest and a
+		// correct tile behind.
+		if err := s.AwaitDial(context.Background()); err != nil {
+			m.logCreateFailure(cfg, err)
+		}
+		m.persistOne(s.ID)
+		m.notifyListChange()
+	}()
+	return s, nil
+}
+
+// register installs the per-session hooks and publishes the new session. It is
+// shared by both create paths so a pending session is not a second-class record:
+// approval, persistence and the list notification all behave the same.
+func (m *Manager) register(s *Session, cfg Config) {
 	m.sessions.Store(s.ID, s)
 
 	// A profile can make review the default for the host. This runs after the
@@ -188,7 +252,6 @@ func (m *Manager) Create(cfg Config) (*Session, error) {
 
 	m.persistOne(s.ID)
 	m.notifyListChange()
-	return s, nil
 }
 
 // SessionsNamed returns every session whose display name is name (issue #247).
@@ -683,8 +746,20 @@ func (m *Manager) RestoreDead() error {
 		}
 		// A restarted process holds no live SSH connection, so any session left
 		// "running" is really DEAD; never advertise a fake live tile.
-		if meta.Status == api.SessionRunning {
+		//
+		// AWAITING_AUTH BECOMES ERROR, NOT EXITED. The half-open connection and the
+		// challenge waiting on it died with the process, so nothing can ever answer it:
+		// exited would claim a session that had been alive, and leave a tile that still
+		// looks like it is waiting for input.
+		switch meta.Status {
+		case api.SessionRunning:
 			meta.Status = api.SessionExited
+			corrected = append(corrected, meta)
+		case api.SessionAwaitingAuth:
+			meta.Status = api.SessionError
+			if meta.ExitReason == "" {
+				meta.ExitReason = "❌ the challenge was lost when this instance restarted"
+			}
 			corrected = append(corrected, meta)
 		}
 		s := &Session{Session: meta, scope: newResourceScope()}

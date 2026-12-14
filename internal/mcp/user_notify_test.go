@@ -35,6 +35,8 @@ type notifyCall struct {
 	Message     string
 	SessionID   string
 	DurationSec int
+	Show        bool
+	Quiet       bool
 }
 
 // notifyCapture is a fake UI notifier that records deliveries and reports a
@@ -44,11 +46,11 @@ type notifyCapture struct {
 	calls []notifyCall
 }
 
-func (c *notifyCapture) notifier() func(level, title, message, sessionID string, durationSec int) int {
-	return func(level, title, message, sessionID string, durationSec int) int {
+func (c *notifyCapture) notifier() func(level, title, message, sessionID string, durationSec int, show, quiet bool) int {
+	return func(level, title, message, sessionID string, durationSec int, show, quiet bool) int {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.calls = append(c.calls, notifyCall{level, title, message, sessionID, durationSec})
+		c.calls = append(c.calls, notifyCall{level, title, message, sessionID, durationSec, show, quiet})
 		return 2
 	}
 }
@@ -194,3 +196,54 @@ func TestNotifyUser_NoNotifierStillSucceeds(t *testing.T) {
 // instead of the in-process handler: the point of an end-to-end notification test
 // is the transport, and a test that bypassed it would pass with no dispatch at
 // all.
+
+// TestNotifyShowBringsTheWindowAndQuietDropsTheToast covers the two flags that
+// turn `notify` from "say something" into "take the person there".
+//
+// The refusals are the parts worth pinning: --quiet on its own delivers nothing at
+// all, and --show names a window, so a session is not optional. Both would look
+// like success from the caller's side if they were merely ignored.
+func TestNotifyShowBringsTheWindowAndQuietDropsTheToast(t *testing.T) {
+	s := newTestServer(t)
+	cap := &notifyCapture{}
+	s.SetUINotifier(cap.notifier())
+	sessionID, _ := startTestSession(t, s)
+
+	refusals := map[string]map[string]any{
+		"--quiet without --show": {"message": "hi", "quiet": true},
+		"--show without --on":    {"message": "hi", "show": true},
+	}
+	for name, args := range refusals {
+		res, err := s.handleNotifyUser(context.Background(), makeRequest(args))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !res.IsError {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+
+	// The window IS the message here, so a body is not required.
+	res, err := s.handleNotifyUser(context.Background(), makeRequest(map[string]any{
+		"session_id": sessionID,
+		"show":       true,
+		"quiet":      true,
+	}))
+	if err != nil || res.IsError {
+		t.Fatalf("notify_user --show --quiet failed: %v %+v", err, res)
+	}
+	calls := cap.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 delivery, got %d", len(calls))
+	}
+	if got := calls[0]; !got.Show || !got.Quiet || got.SessionID != sessionID || got.Message != "" {
+		t.Fatalf("unexpected delivery: %+v", got)
+	}
+
+	// And the directive carries both flags to the tool rather than swallowing them.
+	cap.calls = nil
+	termText(t, s, map[string]any{"cmd": "notify --on " + sessionID + " --show --quiet"})
+	if calls := cap.recorded(); len(calls) != 1 || !calls[0].Show || !calls[0].Quiet {
+		t.Fatalf("`notify --show --quiet` did not reach the notifier: %+v", calls)
+	}
+}

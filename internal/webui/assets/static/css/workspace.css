@@ -275,8 +275,21 @@
      should be at every font size, and this only stops it growing past a cap. The
      cap is the ONE-row height: a 26px key (or a 26px tab, whichever is taller) plus
      4px top padding, 5px bottom and the 1px top border. The narrow block below
-     raises it to two rows, which is the only place the second row exists. */
-  max-height: 42px;
+     raises it to two rows, which is the only place the second row exists.
+
+     The safe-area inset is added to the cap rather than left to eat the row: the
+     dock is the page's LAST row, so on a phone its keys sit exactly where the
+     home indicator / gesture bar is drawn, and capping at the bare one-row height
+     would clip them to pay for the inset. `env()` is 0 everywhere but a notched
+     device, so the cap is unchanged on a desktop. */
+  max-height: calc(42px + env(safe-area-inset-bottom, 0px));
+  /* The dock is the one band the gesture bar really covers — the workspace above
+     it scrolls its own columns, and the terminal has its own inset (see
+     .shell-window.win-fullscreen .shell-channel-tabs). This padding is what lifts
+     the bar clear of the indicator, and --dock-h inherits it because
+     syncDockDepth measures the border box, so the tiled overlay insets by the
+     same amount without a second number to keep in sync. */
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .sessdock-bar {
   flex: 0 0 auto;
@@ -285,6 +298,11 @@
   position: relative;
   display: flex; align-items: center;
   gap: 6px; padding: 4px 10px 5px;
+  /* In landscape the notch is on a SIDE, and the bar's ends are the one place a
+     key can land under it: the batch group leads and the window controls are
+     pinned right. Insetting both ends costs nothing in portrait, where env() is 0. */
+  padding-left: calc(10px + env(safe-area-inset-left, 0px));
+  padding-right: calc(10px + env(safe-area-inset-right, 0px));
   min-width: 0;
 }
 /* The list. On a wide screen it is the flexible middle of ONE row: it takes
@@ -960,7 +978,7 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
 .workspace-sessions {
   width: 100%;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px; background-color: var(--glass-plate);
+  background-color: var(--glass-plate);
   /* The plate is the one element that blurs: every card inside it composites over
      this already-blurred backdrop, so a translucent tile needs no filter of its
      own and the cost stays one blur per plate instead of one per session. */
@@ -1616,7 +1634,7 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
 }
 .workspace-sessions .section-header {
   margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--border-subtle);
-  border-radius: 12px 12px 0 0; background-color: var(--glass-plate-strong);
+  background-color: var(--glass-plate-strong);
   font-size: .78rem; font-weight: 600; letter-spacing: .02em;
   text-transform: none; color: var(--text-secondary);
 }
@@ -2441,6 +2459,22 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
      full row beneath the two triggers and grows with them, so the page has to be its
      own content height again or the bottom of the list would be unreachable. */
   body { height: auto; }
+  /* THE PLATE'S BODY MUST NOT BE A SCROLL CONTAINER HERE, because the page is.
+     `overflow-y: auto` sized it to its content (scrollHeight == clientHeight at
+     390x844, 30 cards), so it had nothing to scroll — but `overscroll-behavior:
+     contain` still swallowed the swipe before the page could take it, and the
+     extension list read as completely unscrollable on a phone. Handing the axis
+     back to the page is the whole fix; the desktop rule stays for the desktop,
+     where the plate really is the scroller. */
+  .workspace-exts .section-body { overflow-y: visible; overscroll-behavior: auto; }
+  /* AND THE DOCK CANNOT BE THE LAST ROW OF A PAGE THAT SCROLLS. It is: with the
+     list expanded the document measured 2849px in an 844px viewport and the dock
+     sat at top 2813 — 2000px below the fold, so the sessions and the way back to
+     them were simply gone. `sticky` puts it at the bottom of the VIEWPORT while
+     there is still page to scroll and lands it in its own place at the end, so
+     nothing is ever permanently covered (its normal position is the end of the
+     document, and at the end of the scroll it is where it always was). */
+  .sessdock { position: sticky; bottom: 0; }
   .nethub { order: 1; }
   /* The archive is a .nethub now, so its order has to outrank the generic
      .nethub { order: 1 } above it — the hosts column keeps the left edge and the
@@ -2505,7 +2539,7 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
     width: min(86vw, 360px); padding: 12px; overflow: hidden;
     min-height: 0; max-height: none; margin-top: 0;
     overscroll-behavior: contain; background: var(--bg-subtle);
-    border: 0; border-radius: 0;
+    border: 0;
     padding-top: calc(12px + env(safe-area-inset-top, 0px));
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     opacity: 1; pointer-events: auto;
@@ -2517,7 +2551,7 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
     width: min(86vw, 360px); padding: 12px; overflow: hidden;
     min-height: 0; max-height: none; margin-top: 0;
     overscroll-behavior: contain; background: var(--bg-subtle);
-    border: 0; border-radius: 0;
+    border: 0;
     padding-top: calc(12px + env(safe-area-inset-top, 0px));
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     opacity: 1; pointer-events: auto;
@@ -2586,7 +2620,7 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
    * batch group is empty until something is ticked, so the second row would be a
    * permanently taller dock bought for nothing. The cap follows the shape: one row
    * is 40px, two are 68px. */
-  .sessdock { max-height: 70px; }
+  .sessdock { max-height: calc(70px + env(safe-area-inset-bottom, 0px)); }
   .sessdock-bar { flex-wrap: wrap; gap: 4px 6px; }
   /* Row 1 is the list, at the bar's full width; `flex-basis: 100%` is what forces
      the wrap, since the keys below can no longer share the line. */
@@ -2659,17 +2693,44 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
      and the summary keeps its title, so nothing is lost but the width. */
   .theme-label, .theme-current { display: none; }
   .theme-btn { width: 32px; height: 32px; padding: 0; justify-content: center; }
-  /* The build string goes too: at 40 characters it is the widest thing in the
-     wordmark, wider than every label this block retires put together, and it
-     is the one piece of header text nothing here competes with for need. It
-     is developer-facing, and it stays one tap away in the element's title
-     (termcp -version) and in GET /api/version. */
+  /* The build string STAYS on a phone, truncated rather than retired. It is the one
+     header item that answers "which build am I looking at", and at 0.72rem it is
+     small enough to keep: retiring it to save width cost the reader the only thing
+     on this bar that is not already one tap away in a menu.
+
+     `max-width` plus ellipsis is what makes it affordable. Without a cap the string
+     GROWS the header instead of truncating itself — and `flex-wrap: wrap` then
+     pushes the nav onto a second row, which is 57px of chrome becoming ~90px on the
+     one screen that has no height to spare. The cap is what keeps the bar one row;
+     the ellipsis is what the cap costs, and it costs little because the prefix it
+     keeps is the release version. The full value is unchanged in the title attribute
+     (termcp -version) and in GET /api/version.
+
+     No `display` here: h1 is a flex row, so the label is a flex ITEM and blockified
+     by that. Writing `inline-block` made it its own formatting context, which moved
+     its baseline to the box's bottom edge and dropped it 2.5px below the wordmark's
+     centre line — the alignment bug this row exists to prevent. */
+  .app-version {
+    max-width: min(96px, 24vw);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
+/* Below this the build string has to go: the row is the wordmark, a 12px gap and the
+   three 32px keys, and the version's own cap only shrinks to 24vw — measured, the
+   header starts wrapping onto a second row under 287px, and this is the round number
+   below it. 320 is the narrowest phone in the wild and it keeps the string. */
+@media (max-width: 299px) {
   .app-version { display: none; }
 }
 
 /* Narrow screens keep compact session cards and comfortable drawer targets. */
 @media (pointer: coarse) and (hover: none) {
-  .dock { padding: 12px 0; }
+  /* On touch the dock is hidden outside tile mode, so the page's own bottom edge
+     is the `.dock` row — and body is `height: auto` this narrow, so it really is
+     the end of the scroll. The inset goes on the bottom only: `.dock` already
+     carries 20px of side padding on a wide screen and none this narrow, and the
+     cards are meant to reach the edge. */
+  .dock { padding: 12px 0 calc(12px + env(safe-area-inset-bottom, 0px)); }
   #sec-entries-body { width: min(88vw, 340px); }
   /* A tall, narrow handle rather than a square key: this sits ON the drawer's edge
      and has to read as part of the slab's border, not as a button parked on it. */

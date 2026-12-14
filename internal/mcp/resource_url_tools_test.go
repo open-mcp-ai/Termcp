@@ -395,7 +395,7 @@ func TestNotifyUserResolvesSessionLocator(t *testing.T) {
 	s, sid, _, _, _ := locatorFixture(t)
 
 	var got string
-	s.uiNotify = func(level, title, message, sessionID string, durationSec int) int {
+	s.uiNotify = func(level, title, message, sessionID string, durationSec int, show, quiet bool) int {
 		got = sessionID
 		return 1
 	}

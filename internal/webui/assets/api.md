@@ -852,6 +852,11 @@ non-secret label added for host attribution. It is separate from `name` because
 the display name is user-editable: the NetHub reads it to decide which host a
 session belongs to, so a renamed session keeps its lamp.
 
+`status` is `running`, `exited` or `error` for a session that has connected.
+`awaiting_auth` is the fourth value and only `POST /api/sessions` produces it, when
+the profile declares `keyboard_interactive = true`: the handshake is parked on a
+question and the session has no channel until somebody answers (see that route).
+
 A record may also carry `namespace` (absent on ordinary sessions). It marks a
 session a subsystem owns rather than one a caller asked for: the extension layer
 keeps one connection per host and serves its extensions through channels in it,
@@ -888,7 +893,16 @@ Request:
 
 Response 200:
 { "session_id": "abc123", "shell_id": "def456", "ssh_config": "pi", "index": 1 }
+
+Response 202: the profile declares `keyboard_interactive` and the host is asking —
+             see "A host that asks a question" below. Same request, same route.
 ```
+
+**One route, two outcomes.** There is no separate route for hosts that ask a
+question: the profile says whether this host may ask (`keyboard_interactive =
+true`), so the same create either connects (200) or parks on the question (202).
+A caller that does not need to care can treat 200 and 202 as "the session exists"
+and read `status` to see whether it is usable yet.
 
 `index` is the first shell's channel number (always 1) — returned with the ids so
 a client labels and copies the primary tab from server data rather than assuming
@@ -904,6 +918,65 @@ you want. `--no-internal` additionally refuses that profile outright.
 No `pid` is returned: the process lives on the remote side and SSH does not report its
 number, so the field could only ever have been a constant. To get the real one, ask the
 shell itself (`echo $$`).
+
+### A host that asks a question
+
+A host that **asks during the handshake** — a one-time code, a bastion's MFA
+prompt — authenticates with SSH `keyboard-interactive`, whose question only exists
+inside the handshake: it cannot ride in the request, so the reply carries it.
+
+There is no second create route. `POST /api/sessions` answers `202` instead of
+`200` when the profile declares `keyboard_interactive = true`:
+
+```
+Response 202 (the host is asking):
+{
+  "session_id": "abc123",       // real, addressable, and NOT usable yet
+  "status": "awaiting_auth",
+  "challenge": {
+    "id": "9f3c",               // this round, stable across a re-ask of the same question
+    "round": 1,
+    "name": "Two-factor",
+    "instruction": "Enter the code from your authenticator",
+    "questions": ["Verification code:"],
+    "echos": [false]            // per question: false = the value must be hidden
+  }
+}
+```
+
+A session in this state has **no channel**: nothing can be read, run or typed into
+it, because the connection is parked mid-handshake. It is still listed, still
+closable, and `DELETE /api/sessions/{id}` is what cancels it (the half-open
+connection is released immediately rather than at the round's timeout). An
+unanswered round is abandoned after 120 s and the session turns `error`.
+
+The id is the session, not a ticket: answering it does not create a second one.
+
+### `POST /api/sessions/{id}/auth`
+
+Answers the question that session is parked on.
+
+```
+Request:  { "answer": "123456" }
+          { "answers": ["123456", "deploy"] }   // a round with several questions
+```
+
+With a single question, `answer` is the whole of it; `answers` is there for a
+round that asks more than one, and the count must match `questions` from the
+challenge.
+
+```
+Response 200: { "session_id": "abc123", "shell_id": "def456", "ssh_config": "pi", "index": 1 }
+Response 202: the same body as the challenge above (another round)
+Response 400: nothing is waiting — already answered, or this session never asked
+Response 404: no such session
+Response 502: the answer was accepted and the connection then failed
+```
+
+`202` is also what a **rejected** answer looks like: sshd re-asks rather than
+reporting a wrong code, so the same question arrives as round 2 and the client
+shows it again. A client that only checks the status code reads "ask again" out
+of both, which is the right move in both cases.
 
 ### `GET /api/sessions/{id}`
 
@@ -1104,7 +1177,7 @@ Bidirectional real-time channel.
 | `watch_error` | `id`, `error` | Subscription rejected; no terminal output will be sent for this `watch_add` |
 | `terminal` | `id`, `d`(string), `start`, `end` | Terminal output chunk covering the half-open absolute byte range `[start,end)` |
 | `shell_activity` | `shell_id`, `src`(`api`\|`ai`), `submit` | A shell received input, and from where |
-| `ui_notify` | `title`, `message`, `level`, `session_id`, `duration_seconds` | User-facing notification (MCP `notify_user`) |
+| `ui_notify` | `title`, `message`, `level`, `session_id`, `duration_seconds`, `show`, `quiet` | User-facing notification (MCP `notify_user`); `show` also brings that session's window forward, `quiet` skips the toast |
 | `approval` | session, request | Approval queue changed (see §11) |
 
 The row↔byte mapping the timeline rail draws from is not carried on this frame:

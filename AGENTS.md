@@ -5,8 +5,9 @@
 | 要做的事 | 先读 |
 |---|---|
 | 写或改 hint、help、错误信息、MCP instructions | `docs/agents/hints.md` |
-| 发 rc、或改动了 help/schema/guide/refusal 之后 | `docs/agents/interface-alignment.md` |
+| 改了 MCP 语法/词表/help/refusal/guide，或要发 rc | `docs/agents/interface-alignment.md`（狗粮门禁） |
 | 写或改测试 | `docs/agents/testing.md` |
+| 提交前（只在这时）跑全量测试 | `docs/agents/testing.md`、`make test` |
 | 建 issue、打 triage 标签 | `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md` |
 | 发版、打 tag | `docs/releasing.md` |
 | 查传输层语义与指令细节 | 运行实例的 `help <directive>`、`/api.md` |
@@ -22,6 +23,33 @@
 - 不把 hostname、本地用户名、真实密钥/API key/token/password、邮箱、手机号写入项目文件；不添加 `.env` 或私钥文件（PEM、SSH key 等）。
 - 不添加 `Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>`。
 - 未经人工明确授权，不 commit、不 push；授权了其中一项，不代表授权另一项。
+
+## 验证的时机：不要提前烧掉时间
+
+**测试是提交前的动作，不是思考的替代品。** 全量测试 `go test ./... -race` 要几分钟到十几分钟，CDP/浏览器探测要起 Chrome、等渲染。在写代码的中途反复跑它们，换来的是「刚才那版大概没坏」这种既不完整也不可信的信号，而真正想知道的事（这个分支走到没有、这段 JS 有没有语法错）用一条更窄的命令就能回答。
+
+**而且测试根本回答不了「用起来对不对」。** 测试断言的是状态：202、`status == "awaiting_auth"`、`shell_id` 非空。人看到的是界面：一屏 Go 错误原文、一个还能按的“应答”按钮、一个已经死掉却看起来还能填的表单。这两者之间没有推导关系——`internal/webui` 的测试全绿的时候，那个表单正好就是错的。所以：**测试能证明协议没被改坏，不能证明这个东西能用。能用与否由人看，这是分工，不是我做得不够好的地方。**
+
+所以：
+
+- **写完不跑全量。** 用 `go build ./...` 和 `gofmt` 证明能编译，用 `node -e "new Function(src)"` 证明 JS 能解析。这两条是一秒级的。
+- **只在提交前跑一次 `make test`。** 那也是 CI 跑的东西，跑一次就够；中途的每一次重跑都在重复付同一笔钱。
+- **不主动起 CDP / 无头浏览器。** 前端改动是否「真的对了」需要人看——渲染、间距、点击后的样子，这些是我判断不了而人一眼就知道的。我把它描述清楚，把截图或复现路径交给人，**由人验证**。只有人明确要求「你去点一遍」时才驱动浏览器。
+- **单包测试也要有理由。** 「改了这个包所以跑这个包」是合理的；「跑一下看看」不是——那种时候真正该做的是把要验证的行为写成一条会响的测试，然后只在提交前跑它。
+- **界面上的判断不靠测试下结论。** 想说「这个表单现在没问题了」，唯一诚实的依据是人看过；我没看过就不能这么说。测试绿只说明我改的东西没把别处打碎。
+
+理由：这个项目的成本结构里，一次助手回合是 6–9 秒，一次 MCP 调用是 2–10 毫秒。时间该花在读懂问题和写对代码上；把回合花在重复的绿色输出上，是把最贵的资源用在了最便宜的信息上。
+
+## 改了语法或词表，就要狗粮
+
+**界面就是产品。** `help`、`term` 的 schema、空 `term()` 的 guide、每条 refusal，是 agent 能读到的关于 termcp 的全部说明——源码、`docs/` 和 CHANGELOG 是给我们看的。所以只要**动词、flag、节点名、节点种类、参数、help 页、refusal 文本、guide** 有任何增删改，就必须开一个子 agent 用**全新视角**只通过 MCP 入口去用，报告它能读懂什么、在哪里被文字骗了。
+
+流程、报告格式、允许看什么、以及「读者是证人不是设计师」这条准则，全在 **[`docs/agents/interface-alignment.md`](docs/agents/interface-alignment.md)**——那份文档是权威，此处不重复。这里只保留两个判据，因为它们是这条规则存在的理由：
+
+- **完成条件不是「跑过一次」，是「子 agent 不再犯错」。** 第一轮报告里的每一条「说错了」（引用了两边的原文）都要修；修完**重新跑一轮**，直到它在同样的用法上不再走错。一轮就收工等于没跑。
+- **另一个完成条件：子 agent 能只从 MCP 入口了解到 termcp 的全部功能。** 覆盖表里不许有 `unknown`——某个模块它既没说会也没说不会，等于这个功能对 agent 不存在。
+
+所以这条规则的代价是好几轮子 agent，不是一次字符串检查；省掉它的代价是一个术语或一句 refusal 在 rc 里变成习惯，然后被每个人继承。
 
 ## Writing hints, help, and error messages
 

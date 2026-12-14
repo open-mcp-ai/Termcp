@@ -304,7 +304,10 @@ func TestTheUIPageTeachesAPersonInTheirOwnWords(t *testing.T) {
 		"TEACHING A PERSON",
 		"Hosts — click it, then Add Host",
 		"REVIEW IS THEIR SWITCH",
-		"THREE THINGS ONLY THEY CAN DO",
+		"FOUR THINGS ONLY THEY CAN DO",
+		// The keyboard-interactive row, because the person's own window is where the
+		// question is answered and the agent has to be able to say so.
+		"answer a one-time code",
 		"Keychain",
 		"409 / locked",
 	} {

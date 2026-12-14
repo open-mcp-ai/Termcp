@@ -1,9 +1,16 @@
 
     * { box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; font-family: var(--font-sans); background: var(--bg-subtle); color: var(--text-primary); }
+    /* The insets are ADDED to the padding, not swapped in for it: env() is 0 on a
+       desktop, so the bar keeps its 12px/16px there and only grows on a phone. This
+       page now carries `viewport-fit=cover`, which is what lets the browser report a
+       non-zero inset at all — without it the page is letterboxed inside the safe area
+       and env() answers 0. */
     .app-header {
       display: flex; align-items: center; gap: 12px;
-      padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-card);
+      padding: calc(12px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+               12px calc(16px + env(safe-area-inset-left, 0px));
+      border-bottom: 1px solid var(--border-subtle); background: var(--bg-card);
       box-shadow: 0 1px 0 rgba(27,31,36,.04);
     }
     /* Home link back to the Web UI. flex-shrink:0 keeps it whole while the title gives way. */
@@ -21,7 +28,16 @@
       margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-bright);
       min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    .wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; }
+    /* WIDTH, NOT JUST max-width. body is a column flex container, and `margin: 0 auto`
+       on the cross axis cancels the stretch — so this box fell back to fit-content,
+       and fit-content never goes below MIN-CONTENT. The HTTP API table is 420px of
+       unbreakable paths, which made the wrap 490px wide and gave the whole page a
+       horizontal scrollbar at 390px, with the header (a stretched sibling) ending
+       115px before the content did. `width: 100%` restores the stretch; max-width
+       still centres it on a desktop. */
+    .wrap { width: 100%; max-width: 860px; margin: 0 auto;
+      padding: 20px calc(16px + env(safe-area-inset-right, 0px))
+               calc(48px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
     h2 { margin: 28px 0 10px; font-size: 1.15rem; color: var(--text-bright); border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
     h3 { margin: 0 0 8px; font-size: 1rem; color: var(--text-bright); }
     h4 { margin: 14px 0 6px; font-size: 0.88rem; color: var(--text-secondary); font-weight: 600; }
@@ -68,7 +84,10 @@
     .block .copy-btn:hover { background: var(--border-subtle); color: var(--text-primary); }
     .block .copy-btn.ok { background: var(--success-surface); border-color: var(--success-border); color: var(--success); }
     .muted { color: var(--text-muted); font-size: 0.82rem; margin: 6px 0 0; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 8px; overflow: hidden; }
+    /* The API table's paths do not wrap, so on a phone the table is wider than the
+       page. `display: block` makes it its own horizontal scroller: the columns keep
+       their natural widths and the reader pans the table instead of the whole page. */
+    table { display: block; width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 0.85rem; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 8px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
     th { background: var(--bg-subtle); color: var(--text-secondary); font-weight: 600; }
     tr:last-child td { border-bottom: none; }

@@ -311,3 +311,50 @@ func TestBuiltInTerminalThemeSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestThemeAssetDirectoriesListWhatOpenResolves pins the seam between Open and
+// ReadDir.
+//
+// The two must agree: `themes/<id>/assets/<x>` is answered from the shared `<x>`
+// when the theme ships none of its own, so a DIRECTORY LISTING of
+// `themes/<id>/assets` has to include the shared root's entries. It did not, and
+// the two halves disagreed silently — Open resolved every file, http.FileServer
+// never noticed (it opens, it does not walk), and the first thing to walk the
+// tree was the layout test copying the page out to file://. That copy lost
+// `assets/static/css` for every theme that ships no assets of its own, so the
+// page loaded without its stylesheets and three tests failed with "the
+// stylesheet never applied" — a symptom several layers away from the cause.
+//
+// Mutation check: drop the `rel == "assets"` branch in themeFS.Open and this
+// fails on the first ReadDir.
+func TestThemeAssetDirectoriesListWhatOpenResolves(t *testing.T) {
+	f := testThemeFS(t, t.TempDir(), "")
+	for _, id := range []string{"cyberpunk", "default-light", "default-dark", "matrix"} {
+		prefix := "themes/" + id + "/assets/"
+		names := map[string]bool{}
+		err := fs.WalkDir(f, strings.TrimSuffix(prefix, "/"), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			names[p] = true
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		/* One control per layer the fallback has to cross: the manifest chunk
+		   directory, a structural chunk inside it, and an icon beside it. A theme
+		   with its own copy of any of these still has to list the shared ones it
+		   does NOT ship, which is exactly what the listing was dropping. */
+		for _, want := range []string{
+			prefix + "static/css",
+			prefix + "static/css/base.css",
+			prefix + "icons",
+		} {
+			if !names[want] {
+				t.Errorf("%s: %s is resolvable through Open but invisible to a directory walk; "+
+					"a page copied out of this tree loads without its stylesheets", id, want)
+			}
+		}
+	}
+}
