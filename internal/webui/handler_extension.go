@@ -19,6 +19,7 @@ type extensionSummary struct {
 	Target      string   `json:"target"`
 	Description string   `json:"description,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
+	Keywords    []string `json:"keywords,omitempty"`
 	Enabled     bool     `json:"enabled"`
 	Status      string   `json:"status"`
 	// URL is set for a template that names an HTTP MCP endpoint instead of a
@@ -72,6 +73,7 @@ func summarizeExtension(ext *extensions.Extension, st extensions.Status) extensi
 		Target:      ext.Target,
 		Description: ext.Description,
 		Tags:        ext.Tags,
+		Keywords:    ext.Keywords,
 		Enabled:     ext.IsEnabled(),
 		Status:      st.Status,
 		URL:         ext.URL,

@@ -31,8 +31,7 @@
  * is what calls into it.
  */
 
-// The last frame delivered, kept only so a language switch can repaint the
-// cards from the same rows rather than from a cache of its own.
+// Reuse the last frame for local view, sort, filter and language changes.
 var _extRows = null;
 
 // The cards the last frame drew, keyed by name, so a repaint can update the ones
@@ -57,10 +56,14 @@ var SVG_EXT_RETRY = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden
 var SVG_EXT_STOP = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>';
 var SVG_EXT_RUN = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><path d="M5 3.2l8 4.8-8 4.8z"/></svg>';
 
+var _extSortKey = 'name';
+var _extSortDirection = 'asc';
+
 function setExtensionView(view) {
   var grid = document.getElementById('ext-grid');
   var key = document.getElementById('ext-view-toggle');
   if (!grid || !key) return;
+  closeExtTagPopover(document.getElementById('ext-tagbar'));
   view = view === 'list' ? 'list' : 'grid';
 
   // Keep the first visible card in place when the number of columns changes.
@@ -75,6 +78,9 @@ function setExtensionView(view) {
     if (anchor) offset = Math.max(top, anchor.getBoundingClientRect().top);
   }
   grid.setAttribute('data-ext-view', view);
+  var plate = document.getElementById('ext-plate');
+  if (plate) plate.setAttribute('data-view', view);
+  if (_extRows && document.getElementById('ext-list-head')) renderExtensionGrid(_extRows);
   if (anchor) {
     var shift = anchor.getBoundingClientRect().top - offset;
     body.scrollTop += shift;
@@ -136,25 +142,53 @@ function extForwardLabel(kind) {
   return (s === key) ? (kind || '') : s;
 }
 
-/* NAME ORDER, AND NOTHING ELSE.
- *
- * It sorted by runtime status first — up, then one ask away, then trying, then
- * down, then parked — which is a good reading order right up to the moment somebody
- * acts on a card. Pressing the switch on a running extension parked it, and a parked
- * card belonged at the bottom, so the card moved out from under the hand that had just
- * touched it; stopping one moved it down a row; one coming up jumped over its
- * neighbours. A list that reorders itself whenever its own contents change is not
- * sorted, it is unstable, and the reader's one reliable fact — where a thing is
- * — is gone. The lamp and the word on the card already say what state it is in,
- * so the order does not have to. */
+// The grid, tag catalog and batch selection keep their name order.
 function extRowOrder(a, b) {
   return String(a.name || '').localeCompare(String(b.name || ''));
 }
 
+// Unknown states use the same unavailable fallback as the status label.
+function extStatusRank(status) {
+  switch (status) {
+    case 'probing': return 1;
+    case 'available': return 2;
+    case 'idle': return 3;
+    case 'disabled': return 4;
+    default: return 0;
+  }
+}
+
+function extListOrder(a, b) {
+  var sign = _extSortDirection === 'asc' ? 1 : -1;
+  if (_extSortKey === 'status') {
+    var diff = extStatusRank(a.status) - extStatusRank(b.status);
+    return diff ? sign * diff : extRowOrder(a, b);
+  }
+  return sign * extRowOrder(a, b);
+}
+
+(function () {
+  var head = document.getElementById('ext-list-head');
+  if (!head) return;
+  var buttons = head.querySelectorAll('[data-ext-sort]');
+  buttons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      var key = button.getAttribute('data-ext-sort');
+      _extSortDirection = key === _extSortKey && _extSortDirection === 'asc' ? 'desc' : 'asc';
+      _extSortKey = key;
+      buttons.forEach(function (item) {
+        item.setAttribute('aria-pressed', String(item === button));
+        item.setAttribute('data-direction', item === button ? _extSortDirection : '');
+      });
+      renderExtensionGrid(_extRows || []);
+    });
+  });
+})();
+
 /* ---- Tag filter ---
  * A template may carry `tags = ["media", "OCR"]`. The panel turns them into one row
- * of chips above the grid (.ext-tagbar, the grid's previous sibling): All, one chip
- * per tag, and Untagged. One chip is pressed at a time; pressing the pressed tag
+ * of chips above the grid (.ext-tagbar): All, the selection, then the most
+ * common tags and finally Untagged. More opens the entire catalog. One chip is pressed at a time; pressing the pressed tag
  * again returns to All.
  *
  * The selection is a mode plus a key rather than one string, so no tag a template
@@ -185,16 +219,23 @@ function extTagsOf(ext) {
   return out;
 }
 
-/** Does the row answer the filter box? The needle arrives lowercased. */
-function extMatchesNeedle(ext, needle) {
-  if (!needle) return true;
-  var facts = [ext.name, ext.status, extStatusLabel(ext.status), ext.target, ext.description];
-  if (ext.needs && ext.needs.length) facts = facts.concat(ext.needs);
+function extSearchTerms(needle) {
+  return Array.from(new Set(String(needle || '').toLowerCase().match(/\S+/g) || []));
+}
+
+// Each term must match, but not necessarily in the same field. Keywords are
+// search aliases only: they never become chips, card text or a sort key.
+function extMatchesNeedle(ext, needle, tags) {
+  var terms = Array.isArray(needle) ? needle : extSearchTerms(needle);
+  if (!terms.length) return true;
+  var facts = [ext.name, ext.status, extStatusLabel(ext.status), ext.target, ext.description]
+    .concat(ext.needs || [], ext.keywords || []);
   (ext.targets || []).forEach(function (row) {
     facts.push(row && typeof row === 'object' ? row.target : row);
   });
-  extTagsOf(ext).forEach(function (tag) { facts.push(tag.label); });
-  return facts.some(function (v) { return v && String(v).toLowerCase().indexOf(needle) >= 0; });
+  (tags || extTagsOf(ext)).forEach(function (tag) { facts.push(tag.key); });
+  var text = facts.join('\n').toLowerCase();
+  return terms.every(function (term) { return text.indexOf(term) >= 0; });
 }
 
 /** Does the row answer the pressed chip? */
@@ -214,8 +255,9 @@ function extVisibleRows(needle) {
     var grid = document.getElementById('ext-grid');
     needle = grid ? gridSearchNeedle(grid) : '';
   }
+  var terms = extSearchTerms(needle);
   return (_extRows || []).slice().sort(extRowOrder).filter(function (ext) {
-    return extMatchesNeedle(ext, needle) && extMatchesTag(ext);
+    return extMatchesNeedle(ext, terms) && extMatchesTag(ext);
   });
 }
 
@@ -234,10 +276,11 @@ function extTagCatalog(rows, needle) {
   var byKey = Object.create(null);
   var tags = [];
   var info = { tags: tags, byKey: byKey, hits: 0, untagged: 0, untaggedHits: 0 };
+  var terms = extSearchTerms(needle);
   (rows || []).slice().sort(extRowOrder).forEach(function (ext) {
-    var match = extMatchesNeedle(ext, needle);
-    if (match) info.hits++;
     var own = extTagsOf(ext);
+    var match = extMatchesNeedle(ext, terms, own);
+    if (match) info.hits++;
     if (!own.length) {
       info.untagged++;
       if (match) info.untaggedHits++;
@@ -246,13 +289,14 @@ function extTagCatalog(rows, needle) {
     own.forEach(function (tag) {
       var slot = byKey[tag.key];
       if (!slot) {
-        slot = byKey[tag.key] = { key: tag.key, label: tag.label, count: 0 };
+        slot = byKey[tag.key] = { key: tag.key, label: tag.label, total: 0, count: 0 };
         tags.push(slot);
       }
+      slot.total++;
       if (match) slot.count++;
     });
   });
-  tags.sort(function (a, b) { return a.key.localeCompare(b.key); });
+  tags.sort(function (a, b) { return b.total - a.total || a.key.localeCompare(b.key); });
   return info;
 }
 
@@ -293,10 +337,6 @@ function extFocusChip(bar, chip) {
   if (previous && previous !== chip) previous.tabIndex = -1;
   chip.tabIndex = 0;
   if (document.activeElement !== chip) chip.focus({ preventScroll: true });
-  var bounds = bar.getBoundingClientRect();
-  var rect = chip.getBoundingClientRect();
-  if (rect.left < bounds.left) bar.scrollLeft += rect.left - bounds.left - 4;
-  else if (rect.right > bounds.right) bar.scrollLeft += rect.right - bounds.right + 4;
 }
 
 function extTagKeydown(event) {
@@ -307,6 +347,9 @@ function extTagKeydown(event) {
   if (chip.parentNode !== bar) return;
   var next;
   switch (event.key) {
+    case 'ArrowDown':
+      if (chip !== bar._more) return;
+      break;
     case 'ArrowLeft': next = chip.previousElementSibling; break;
     case 'ArrowRight': next = chip.nextElementSibling; break;
     case 'Home': next = bar.firstElementChild; break;
@@ -315,95 +358,398 @@ function extTagKeydown(event) {
   }
   event.preventDefault();
   event.stopPropagation();
-  extFocusChip(bar, next || chip);
+  if (event.key === 'ArrowDown') openExtTagPopover(bar);
+  else extFocusChip(bar, next || chip);
 }
 
-/** The chip row. Present only while some extension carries a tag; with none the
- *  whole bar leaves the DOM. Rebuilt only when what it shows changed, so a frame
- *  that touches nothing here leaves the chip under the pointer alone. Every label
- *  is written with textContent: a tag is the author's text, never markup. */
+// A count update must not replace a focus target. Both surfaces use the same
+// keys and only ever insert the author's spelling as text.
+function extTagButton(bar, item, option) {
+  var button = document.createElement('button');
+  button.type = 'button';
+  button.className = option ? 'ext-tag-option' : 'ext-tag-chip';
+  button.setAttribute('data-ext-tag-kind', item.kind);
+  if (item.kind === 'tag') button.setAttribute('data-ext-tag', item.key);
+  var label = document.createElement('span');
+  label.className = option ? 'ext-tag-label' : 'ext-tag-name';
+  button.appendChild(label);
+  var count = document.createElement('span');
+  count.className = 'ext-tag-count';
+  button.appendChild(count);
+  button.addEventListener('click', function () {
+    closeExtTagPopover(bar);
+    extSelectTag(item.kind, item.key);
+    extFocusChip(bar, bar._selected.chip);
+  });
+  return button;
+}
+
+function updateExtTagButton(button, item, count) {
+  if (button.title !== item.label) {
+    button.title = item.label;
+    button.firstChild.textContent = item.label;
+  }
+  if (button.lastElementChild.textContent !== String(count)) button.lastElementChild.textContent = String(count);
+  if (button.getAttribute('aria-pressed') !== String(item.pressed)) button.setAttribute('aria-pressed', String(item.pressed));
+}
+
+function extTagOrder(parent, nodes) {
+  var next = parent.firstChild;
+  nodes.forEach(function (node) {
+    if (node !== next) parent.insertBefore(node, next || null);
+    else next = next.nextElementSibling;
+  });
+  while (next) {
+    var stale = next;
+    next = next.nextElementSibling;
+    parent.removeChild(stale);
+  }
+}
+
+function closeExtTagPopover(bar, restore) {
+  if (!bar || !bar._popup || bar._popup.hidden) return;
+  bar._popup.hidden = true;
+  bar._more.setAttribute('aria-expanded', 'false');
+  if (bar._dismiss) bar._dismiss();
+  if (restore) extFocusChip(bar, bar._more);
+}
+
+function positionExtTagPopover(bar) {
+  var popup = bar._popup;
+  if (!popup || popup.hidden) return;
+  var anchor = bar._more.getBoundingClientRect();
+  var viewport = window.visualViewport;
+  var x = viewport ? viewport.offsetLeft : 0;
+  var y = viewport ? viewport.offsetTop : 0;
+  var width = viewport ? viewport.width : document.documentElement.clientWidth;
+  var height = viewport ? viewport.height : window.innerHeight;
+  if (!anchor.width || anchor.bottom < y || anchor.top > y + height) {
+    closeExtTagPopover(bar);
+    return;
+  }
+  var below = y + height - anchor.bottom - 18;
+  var above = anchor.top - y - 18;
+  var up = below < 250 && above > below;
+  popup.style.maxHeight = Math.max(0, up ? above : below) + 'px';
+  popup.style.maxWidth = Math.max(0, width - 24) + 'px';
+  var rect = popup.getBoundingClientRect();
+  popup.style.left = Math.max(x + 12, Math.min(anchor.right - rect.width, x + width - 12 - rect.width)) + 'px';
+  popup.style.top = (up ? anchor.top - 6 - rect.height : anchor.bottom + 6) + 'px';
+}
+
+function paintExtTagOptions(bar) {
+  var popup = bar._popup;
+  if (!popup || popup.hidden) return;
+  var held = document.activeElement;
+  var focused = bar._options.contains(held);
+  var terms = extSearchTerms(bar._query);
+  var buttons = [];
+  bar._items.forEach(function (item) {
+    var label = item.label.toLowerCase();
+    if (!terms.every(function (term) { return label.indexOf(term) >= 0; })) return;
+    var button = item.option || (item.option = extTagButton(bar, item, true));
+    updateExtTagButton(button, item, item.count);
+    buttons.push(button);
+  });
+  bar._search.placeholder = t('ext.tags.search');
+  bar._search.setAttribute('aria-label', bar._search.placeholder);
+  popup.setAttribute('aria-label', t('ext.tags.aria'));
+  bar._empty.textContent = t('ext.tags.empty');
+  extTagOrder(bar._options, buttons.length ? buttons : [bar._empty]);
+  if (focused && document.activeElement !== held) {
+    (buttons.indexOf(held) >= 0 ? held : bar._search).focus({ preventScroll: true });
+  }
+  positionExtTagPopover(bar);
+}
+
+function createExtTagPopover(bar) {
+  var popup = bar._popup = document.createElement('div');
+  popup.id = 'ext-tag-popover';
+  popup.hidden = true;
+  popup.setAttribute('role', 'dialog');
+  var input = bar._search = document.createElement('input');
+  input.id = 'ext-tag-search';
+  input.type = 'search';
+  input.autocomplete = 'off';
+  input.setAttribute('aria-controls', 'ext-tag-options');
+  var list = bar._options = document.createElement('div');
+  list.id = 'ext-tag-options';
+  bar._empty = document.createElement('div');
+  bar._empty.className = 'ext-tag-empty';
+  bar._empty.setAttribute('role', 'status');
+  popup.appendChild(input);
+  popup.appendChild(list);
+  document.body.appendChild(popup);
+  function search(event) {
+    if (bar._composing || event.isComposing || input.value === bar._query) return;
+    bar._query = input.value;
+    list.scrollTop = 0;
+    paintExtTagOptions(bar);
+  }
+  input.addEventListener('compositionstart', function () { bar._composing = true; });
+  input.addEventListener('compositionend', function (event) { bar._composing = false; search(event); });
+  input.addEventListener('input', search);
+  popup.addEventListener('keydown', function (event) {
+    if (bar._composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    var current = event.target;
+    var first = list.firstChild !== bar._empty && list.firstChild;
+    var next;
+    switch (event.key) {
+      case 'Escape': closeExtTagPopover(bar, true); break;
+      case 'Enter':
+        if (current !== input) return; // Native button activation.
+        if (first) first.click();
+        break;
+      case 'ArrowDown': next = current === input ? first : current.nextElementSibling || input; break;
+      case 'ArrowUp': next = current === input ? first && list.lastElementChild : current.previousElementSibling || input; break;
+      case 'Home': case 'End':
+        if (current === input) return;
+        next = event.key === 'Home' ? first : list.lastElementChild;
+        break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (next) {
+      next.focus({ preventScroll: true });
+      if (next !== input) next.scrollIntoView({ block: 'nearest' });
+    }
+  });
+}
+
+function openExtTagPopover(bar) {
+  var popup = bar._popup;
+  if (!popup.hidden) return;
+  bar._query = bar._search.value = '';
+  bar._composing = false;
+  popup.hidden = false;
+  bar._more.setAttribute('aria-expanded', 'true');
+  paintExtTagOptions(bar);
+  if (popup.hidden) return;
+  bar._options.scrollTop = 0;
+  bar._search.focus({ preventScroll: true });
+  function outside(event) {
+    if (!popup.contains(event.target) && !bar._more.contains(event.target)) closeExtTagPopover(bar);
+  }
+  function reposition(event) {
+    if (event.target !== bar._options) positionExtTagPopover(bar);
+  }
+  var events = ['pointerdown', 'focusin', 'click'];
+  events.forEach(function (name) { document.addEventListener(name, outside, true); });
+  window.addEventListener('scroll', reposition, true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', reposition);
+    window.visualViewport.addEventListener('scroll', reposition);
+  }
+  var observer = new MutationObserver(function () { closeExtTagPopover(bar); });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-workspace-layout', 'data-workspace-tab'] });
+  bar._dismiss = function () {
+    events.forEach(function (name) { document.removeEventListener(name, outside, true); });
+    window.removeEventListener('scroll', reposition, true);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', reposition);
+      window.visualViewport.removeEventListener('scroll', reposition);
+    }
+    observer.disconnect();
+    bar._dismiss = null;
+  };
+}
+
+// Measure with full-catalog counts, then keep these widths when the main
+// search narrows the counts. Only a prefix plus the selection can fit.
+function fitExtTagBar(bar) {
+  var items = bar._items;
+  var more = bar._more;
+  var held = document.activeElement;
+  var inBar = bar.contains(held);
+  var css = typeof getComputedStyle === 'function' && getComputedStyle(bar);
+  var room = css ? bar.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) : Infinity;
+  if (room <= 0) {
+    closeExtTagPopover(bar);
+    return; // Hidden behind Archive. ResizeObserver retries on reveal.
+  }
+  var gap = parseFloat(css.columnGap) || 0;
+  var required = bar._selected === items[0] ? 1 : 2;
+  // Even compact chips have 16px of padding plus two borders.
+  var limit = Math.ceil(room / (18 + gap)) + 1;
+  var candidates = items.slice(0, limit);
+  if (candidates.indexOf(bar._selected) < 0) candidates.push(bar._selected);
+  var nodes = candidates.map(function (item) {
+    var chip = item.chip || (item.chip = extTagButton(bar, item, false));
+    if (css) {
+      chip.style.flexShrink = '0'; // Never measure the selection squeezed by the entire candidate row.
+      chip.style.width = '';
+      chip.style.paddingInline = '';
+      chip.lastElementChild.hidden = false;
+    }
+    updateExtTagButton(chip, item, item.total);
+    return chip;
+  });
+  var moreLabel = t('ext.tags.more') + ' ';
+  more.textContent = moreLabel + (items.length - required);
+  if (css) nodes.push(more);
+  extTagOrder(bar, nodes);
+  var full = gap * (items.length - 1);
+  var pinned = 0;
+  // Computed border-box widths, unlike viewport rectangles, are in the same
+  // local CSS pixels as the bar's padding and gap even under a zoomed parent.
+  candidates.forEach(function (item) {
+    item.width = css ? parseFloat(getComputedStyle(item.chip).width) : 0;
+    full += item.width;
+    if (item.pressed || item === items[0]) pinned += item.width;
+  });
+  var overflow = items.length > required && (items.length > candidates.length || full > room);
+  var budget = room - (required - 1) * gap - (overflow ? parseFloat(getComputedStyle(more).width) + gap : 0);
+  var spare = budget - pinned;
+  var visible = candidates.filter(function (item) {
+    if (item === items[0] || item.pressed || !overflow) return true;
+    spare -= item.width + gap;
+    return spare >= 0;
+  });
+  nodes = visible.map(function (item) {
+    var chip = item.chip;
+    if (css) {
+      chip.style.flexShrink = '';
+      var width = Math.min(item.width, budget);
+      if (pinned > budget && required === 2) {
+        var other = pinned - width;
+        width = Math.min(width, budget - Math.min(other, budget / 2));
+      }
+      chip.style.width = Math.max(0, width) + 'px';
+      if (width < 58 && width < item.width) {
+        chip.style.paddingInline = '3px';
+        chip.lastElementChild.hidden = true;
+      }
+    }
+    updateExtTagButton(chip, item, item.count);
+    return chip;
+  });
+  if (overflow) {
+    more.textContent = moreLabel + (items.length - visible.length);
+    nodes.push(more);
+    if (!bar._popup) createExtTagPopover(bar);
+  } else if (bar._popup && !bar._popup.hidden) {
+    inBar = inBar || bar._popup.contains(held);
+    closeExtTagPopover(bar);
+  }
+  extTagOrder(bar, nodes);
+  var stop = inBar && bar.contains(held) ? held : bar._selected.chip;
+  nodes.forEach(function (node) { node.tabIndex = node === stop ? 0 : -1; });
+  if (inBar) extFocusChip(bar, stop);
+  positionExtTagPopover(bar);
+}
+
+function createExtTagBar() {
+  var bar = document.createElement('div');
+  bar.className = 'ext-tagbar';
+  bar.id = 'ext-tagbar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('data-i18n-aria', 'ext.tags.aria');
+  bar.addEventListener('keydown', extTagKeydown);
+  var more = bar._more = document.createElement('button');
+  more.type = 'button';
+  more.id = 'ext-tag-more';
+  more.className = 'ext-tag-chip';
+  more.setAttribute('data-ext-tag-kind', 'more');
+  more.setAttribute('aria-haspopup', 'dialog');
+  more.setAttribute('aria-expanded', 'false');
+  more.setAttribute('aria-controls', 'ext-tag-popover');
+  more.addEventListener('click', function () {
+    extFocusChip(bar, more);
+    if (bar._popup.hidden) openExtTagPopover(bar);
+    else closeExtTagPopover(bar, true);
+  });
+  var frame, observer, lastWidth;
+  function schedule() {
+    if (frame) return;
+    frame = requestAnimationFrame(function () {
+      frame = 0;
+      fitExtTagBar(bar);
+    });
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(function (entries) {
+      var width = entries[0].contentRect.width;
+      if (width !== lastWidth) schedule();
+      lastWidth = width;
+    });
+    observer.observe(bar);
+  }
+  if (window.addEventListener) window.addEventListener('resize', schedule);
+  if (document.fonts) document.fonts.addEventListener('loadingdone', schedule);
+  bar._destroy = function () {
+    closeExtTagPopover(bar);
+    if (bar._popup) document.body.removeChild(bar._popup);
+    if (observer) observer.disconnect();
+    if (frame) cancelAnimationFrame(frame);
+    if (window.removeEventListener) window.removeEventListener('resize', schedule);
+    if (document.fonts) document.fonts.removeEventListener('loadingdone', schedule);
+  };
+  return bar;
+}
+
 function paintExtTagBar(grid, needle) {
   var info = extTagCatalog(_extRows, needle);
-  /* A pressed chip whose tag left the frame would filter on nothing forever. */
-  if (!info.tags.length ||
-      (_extTagMode === 'tag' && !info.byKey[_extTagKey]) ||
+  if (!info.tags.length || (_extTagMode === 'tag' && !info.byKey[_extTagKey]) ||
       (_extTagMode === 'none' && !info.untagged)) {
     _extTagMode = 'all';
     _extTagKey = '';
   }
   var bar = document.getElementById('ext-tagbar');
   if (!info.tags.length) {
-    if (bar && bar.contains(document.activeElement)) {
+    if (!bar) return;
+    if (bar.contains(document.activeElement) || (bar._popup && bar._popup.contains(document.activeElement))) {
       var input = extSearchInput();
       if (input) input.focus({ preventScroll: true });
     }
-    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    bar._destroy();
+    bar.parentNode.removeChild(bar);
     return;
   }
-  var chips = [{ kind: 'all', key: '', label: t('ext.tags.all'), count: info.hits, i18n: 'ext.tags.all' }];
+  if (!bar) bar = createExtTagBar();
+  var before = document.getElementById('ext-list-head') || grid;
+  if (grid.parentNode && (bar.parentNode !== grid.parentNode || bar.nextElementSibling !== before)) {
+    grid.parentNode.insertBefore(bar, before);
+  }
+  var items = [{ kind: 'all', key: '', label: t('ext.tags.all'), count: info.hits, total: _extRows.length }];
   info.tags.forEach(function (tag) {
-    chips.push({ kind: 'tag', key: tag.key, label: tag.label, count: tag.count, i18n: '' });
+    tag.kind = 'tag';
+    items.push(tag);
   });
   if (info.untagged) {
-    chips.push({ kind: 'none', key: '', label: t('ext.tags.untagged'), count: info.untaggedHits, i18n: 'ext.tags.untagged' });
+    items.push({ kind: 'none', key: '', label: t('ext.tags.untagged'), count: info.untaggedHits, total: info.untagged });
   }
-  chips.forEach(function (c) {
-    c.pressed = c.kind === _extTagMode && (c.kind !== 'tag' || c.key === _extTagKey);
-  });
   var aria = t('ext.tags.aria');
-  var sig = JSON.stringify([aria, chips]);
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.className = 'ext-tagbar';
-    bar.id = 'ext-tagbar';
-    bar.setAttribute('role', 'toolbar');
-    bar.addEventListener('keydown', extTagKeydown);
-    bar.setAttribute('data-i18n-aria', 'ext.tags.aria');
-  }
-  if (grid.parentNode && (bar.parentNode !== grid.parentNode || bar.nextElementSibling !== grid)) {
-    grid.parentNode.insertBefore(bar, grid);
-  }
-  if (bar._extSig === sig) return;
-  bar._extSig = sig;
-  bar.setAttribute('aria-label', aria);
-  var held = document.activeElement;
-  var heldKind = held && bar.contains(held) ? held.getAttribute('data-ext-tag-kind') : null;
-  var heldKey = heldKind ? (held.getAttribute('data-ext-tag') || '') : '';
-  var restore, pressed;
-  /* Emptying the bar collapses its scroll width, which snaps a scrolled bar back
-     to its start: pressing the last chip would send the reader to the first. The
-     offset is read before the wipe and written back once the chips exist again. */
-  var keepLeft = bar.scrollLeft;
-  while (bar.firstChild) bar.removeChild(bar.firstChild);
-  chips.forEach(function (c) {
-    var chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'ext-tag-chip';
-    chip.setAttribute('aria-pressed', String(c.pressed));
-    chip.setAttribute('data-ext-tag-kind', c.kind);
-    if (c.kind === 'tag') chip.setAttribute('data-ext-tag', c.key);
-    chip.title = c.label;
-    var nameEl = document.createElement('span');
-    nameEl.className = 'ext-tag-name';
-    nameEl.textContent = c.label;
-    if (c.i18n) nameEl.setAttribute('data-i18n', c.i18n);
-    var countEl = document.createElement('span');
-    countEl.className = 'ext-tag-count';
-    countEl.textContent = String(c.count);
-    chip.appendChild(nameEl);
-    chip.appendChild(countEl);
-    chip.tabIndex = -1;
-    chip.addEventListener('click', function () {
-      extFocusChip(bar, chip);
-      extSelectTag(c.kind, c.key);
-    });
-    bar.appendChild(chip);
-    if (c.pressed) pressed = chip;
-    if (heldKind === c.kind && heldKey === c.key) restore = chip;
+  var previous = bar._byId || Object.create(null);
+  var changed = !bar._items || items.length !== bar._items.length || aria !== bar._aria;
+  var counts = false;
+  bar._byId = Object.create(null);
+  items.forEach(function (item, index) {
+    var id = item.kind + ':' + item.key;
+    var old = previous[id];
+    bar._byId[id] = item;
+    item.pressed = item.kind === _extTagMode && item.key === _extTagKey;
+    if (item.pressed) bar._selected = item;
+    if (!old) {
+      changed = true;
+      return;
+    }
+    item.chip = old.chip;
+    item.option = old.option;
+    if (old !== bar._items[index] || old.label !== item.label || old.total !== item.total || old.pressed !== item.pressed) changed = true;
+    if (old.count !== item.count) {
+      counts = true;
+      if (item.chip) updateExtTagButton(item.chip, item, item.count);
+    }
   });
-  bar.scrollLeft = keepLeft;
-  if (heldKind) extFocusChip(bar, restore || pressed);
-  else pressed.tabIndex = 0;
+  bar._items = items;
+  if (changed) {
+    bar._aria = aria;
+    bar.setAttribute('aria-label', aria);
+    fitExtTagBar(bar);
+  }
+  if (changed || counts) paintExtTagOptions(bar);
 }
 
 function extRowByName(name) {
@@ -562,41 +908,25 @@ function renderExtensionGrid(rows) {
     ensureGridSearch(grid, '_extFilter', 'ext.search.placeholder', t('ext.search.placeholder'), function () {
       renderExtensionGrid(_extRows || []);
     });
-    /* The filter box lives on the HEADER, right of the vertical divider hairline
-       (.ext-head-actions border-left), alongside the action buttons:
-       - Left of the hairline: [glyph + title] ... [cyberpunk gauge] [count + caret]
-       - Right of the hairline: [filter box] [view] [new] [batch verbs] [invert]
-       Keeping the filter inside .ext-head-actions puts it on the action side of the
-       divider and leaves the gauge sitting directly beside the count it reports. */
     var box = document.querySelector('.grid-search[data-grid-search-for="ext-grid"]');
     var headActions = document.getElementById('ext-head-actions');
     if (box && headActions && box.parentElement !== headActions) {
       headActions.insertBefore(box, headActions.firstChild);
     }
     if (box) box.classList.add('grid-search-inhead');
-    var headTail = document.getElementById('ext-head-tail');
-    var foldBtn = document.getElementById('sec-exts');
-    /* The tail (count + caret) folds the column, as it did while it sat inside
-       the trigger. Bound once — the guard keeps a grid repaint from stacking
-       handlers. The filter box inside the bar stops propagation itself (its
-       input events bubble to the trigger otherwise, folding while typing). */
-    if (headTail && !headTail._foldWired) {
-      headTail._foldWired = true;
-      headTail.addEventListener('click', function () {
-        if (foldBtn) foldBtn.click();
-      });
-      headTail.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (foldBtn) foldBtn.click(); }
-      });
-    }
   }
   var extNeedle = gridSearchNeedle(grid);
   /* The chip row is painted BEFORE the list is cut: painting it is also what drops a
      pressed chip whose tag is no longer in the frame, and the cut below has to read
      the selection after that. The two filters stack: the box narrows, the chip
      narrows again. */
+  var head = document.getElementById('ext-list-head');
+  if (head && grid.parentNode && head.nextElementSibling !== grid) grid.parentNode.insertBefore(head, grid);
   paintExtTagBar(grid, extNeedle);
   var list = extVisibleRows(extNeedle);
+  var listView = grid.getAttribute('data-ext-view') === 'list';
+  if (head) head.hidden = !listView || !list.length;
+  if (listView) list.sort(extListOrder);
   /* The column is permanent in the markup (.ext-on is on the frame from the
      start), so an empty list is laid out exactly like a full one and the empty
      state is where the first extension is created from — a panel that
@@ -615,10 +945,7 @@ function renderExtensionGrid(rows) {
    * So a card is memoised by name and rebuilt only when its own row differs from the
    * one it was drawn from; the rest are moved into place, which keeps the node. The
    * signature is the row as the panel receives it: if nothing that is on the card
-   * changed, nothing about the card changes.
-   *
-   * The order this paints in is extRowOrder's, and it is stable by construction now
-   * that the sort key is the name. */
+   * changed, nothing about the card changes. */
   /* A rebuilt card is a new node, and a new node has no focus. The one card that
      changes while the reader is on it is the one they just acted on, so the element
      they are holding is the thing to carry across: its identity inside the card
@@ -904,6 +1231,10 @@ function renderExtensionCard(ext) {
   }
   var descEl = tile.querySelector('.ext-card-desc');
   if (descEl) {
+    if (!desc) {
+      desc = extTagsOf(ext).map(function (tag) { return tag.label; }).join(' · ');
+      if (desc) descEl.classList.add('is-tag-fallback');
+    }
     descEl.textContent = desc;
     descEl.title = desc;
   }
@@ -2183,6 +2514,7 @@ function extTomlSeed() {
     '# description is the line a person reads; notes is what the agent is told.',
     '#   description = "what this extension is for"',
     '#   tags = ["media", "OCR"]',
+    '#   keywords = ["scan", "text recognition"] # Optional search aliases, not a copy of description or notes.',
     '#   notes = "when to reach for it, and how"'
   ].join(String.fromCharCode(10)) + String.fromCharCode(10);
 }

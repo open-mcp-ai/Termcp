@@ -676,29 +676,9 @@ func TestArchiveWearsTheHostsColumnsFrame(t *testing.T) {
 	}
 }
 
-// TestFoldingTheExtensionPlateHidesItsBody pins that folding actually collapses.
-//
-// The class was being applied and nothing moved: base.css's
-// `.section-body.collapsed { display: none }` was losing to this plate's own
-// `.workspace-exts .section-body { display: flex }`, which is more specific. The
-// class was on the element, the aria-expanded flipped, the choice persisted —
-// and the plate stayed exactly as tall as before. A test on the class list alone
-// would have passed, so this asserts the override exists.
-func TestFoldingTheExtensionPlateHidesItsBody(t *testing.T) {
-	css := readAppCSS(t)
-	if !strings.Contains(css, ".workspace-exts.is-folded .section-body { display: none; }") {
-		t.Error("folding the extension plate must hide its body at matching specificity; " +
-			"the shared .collapsed rule alone loses to this plate's own display")
-	}
-	// The keys go with the body: they act on a list that is no longer on screen.
-	if !strings.Contains(css, ".workspace-exts.is-folded .ext-head-actions { display: none; }") {
-		t.Error("a folded plate must not leave its batch keys offering actions on a hidden list")
-	}
-	// The state class goes on the PLATE, not the body, because the keys live on
-	// the header bar — outside the body the fold hides.
-	js := readAssetLF(t, "static/js/conn-form.js")
-	if !strings.Contains(js, "foldTarget: 'ext-plate'") {
-		t.Error("the fold's state class must land on the plate that contains both the bar and the body")
+func TestExtensionPlateHasNoFoldState(t *testing.T) {
+	if regexp.MustCompile(`(?m)^\s*\.workspace-exts\.is-folded\b`).MatchString(readAppCSS(t)) {
+		t.Error("the permanent extension plate must not hide its body or actions behind a fold state")
 	}
 }
 
@@ -715,12 +695,8 @@ func TestExtensionBatchKeysRideTheHeaderBar(t *testing.T) {
 		t.Fatal("the plate's header bar is gone")
 	}
 	for _, want := range []string{
-		/* The bar is the outer box and the trigger is a bare key inside it: a
-		   control cannot nest in a <button>, which is why the borders moved up one
-		   level so the keys could live INSIDE the bar rather than beside it. The
-		   keys themselves are flat (`.ext-key`), not the hosts column's batch row. */
 		`class="nethub-btn ext-head-bar" role="group"`,
-		`class="ext-fold-btn" id="sec-exts"`,
+		`class="ext-head-title" id="sec-exts"`,
 		`class="ext-head-actions" id="ext-head-actions"`,
 		`class="ext-key ext-key-icon" id="ext-sel-invert"`,
 		`class="nethub-open-split ext-add-split" id="ext-add-split"`,
@@ -728,12 +704,6 @@ func TestExtensionBatchKeysRideTheHeaderBar(t *testing.T) {
 		if !strings.Contains(head, want) {
 			t.Errorf("the header bar must carry %s", want)
 		}
-	}
-	// The keys sit in their own wrapper so a click on one never reaches the fold
-	// trigger sitting beside it — otherwise ticking a batch switch would collapse
-	// the plate out from under the cards it just selected.
-	if !strings.Contains(index, `class="ext-head-actions" id="ext-head-actions" onclick="event.stopPropagation()"`) {
-		t.Error("the header's key cluster must stop clicks from reaching the fold trigger")
 	}
 	/* One copy of each key. The plate's keys used to be rendered in the body as a
 	   toolbar AND carried on the bar for a while; two copies of an id means the

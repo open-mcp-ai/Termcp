@@ -64,9 +64,74 @@ func (s *Server) handleExtensionOps(ctx context.Context, request mcp.CallToolReq
 	}
 }
 
+type extensionSearchTerm struct {
+	text    string
+	literal *regexp.Regexp
+}
+
+// Keep the original phrase first, including its whitespace. Only the fallback
+// splits it into distinct words, with the same Unicode folding as the matcher.
+func extensionSearchTerms(text string) ([]extensionSearchTerm, error) {
+	if text == "" {
+		return nil, nil
+	}
+	parts := []string{text}
+	if words := strings.Fields(text); len(words) > 1 {
+		for _, word := range words {
+			if !slices.ContainsFunc(parts[1:], func(s string) bool { return strings.EqualFold(s, word) }) {
+				parts = append(parts, word)
+			}
+		}
+	}
+	terms := make([]extensionSearchTerm, 0, len(parts))
+	for _, part := range parts {
+		re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(part))
+		if err != nil {
+			return nil, err
+		}
+		terms = append(terms, extensionSearchTerm{part, re})
+	}
+	return terms, nil
+}
+
+func (term extensionSearchTerm) score(name, description string, tags, keywords []string) int {
+	exact := func(s string) bool { return strings.EqualFold(s, term.text) }
+	contains := term.literal.MatchString
+	switch {
+	case exact(name):
+		return 100
+	case slices.ContainsFunc(tags, exact):
+		return 80
+	case slices.ContainsFunc(keywords, exact):
+		return 70
+	case contains(name):
+		return 50
+	case slices.ContainsFunc(tags, contains), slices.ContainsFunc(keywords, contains):
+		return 30
+	case contains(description):
+		return 20
+	}
+	return 0
+}
+
+// Keep the two ranks separate: even a description phrase beats any sum of words.
+func extensionSearchRank(terms []extensionSearchTerm, name, description string, tags, keywords []string) (phrase, words int) {
+	if phrase = terms[0].score(name, description, tags, keywords); phrase > 0 {
+		return phrase, 0
+	}
+	for _, term := range terms[1:] {
+		score := term.score(name, description, tags, keywords)
+		if score == 0 {
+			return 0, 0
+		}
+		words += score
+	}
+	return 0, words
+}
+
 // handleExtensionList is the discovery call: every extension, its status, and
-// the handles an available one is driven through. Notes are deliberately absent
-// — they can be long, and an agent that wants them reads them with get.
+// the handles an available one is driven through. Notes and search keywords
+// belong to get, not to the list (including its JSON form).
 func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	names, err := s.extensions.Store().List()
 	if err != nil {
@@ -74,27 +139,32 @@ func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRe
 	}
 	args := request.GetArguments()
 	tag := getString(args, "tag", "")
-	var search *regexp.Regexp
-	if text := getString(args, "search", ""); text != "" {
-		// Literal substring with the same Unicode case folding as EqualFold.
-		search, err = regexp.Compile("(?i)" + regexp.QuoteMeta(text))
-		if err != nil {
-			return toolError(CodeInvalidArgument, "invalid search text"), nil
-		}
+	search, err := extensionSearchTerms(getString(args, "search", ""))
+	if err != nil {
+		return toolError(CodeInvalidArgument, "invalid search text"), nil
 	}
+	type match struct {
+		phrase, words int
+		entry         map[string]any
+	}
+	var matches []match
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		ext, err := s.extensions.Store().Load(name)
-		var tags []string
+		var tags, keywords []string
 		var description string
 		if err == nil {
-			tags, description = ext.Tags, ext.Description
+			tags, keywords, description = ext.Tags, ext.Keywords, ext.Description
 		}
 		if tag != "" && !slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, tag) }) {
 			continue
 		}
-		if search != nil && !search.MatchString(name) && !search.MatchString(description) && !slices.ContainsFunc(tags, search.MatchString) {
-			continue
+		var hit match
+		if search != nil {
+			hit.phrase, hit.words = extensionSearchRank(search, name, description, tags, keywords)
+			if hit.phrase == 0 && hit.words == 0 {
+				continue
+			}
 		}
 		var st extensions.Status
 		if tag != "" || search != nil {
@@ -124,7 +194,25 @@ func (s *Server) handleExtensionList(ctx context.Context, request mcp.CallToolRe
 		// A file that no longer parses is still listed, with the failure the
 		// reconciler recorded on it: the status explains the rest.
 		s.extensionRuntimeFields(entry, st, false)
-		out = append(out, entry)
+		if search == nil {
+			out = append(out, entry)
+		} else {
+			hit.entry = entry
+			matches = append(matches, hit)
+		}
+	}
+	if search != nil {
+		// Store.List supplies name order. Keep it for ties, before the text
+		// renderer takes its first page. Only the entries go on the wire.
+		slices.SortStableFunc(matches, func(a, b match) int {
+			if a.phrase != b.phrase {
+				return b.phrase - a.phrase
+			}
+			return b.words - a.words
+		})
+		for _, hit := range matches {
+			out = append(out, hit.entry)
+		}
 	}
 	b, err := json.Marshal(map[string]any{"extensions": out})
 	if err != nil {
@@ -727,6 +815,9 @@ func extensionConfigMap(ext *extensions.Extension) map[string]any {
 	}
 	if len(ext.Tags) > 0 {
 		entry["tags"] = ext.Tags
+	}
+	if len(ext.Keywords) > 0 {
+		entry["keywords"] = ext.Keywords
 	}
 	if ext.URL != "" {
 		entry["url"] = ext.URL

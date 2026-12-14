@@ -89,78 +89,14 @@
   max-height: 100%;
 }
 
-/* ---- The plate's header bar -------------------------------------------------
-   ONE bar holding the title trigger and the batch keys, not a trigger with a
-   cluster hung beside it. The bar carries .nethub-btn's dressing — the border,
-   the 50px height, the focus treatment — and the trigger lives inside it as the
-   leading cell, so the keys read as this column's controls rather than as a
-   right-aligned afterthought with a box of its own.
-
-   The move is not cosmetic: a control cannot be nested inside a <button>, so the
-   look had to move up a level to let the keys sit inside the bar at all. That is
-   exactly why the first attempt put them outside — and why it looked wrong. */
+/* Extension header */
 .ext-head { container: ext-head / inline-size; flex: 0 0 auto; display: flex; min-width: 0; }
-/* The bar reuses .nethub-btn's DRESSING but not its geometry: that rule is
-   `flex: 0 0 50px` (a trigger sized to its own content in a column), while this
-   element is a full-width row that holds the trigger and the keys. Without the
-   override the bar collapsed to 50px and the keys hung outside its border —
-   which is exactly the "floating cluster on the right" the layout was supposed
-   to stop being. */
 .ext-head .ext-head-bar {
-  flex: 1 1 auto; width: auto; min-width: 0; padding: 0;
-  display: flex; align-items: center; gap: 0;
+  flex: 1 1 auto; min-width: 0; padding: 0 10px;
+  justify-content: flex-start; cursor: default;
 }
-/* The trigger is a bare key now: the bar around it owns the border, so this must
-   not draw a second one. It holds the glyph and the title word only, and is sized
-   to that content — the filter box rides immediately to its right, beside the
-   title, which is where a reader looks for it. The count and the fold caret are
-   NOT in here any more: they live in `.ext-head-tail` at the bar's right end, so
-   the readout stays where it belongs instead of being dragged left next to the
-   title. (An <input> also cannot live inside a <button> — the button would
-   swallow its keystrokes and fold the column on every character.) */
-.ext-head-bar .ext-fold-btn {
-  flex: 0 0 auto; min-width: 0; height: 100%;
-  display: flex; align-items: center; gap: 8px;
-  padding: 0 10px;
-  border: 0; background: transparent; color: inherit; cursor: pointer;
-  font: inherit; font-family: var(--font-mono); font-size: .72rem;
-  font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
-  text-align: left;
-}
-.ext-head-bar .ext-fold-btn:focus-visible {
-  outline: none; box-shadow: inset 0 0 0 2px var(--accent-ring);
-}
-/* The tail group: the count and the fold caret, together at the bar's right end,
-   between the filter box and the action keys.
- *
- * They were inside the fold trigger while it filled the bar. With the filter box
- * beside the title the trigger is content-sized, and a count inside it would sit
- * next to the title — the readout drifting left on every window. As a sibling
- * group this row has ONE auto margin (here), which pins the readout and the caret
- * to the right edge whatever the middle of the bar does.
- *
- * `role=button` + a click handler that presses the real trigger: the pair used to
- * fold the column because they were inside the button, and that behaviour is kept
- * rather than silently dropped. */
-.ext-head-tail {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
-  /* Pushes the right-hand cluster (tail, divider, actions) to the bar's end in
-     the themes WITHOUT the gauge. Cyberpunk moves the push onto the gauge instead
-     — one visible auto margin per theme, or the slack splits in two and the
-     readout drifts off the right edge. */
-  margin-left: auto;
-  padding: 0 6px; height: 100%;
-  cursor: pointer; user-select: none;
-}
-.ext-head-tail:focus-visible {
-  outline: none; box-shadow: inset 0 0 0 2px var(--accent-ring);
-}
-/* The column's count, beside the caret in the tail group.
- *
- * It used to be a line of its own above the cards, labelled "Extensions:" — directly
- * under a header that already says "Extensions", which is the same word twice, one
- * row apart. On the header the number belongs to the column, and the body is left
- * to the cards. The archive's count rides its own header the same way. */
+.ext-head-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ext-head-tail { display: flex; flex: none; }
 .ext-head-bar .ext-count-badge {
   flex: 0 0 auto; margin-left: 0;
   min-width: 18px; padding: 1px 5px;
@@ -169,26 +105,15 @@
   font: 700 .62rem/1.4 var(--font-mono); letter-spacing: 0; text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.ext-head-bar .nethub-caret { margin-left: 0; }
 /* The capacity bar is the CYBERPUNK theme's, and it is hidden by default rather than
  * absent from the markup: a theme may restyle a column, never owe it structure. The
  * theme also renames the column to 义体容量 through the catalog, so this same number
  * reads as a capacity there. */
 .ext-capacity-track,
 .ext-capacity-fill { display: none; }
-/* The keys sit inside the bar, on its right end, separated by a hairline: they
-   are a different control from the fold, and the line says so without a gap that
-   would break the bar's border into two boxes. */
-/* The keys are ONE group pinned to the bar's right end, and the order inside it
-   is fixed from the right: invert never moves, add sits left of it, and the keys
-   that answer a selection grow leftwards from there. Growing at the right end
-   instead would slide the bar's own controls out from under the pointer on every
-   tick — the one thing a batch control must not do. */
 .ext-head-actions {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
-  position: relative; padding: 0 10px;
-  border-left: 1px solid var(--border-subtle);
-  height: 60%;
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px;
+  position: relative; justify-content: flex-end;
 }
 /* The batch toolbar, stripped of the row box it had when it was a band under the
    title: no padding, no divider, no bottom margin — the bar around it is the box
@@ -197,13 +122,7 @@
   padding: 0; margin: 0; border-bottom: 0; gap: 8px;
   align-items: center;
 }
-/* ---- The plate's flat keys --------------------------------------------------
-   The extension plate's controls are not the hosts column's batch row: they are
-   plain keys on the header bar, because this column has no selection MODE to
-   enter — every card is tickable all the time (see extensions.js). So they are
-   dressed like keys, not like switches: a bordered chip with a glyph and a word,
-   which is also what makes them read as the same family as the fold trigger they
-   sit beside rather than as a second toolbar. */
+/* Extension toolbar keys */
 .ext-key {
   flex: 0 0 auto; height: 30px; padding: 0 10px;
   display: inline-flex; align-items: center; gap: 6px;
@@ -287,40 +206,9 @@
 .ext-key.all-checked .ic-hollow { display: none; }
 .ext-key.all-checked .ic-solid { display: block; }
 .ext-key.all-checked { color: var(--accent); border-color: var(--accent-border); }
-/* Folded, the whole bar shrinks to its trigger: the keys control a list that is
-   no longer on screen, and the caret turns to point the way the plate will move —
-   the same rotation language as every other fold on this page. */
-.workspace-exts.is-folded .ext-head-actions { display: none; }
-.workspace-exts.is-folded .section-body { display: none; }
-.workspace-exts.is-folded .ext-head-tail .nethub-caret { transform: rotate(180deg); }
-.workspace-exts .nethub-caret { transition: transform .2s ease; }
-
-/* Folded, the body is GONE. The shared .section-body.collapsed rule in base.css
-   says the same thing, but this plate's own `.workspace-exts .section-body`
-   declaration (a wrapping flex flow) is more specific and would win, leaving a
-   collapsed body still laid out — which is exactly what happened: the class was
-   on the element and the height never changed. Restated at matching specificity. */
-.workspace-exts.is-folded .section-body { display: none; }
-/* The keys go with the body: they act on a list that is no longer on screen. */
-.workspace-exts.is-folded .ext-head-actions { display: none; }
-/* The caret points the way the plate will move — the same rotation language every
-   other fold on this page uses. */
-.workspace-exts.is-folded .ext-head-tail .nethub-caret { transform: rotate(180deg); }
-.workspace-exts .nethub-caret { transition: transform .2s ease; }
-
 .workspace-exts .section-body {
   position: relative;
-  display: flex; flex-wrap: wrap; gap: 12px; align-content: flex-start;
-  /* `min-height: 0` used to be here, and it is what let an empty plate collapse to
-     16px while a populated one was 77px. The plate has an inscription printed on it
-     and an authoring surface to aim at, so it keeps a floor: the empty column and the
-     first card are now the same height. */
-  /* 77px: EXACTLY ONE CARD (61px + 16px padding).
-   *
-   * An empty plate used to collapse to 16px (its padding) while a single card made it
-   * 77px — a jump of 61px the moment the first extension was created. With the floor
-   * matched to the card, the empty plate, a plate with 1 card and a plate with 2 cards
-   * on one line are all 77px: zero shift when the author creates their first extension. */
+  display: flex; flex-direction: column; gap: 12px; container: ext-list / inline-size;
   min-height: 77px; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
 }
 /* A REAL GRID NOW, no longer dissolved into the body's wrap flow. The tag bar sits
@@ -539,7 +427,7 @@
   font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   transition: background .14s ease, border-color .14s ease, color .14s ease, box-shadow .14s ease;
 }
-.nethub-btn:hover { background: var(--bg-card-hover); border-color: var(--accent-border); color: var(--accent-hover); }
+.nethub-btn:where(:not(.ext-head-bar)):hover { background: var(--bg-card-hover); border-color: var(--accent-border); color: var(--accent-hover); }
 .nethub-btn:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--accent-ring); }
 .nethub-icon { display: block; width: 34px; height: 34px; flex: 0 0 34px; }
 .nethub-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1459,24 +1347,10 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
   flex: 0 0 auto;
   padding: 0 10px 8px;
 }
-/* When the box rides the extension header bar (beside the column's title): a
-   compact inline field with a fixed width, one small gap from the trigger, and
-   no vertical padding — the bar is its box. It must not grow: the action keys
-   to its right keep their place, and a filter that ate the free space would
-   shove them out from under the pointer. */
 .archive-search.grid-search-inhead {
-  flex: 0 0 auto;
-  width: 170px;
-  /* INSIDE the action cluster, first thing after the divider hairline. It does
-     not carry an auto margin here: the cluster itself is pinned right by the
-     gauge (cyberpunk) or the tail (other themes), so the box just leads the
-     verbs at a fixed gap. */
-  margin-left: 0;
-  padding: 0;
+  flex: 1 1 170px; min-width: 0; max-width: 520px;
+  margin-inline: auto; padding: 0;
 }
-/* Folded, the box goes with the body and the action keys: it filters a list that
-   is not on screen, and the folded bar is meant to shrink back to its trigger. */
-.workspace-exts.is-folded .grid-search-inhead { display: none; }
 
 /* The side panels can leave the header much narrower than the viewport.
    Compact the keys and let the search field shrink before adding a row. */
@@ -1487,29 +1361,24 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
   .ext-head-actions .ext-key,
   .ext-head-actions .ext-add-split .batch-open-main { padding: 0 8px; }
   .archive-search.grid-search-inhead { flex: 1 1 60px; width: auto; min-width: 60px; }
-  .ext-head-actions { flex: 0 1 auto; min-width: 0; }
 }
-/* Reserve the second row even before selection so invert stays under the
-   pointer as batch keys appear. Folding hides the entire row. */
+/* Let search share the title line when the keys wrap below it. */
 @container ext-head (max-width: 620px) {
-  .ext-head .ext-head-bar.nethub-btn { flex-wrap: wrap; height: auto; min-height: 50px; }
-  .ext-head .ext-head-bar .ext-fold-btn { height: auto; min-height: 48px; }
-  .ext-head .ext-head-bar .ext-head-tail { height: auto; align-self: stretch; }
-  .ext-head .ext-head-bar .ext-head-actions {
-    flex: 1 1 100%; height: auto; justify-content: flex-end;
-    padding: 0 10px 8px; border-left: 0;
+  .ext-head .ext-head-bar.nethub-btn {
+    flex-wrap: wrap; height: auto; min-height: 50px; padding-block: 8px;
+    justify-content: flex-end;
   }
+  .ext-head-tail { margin-right: auto; }
+  .ext-head-actions { display: contents; }
+  .archive-search.grid-search-inhead { flex-basis: 120px; }
 }
 @container ext-head (max-width: 479px) {
-  .ext-head-actions { gap: 6px; }
-  .ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }
+  .ext-head .ext-head-bar { gap: 6px; }
   .archive-search.grid-search-inhead { min-width: 44px; }
 }
-/* At the start of the three-column layout even the icon keys can
-   consume the full row. Give search its own line when that happens. */
 @container ext-head (max-width: 350px) {
-  .ext-head-actions { flex-wrap: wrap; }
-  .archive-search.grid-search-inhead { flex-basis: 100%; }
+  .ext-head .ext-head-bar { padding-inline: 5px; gap: 4px; }
+  .archive-search.grid-search-inhead { flex-basis: 60px; }
 }
 .archive-search-input {
   width: 100%;
@@ -1769,50 +1638,18 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
 .workspace-sessions:not(.workspace-exts) .section-body { min-height: 180px; }
 .workspace-sessions .conn-grid { gap: 12px; }
 
-/* ---- The extension catalog: a tag bar over a card grid ----------------------
-   The plate's body is a COLUMN now: the tag bar (present only while some extension
-   carries a tag) and, under it, the grid. This supersedes the single wrap flow the
-   header comments describe.
-
-   NO `display` IS DECLARED HERE, and that is deliberate. The body's display belongs
-   to two rules above: flex while open, none while the plate is folded. Restating it
-   at any specificity that could beat `.workspace-exts.is-folded .section-body` is
-   how a folded plate keeps its body on screen, so this rule only turns the existing
-   flex flow on its side. The 77px floor and the 8/16px inset are untouched too. */
-.workspace-exts .section-body {
-  flex-direction: column; flex-wrap: nowrap; align-items: stretch;
-}
-
-/* The tag bar: one row of chips that scrolls sideways when the tags outgrow it.
- *
- * It bleeds to the plate's edges (the negative margin undoes the body's 16px inset,
- * the padding puts it back) so the hairline under it spans the plate and a chip can
- * scroll out under the edge instead of being cut 16px short of it.
- *
- * THE SCROLLBAR IS VISIBLE HERE, thin and in the panel's own colours. theme.css
- * hides scrollbars on the page layer, which is right for a region a wheel can
- * scroll; a wheel does not scroll sideways, so on a desktop with a mouse a hidden
- * bar would leave the far chips unreachable. Setting scrollbar-width is also what
- * makes the ::-webkit-scrollbar rules stand down in Chromium. Touch keeps its swipe
- * and gets no bar (see the coarse-pointer block below).
- *
- * `flex: 0 0 auto`: a scroll container's automatic minimum size is zero, so as a
- * flex item in a capped column it would be the first thing squeezed flat. */
+/* JS measures the chips and moves overflow behind More. Keep the row at its
+   natural height and the hairline flush with the plate, even during measurement. */
 .workspace-exts .ext-tagbar {
   flex: 0 0 auto; min-width: 0;
   display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
-  margin: 0 -16px; padding: 4px 16px 8px;
-  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  margin: 0 -16px; padding: 4px 16px 8px; overflow: clip;
   border-bottom: 1px solid var(--border-subtle);
-  scroll-padding-inline: 16px; -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin; scrollbar-color: var(--term-border-4) transparent;
 }
 .workspace-exts .ext-tag-chip {
-  appearance: none; -webkit-appearance: none;
-  /* Never shrinks (the bar scrolls instead), but never grows past a cap either: a
-     tag is the author's text and one long tag must not become the whole bar. The
-     name inside is what gives up width; the chip's title carries the full label. */
-  flex: 0 0 auto; max-width: min(240px, 70vw); min-width: 0; margin: 0; cursor: pointer;
+  box-sizing: border-box; appearance: none; -webkit-appearance: none;
+  flex: 0 0 auto; max-width: min(240px, 70%); min-width: 0; margin: 0; cursor: pointer;
+  touch-action: manipulation;
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 12px;
   font: 500 12px/1 var(--font-sans); letter-spacing: -0.005em; white-space: nowrap;
   color: var(--text-secondary); background: transparent;
@@ -1840,6 +1677,61 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
   flex: 0 0 auto;
   font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; opacity: .8;
 }
+
+/* All and More keep their natural widths. Only the pinned selection yields. */
+.workspace-exts .ext-tag-chip[aria-pressed="true"]:not([data-ext-tag-kind="all"]) { flex-shrink: 1; }
+.workspace-exts .ext-tag-chip[hidden], #ext-tagbar[hidden] { display: none; }
+#ext-tag-more { font-variant-numeric: tabular-nums; }
+#ext-tag-more[aria-expanded="true"] {
+  color: var(--text-primary); background-color: var(--accent-surface); border-color: var(--accent-border);
+}
+
+/* Mounted on body. JS places the panel above or below the trigger and caps
+   its height to the available space. Only the results give up height. */
+#ext-tag-popover {
+  position: fixed; inset: auto; margin: 0; z-index: var(--z-popover);
+  box-sizing: border-box; width: min(280px, 100vw - 24px); max-height: calc(100dvh - 24px);
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; overflow: clip;
+  background: var(--bg-elevated); color: var(--text-primary);
+  border: 1px solid var(--border-subtle); border-radius: 14px;
+  box-shadow: 0 2px 5px var(--shadow-soft), 0 10px 28px var(--shadow-dropdown);
+  font: 400 13px/1.4 var(--font-sans);
+}
+#ext-tag-popover[hidden] { display: none; }
+#ext-tag-popover[popover]:not(:popover-open) { display: none; }
+#ext-tag-search {
+  flex: none; width: 100%; min-width: 0; height: 32px; margin: 0; padding: 0 10px;
+  border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: var(--bg-input); color: inherit; font: inherit;
+}
+#ext-tag-search::placeholder { color: var(--text-muted); opacity: 1; }
+#ext-tag-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#ext-tag-options {
+  min-height: 0; max-height: 320px; overflow: hidden auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+}
+.ext-tag-option {
+  appearance: none; -webkit-appearance: none;
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 34px;
+  margin: 0; padding: 5px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; font: inherit; text-align: start;
+  cursor: pointer; touch-action: manipulation;
+}
+.ext-tag-option[hidden] { display: none; }
+.ext-tag-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-tag-option .ext-tag-count {
+  flex: none; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) {
+  .ext-tag-option:hover { background: var(--bg-subtle); }
+}
+.ext-tag-option[aria-pressed="true"] {
+  background: var(--accent-surface); color: color-mix(in srgb, var(--accent) 50%, var(--text-primary));
+  font-weight: 600;
+}
+.ext-tag-option:active { background: var(--accent-surface); }
+.ext-tag-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ext-tag-empty { padding: 16px 10px; text-align: center; color: var(--text-muted); overflow-wrap: anywhere; }
 
 /* The cards, as grid items. GEOMETRY ONLY: the border, the fill and the corner are
    the shared card's and the theme's (its corner strokes are background-image layers,
@@ -1925,31 +1817,54 @@ html:is([data-theme="default-light"], [data-theme="default-dark"])
 }
 .ext-card .ext-scope { color: var(--text-muted); }
 
-/* Narrow lists keep the title and status lines. Wide lists reserve both
-   action columns even when the run button is absent. */
-#ext-grid[data-ext-view="list"] {
-  container: ext-list / inline-size; grid-template-columns: minmax(0, 1fr); gap: 4px;
-}
+#ext-grid[data-ext-view="grid"] .ext-card-desc.is-tag-fallback { visibility: hidden; }
+
+#ext-grid[data-ext-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 #ext-grid[data-ext-view="list"] > .ext-card { padding: 4px 12px; }
-#ext-grid[data-ext-view="list"] .entry-card-main { grid-template-rows: 32px 32px; row-gap: 0; }
-@container ext-list (width < 600px) {
-  .ext-card .ext-card-desc { display: none; }
-  #ext-grid .ext-card-tick { margin-top: 8.5px; }
-  #ext-grid .node-lamp { margin-top: 12px; }
+#ext-grid[data-ext-view="list"] .entry-card-main { grid-template-rows: 32px 18px 32px; row-gap: 0; }
+
+/* The heading and rows share the body container and the same action slots. */
+.ext-list-head:not([hidden]) {
+  display: grid; align-items: center; flex: none;
+  /* Card edge, tick, lamp and two gaps */
+  padding-inline: calc(13px + 15px + 8px + 2 * 9px) 13px; margin-bottom: -6px;
+  font: 600 12px/1.5 var(--font-sans); color: var(--text-secondary);
 }
-@container ext-list (min-width: 600px) {
-  #ext-grid[data-ext-view="list"] > .ext-card { height: 48px; padding-block: 0; }
+.ext-list-head button {
+  justify-self: start; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; cursor: pointer;
+}
+.ext-list-head button:is(:hover, [aria-pressed="true"]) { color: var(--accent); }
+.ext-list-head [aria-pressed="true"][data-direction="asc"]::after { content: " ↑"; }
+.ext-list-head [aria-pressed="true"][data-direction="desc"]::after { content: " ↓"; }
+
+@container ext-list (width < 640px) {
+  .ext-list-head { grid-template-columns: auto auto; justify-content: space-between; }
+  .ext-list-head span { display: none; }
+  #ext-grid[data-ext-view="list"] .ext-card-tick { margin-top: 8.5px; }
+  #ext-grid[data-ext-view="list"] .node-lamp { margin-top: 12px; }
+}
+@container ext-list (min-width: 450px) {
   #ext-grid[data-ext-view="list"] .entry-card-main {
-    grid-template: auto / minmax(0, 1fr) minmax(0, 1.3fr) minmax(190px, 1.2fr) 32px 32px;
+    grid-template: 32px 18px / minmax(0, 1fr) 180px 32px 32px;
     column-gap: 8px;
   }
-  #ext-grid .entry-card-inner { height: 100%; align-items: center; }
-  #ext-grid :is(.ext-card-tick, .node-lamp) { margin-top: 0; }
-  #ext-grid .conn-nm-row { display: contents; }
-  #ext-grid .entry-card-main > *, #ext-grid .conn-nm-row > * { grid-row: 1; }
-  #ext-grid .ext-run-btn { grid-column: 4; }
-  #ext-grid .conn-edit-btn { grid-column: 5; }
-  #ext-grid .conn-nm-row button { justify-self: center; }
+  #ext-grid[data-ext-view="list"] .conn-nm-row { display: contents; }
+  #ext-grid[data-ext-view="list"] .ext-card-desc { grid-area: 2 / 1 / auto / -1; }
+  #ext-grid[data-ext-view="list"] .conn-nm-row button { grid-row: 1; justify-self: center; }
+  #ext-grid[data-ext-view="list"] .ext-run-btn { grid-column: -3; }
+  #ext-grid[data-ext-view="list"] .conn-edit-btn { grid-column: -2; }
+}
+@container ext-list (min-width: 640px) {
+  #ext-grid[data-ext-view="list"] > .ext-card { height: 48px; padding-block: 0; }
+  .ext-list-head, #ext-grid[data-ext-view="list"] .entry-card-main {
+    grid-template: auto / clamp(160px, 22cqi, 220px) minmax(0, 1fr) 200px 32px 32px;
+    column-gap: 8px;
+  }
+  .ext-col-actions { grid-column: span 2; text-align: center; }
+  #ext-grid[data-ext-view="list"] .ext-card-desc { grid-area: auto; }
+  #ext-grid[data-ext-view="list"] .entry-card-inner { height: 100%; align-items: center; }
+  #ext-grid[data-ext-view="list"] :is(.ext-card-tick, .node-lamp) { margin-top: 0; }
 }
 
 /* The two default themes dress the directory like a Finder / System Settings pane:
@@ -2071,10 +1986,12 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
     touch-action: manipulation;
   }
 }
-/* Touch: the bar is swiped, so the scrollbar that a mouse needs is only clutter. */
-@media (pointer: coarse) and (hover: none) {
-  .workspace-exts .ext-tagbar { scrollbar-width: none; }
-  .workspace-exts .ext-tagbar::-webkit-scrollbar { display: none; }
+@container ext-list (width < 320px) {
+  .workspace-exts .ext-tag-chip { padding-inline: 8px; gap: 4px; }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  #ext-tag-search { height: 40px; font-size: 16px; }
+  .ext-tag-option { min-height: 44px; font-size: 14px; }
 }
 
 /* The resource list is the only scrolling region, and it GROWS ONLY WHEN IT
@@ -2121,29 +2038,6 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
   background: var(--bg-card); color: var(--text-secondary); cursor: pointer;
   user-select: none; font: inherit;
 }
-/* Folded, the whole bar shrinks to its trigger: the keys control a list that is
-   no longer on screen, and the caret turns to point the way the plate will move —
-   the same rotation language as every other fold on this page. */
-.workspace-exts.is-folded .ext-head-actions { display: none; }
-.workspace-exts.is-folded .section-body { display: none; }
-.workspace-exts.is-folded .ext-head-tail .nethub-caret { transform: rotate(180deg); }
-.workspace-exts .nethub-caret { transition: transform .2s ease; }
-
-/* Folded, the body is GONE. The shared .section-body.collapsed rule in base.css
-   says the same thing, but this plate's own `.workspace-exts .section-body`
-   declaration (a wrapping flex flow) is more specific and would win, leaving a
-   collapsed body still laid out — which is exactly what happened: the class was
-   on the element and the height never changed. Restated at matching specificity. */
-.workspace-exts.is-folded .section-body { display: none; }
-/* The keys go with the body: they act on a list that is no longer on screen. */
-.workspace-exts.is-folded .ext-head-actions { display: none; }
-/* The caret points the way the plate will move — the same rotation language every
-   other fold on this page uses. */
-.workspace-exts.is-folded .ext-head-tail .nethub-caret { transform: rotate(180deg); }
-.workspace-exts .nethub-caret { transition: transform .2s ease; }
-
-/* duplicate removed; see rule near line 262 */
-
 /* ---- The extension plate's batch row, sized for a WIDE region -------------
    The shared row (.drawer-toolbar + .nethub-select-toggle above) is a DRAWER
    row: its switch grows to fill the strip and its companion keys appear beside
@@ -2807,8 +2701,6 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .archive-coun
 html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(.drawer-add.drawer-add-grow, .ext-add-split .nethub-open-plate) { border-style: solid; }
 html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub-open-plate > .batch-open-main { border-radius: 7px 0 0 7px; }
 html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub-open-plate > .batch-open-caret { border-radius: 0 7px 7px 0; }
-html:is([data-theme="default-light"], [data-theme="default-dark"]) .ext-fold-btn { border-radius: 12px 0 0 12px; }
-html:is([data-theme="default-light"], [data-theme="default-dark"]) .ext-head-tail { border-radius: 0 12px 12px 0; }
 @media (max-width: 799px) {
   html:is([data-theme="default-light"], [data-theme="default-dark"]) #sec-entries-body { border-radius: 0 12px 12px 0; }
   html:is([data-theme="default-light"], [data-theme="default-dark"]) .extpanel-body { border-radius: 12px 0 0 12px; }

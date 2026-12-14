@@ -332,41 +332,13 @@
 }
 .workspace-sessions .section-header:hover { background-image: linear-gradient(90deg, var(--accent-surface), transparent 60%); }
 
-/* Cyberware capacity: the LONG HUD bar on the extensions header.
- *
- * The theme renames this column 义体容量 (nav.extensions), so the number against it is
- * a capacity and gets a segmented energy track behind it. The track is a child of the
- * header BAR (not of the fold trigger), so it sits between the filter box and the
- * count: `flex: 1 1 auto` makes it span that free space, because a short bar floating
- * in a wide header reads as decoration while a track spanning the row reads as the
- * gauge the number is reporting from. Inside the trigger it could not do that — it
- * landed left of the filter box, i.e. on the wrong side of the title's own controls.
- *
- * The base sheet hides the track; this is the only sheet that lays it out. Same rule
- * as everywhere else in this theme: restyle a column, never owe it structure. */
-.ext-head-bar .ext-capacity-track,
-.ext-capacity-track {
-  display: block;
-  /* A LONG track again: it spans every pixel between the title and the count.
-     The filter box that once stranded it mid-bar now lives right of the divider
-     inside the action cluster, so the gauge is free to stretch without pushing
-     anything around — and a track that spans the row reads as the gauge the
-     number is reporting from, which is the whole point of the shape. It ends 4px
-     before the count: [======gauge======] 8/∞ is one readout. */
-  flex: 1 1 auto; height: 9px; min-width: 80px;
-  margin: 0 4px 0 6px;
+/* Keep the capacity gauge beside the count as the search field grows. */
+.ext-head-bar .ext-capacity-track {
+  display: block; flex: 0 0 clamp(32px, 5cqi, 40px); height: 9px;
   background: rgba(0, 0, 0, .55);
   border: 1px solid var(--accent-border);
   box-shadow: inset 0 0 6px rgba(0, 0, 0, .8), 0 0 4px var(--accent-surface);
   position: relative; overflow: hidden;
-}
-/* The stretching gauge consumes the row's slack itself, so the tail gives its own
-   auto margin up here: two pushes would split the slack and float the count away
-   from the gauge's end. In the themes without a gauge the tail keeps its push
-   (see the base sheet). */
-.ext-head-bar .ext-head-tail { margin-left: 0; }
-@container ext-head (max-width: 620px) {
-  .ext-head-bar .ext-capacity-track { min-width: 32px; }
 }
 .ext-capacity-track .ext-capacity-fill {
   display: block; height: 100%;

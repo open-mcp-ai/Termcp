@@ -555,29 +555,24 @@ func TestExtensionCountRidesTheHeader(t *testing.T) {
 	if head == "" {
 		t.Fatal("the extension header bar is gone")
 	}
-	if !strings.Contains(head, `id="ext-count"`) {
-		t.Error("the count must sit on the header trigger, beside the title it counts")
+	for _, want := range []string{
+		`<span class="ext-head-title" id="sec-exts"`, `class="nethub-glyph"`, `id="ext-head-label"`,
+		`id="ext-capacity-track"`, `<span class="ext-head-tail" id="ext-head-tail"`, `id="ext-count"`,
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("extension header missing %s", want)
+		}
 	}
-	if !strings.Contains(head, `id="ext-head-label"`) {
-		t.Error("the header must keep the column's title")
-	}
-	// The count lives in the header's TAIL group, outside the fold trigger: the
-	// trigger now holds only the glyph and the title word, because the filter box
-	// rides immediately beside the title (and an <input> cannot live in a <button>).
-	// Keeping the count inside the trigger would drag it left, next to the title.
-	fold := between(t, index, `class="ext-fold-btn"`, "</button>")
-	if strings.Contains(fold, `id="ext-count"`) {
-		t.Error("the count must not ride inside the fold trigger: with the filter beside the title it would " +
-			"be dragged left instead of staying at the bar's right end")
-	}
-	tail := between(t, index, `id="ext-head-tail"`, "</span>")
-	if !strings.Contains(tail, `id="ext-count"`) {
-		t.Error("the count belongs in the tail group at the bar's right end")
-	}
-	// The tail still folds the column, as it did while it sat inside the trigger.
-	ext0 := readAssetLF(t, "static/js/extensions.js")
-	if !strings.Contains(ext0, "headTail.addEventListener('click'") {
-		t.Error("the tail group must fold the column on click, or the readout stops acting like part of the trigger")
+	// Workspace tabs can precede the classic title and have their own tab stops.
+	for _, part := range []string{
+		between(t, head, `<span class="ext-head-title"`, `<span class="ext-capacity-track"`),
+		between(t, head, `<span class="ext-head-tail"`, `<div class="ext-head-actions"`),
+	} {
+		for _, stale := range []string{"<button", `role="button"`, "aria-expanded", "tabindex=", "nethub-caret", "ext-fold-btn"} {
+			if strings.Contains(part, stale) {
+				t.Errorf("extension title and count are passive, found %s in %s", stale, part)
+			}
+		}
 	}
 	// Nothing may reintroduce the separate readout line.
 	body := between(t, index, `id="sec-exts-body"`, "</div>")
@@ -603,85 +598,122 @@ func TestExtensionCountRidesTheHeader(t *testing.T) {
 		t.Error("ext.empty.text is retired: nothing references it any more")
 	}
 
-	// The filter box lives INSIDE the action cluster, first after the divider
-	// hairline: [title] … [gauge] [count ▾] │ [filter] [verbs]. The readout stays
-	// left of the divider with the title; the filter leads the verbs on the action
-	// side, so it cannot sit between the gauge and the number the gauge reports.
 	css := readAssetLF(t, "static/css/workspace.css")
-	box := between(t, css, ".archive-search.grid-search-inhead {", "}")
-	if strings.Contains(box, "margin-left: auto") {
-		t.Error("the filter box must not carry an auto margin inside the action cluster: it would fight the " +
-			"cluster's own pinning and strand the verbs off the right edge")
-	}
-
-	// EXACTLY ONE auto margin per theme. Outside cyberpunk the tail group carries
-	// it; under cyberpunk the gauge takes the push (so it hugs the count) and the
-	// tail gives its up. A second margin anywhere splits the slack and floats the
-	// readout mid-bar.
-	tailCSS := between(t, css, ".ext-head-tail {", "}")
-	if !strings.Contains(tailCSS, "margin-left: auto") {
-		t.Error("the tail group pins the right-hand cluster in the non-gauge themes")
-	}
-	badge := between(t, css, ".ext-head-bar .ext-count-badge {", "}")
-	if strings.Contains(badge, "margin-left: auto") {
-		t.Error("the count badge must not carry an auto margin: the tail group owns the push")
-	}
-	actions := between(t, css, ".ext-head-actions {", "}")
-	if strings.Contains(actions, "margin-left: auto") {
-		t.Error("the action cluster must not carry a second auto margin: it would split the slack with the " +
-			"tail group and strand the filter box in the middle of the bar")
-	}
-
-	cyber := readAssetLF(t, "themes/cyberpunk/assets/static/css/theme.css")
-	track := between(t, cyber, ".ext-head-bar .ext-capacity-track,", "}")
-	if !strings.Contains(track, "flex: 1 1 auto") {
-		t.Error("the cyberpunk gauge must span the row's free space (`flex: 1 1 auto`)")
-	}
-	if !strings.Contains(track, "margin: 0 4px 0 6px") {
-		t.Error("the gauge must end tightly against the count (4px gap) while spanning from the title")
-	}
-	if !strings.Contains(cyber, ".ext-head-bar .ext-head-tail { margin-left: 0; }") {
-		t.Error("under cyberpunk the tail must give up its auto margin, or the slack splits in two")
+	for _, selector := range []string{".ext-head-tail", ".ext-head-bar .ext-count-badge", ".ext-head-actions", ".archive-search.grid-search-inhead"} {
+		if strings.Contains(between(t, css, selector+" {", "}"), "margin-left: auto") {
+			t.Errorf("%s must leave the available space to the search field", selector)
+		}
 	}
 }
 
-// TestExtensionHeaderFoldsFromTheWholeBar pins the fold surface after the header
-// grew a filter box.
-//
-// The trigger used to fill the bar, so every click in the bar folded the column.
-// With the filter box and the count tail as siblings inside .ext-head-bar, the
-// trigger is title-sized and clicks in the bar's free space fell between
-// handlers: the fold looked broken everywhere except the title word. The bar is
-// the fold surface again — and three exclusions keep that from becoming a
-// double-toggle or an accidental fold while typing:
-//
-//   - the bar ignores clicks the trigger or the tail already handled (both bubble
-//     through it, and each toggles once on its own);
-//   - the filter box stops its own clicks, so clicking into the field never folds
-//     the plate the reader is filtering;
-//   - the action cluster stops its own clicks in the markup.
-func TestExtensionHeaderFoldsFromTheWholeBar(t *testing.T) {
-	conn := readAssetLF(t, "static/js/conn-form.js")
-	// The fold is one function reused by both surfaces.
-	if !strings.Contains(conn, "var fold = function (e) {") {
-		t.Fatal("the fold handler must be one named function: two copies would drift")
-	}
-	if !strings.Contains(conn, "header.addEventListener('click', fold);") {
-		t.Error("the trigger must still fold on click")
-	}
-	barBind := between(t, conn, "if (bar && bar.classList.contains('ext-head-bar')) {", "\n  }\n")
-	if !strings.Contains(barBind, "bar.addEventListener('click'") {
-		t.Error("the whole header bar must fold: the trigger is title-sized now, so clicks in the bar's free " +
-			"space would otherwise do nothing")
-	}
-	if !strings.Contains(barBind, "#sec-exts, #ext-head-tail") {
-		t.Error("the bar must skip clicks the trigger and the tail already handled, or one press toggles twice")
-	}
+const classicExtensionHeaderProbe = `
+function checkClassicHeader() {
+  const bar = get('.ext-head > .nethub-btn.ext-head-bar[role=group]');
+  for (const selector of ['#workspace-tabs', '#workspace-archive-actions', '#workspace-tools']) {
+    const el = get(selector);
+    check(!el.getClientRects().length && ![...el.querySelectorAll('button,input')].some(c => c.getClientRects().length),
+          selector + ' occupies classic layout');
+  }
+  const parts = [...bar.children].filter(el => !el.matches('#workspace-tabs, #workspace-archive-actions'));
+  check(parts.map(el => el.id).join() === 'sec-exts,ext-capacity-track,ext-head-tail,ext-head-actions', 'header order');
+  const interactive = 'button, a[href], [role=button], [role=tab], [aria-expanded], [tabindex], [onclick], .nethub-caret, .ext-fold-btn';
+  for (const id of ['#sec-exts', '#ext-head-tail']) {
+    const el = get(id);
+    check(el.matches('span') && el.offsetWidth && !el.matches(interactive) && !el.querySelector(interactive), id + ' must be passive and visible');
+  }
+  const toggle = get('#ext-head-actions #ext-view-toggle');
+  const r = toggle.getBoundingClientRect();
+  check(r.width && r.height && !toggle.disabled && toggle.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)),
+        'classic view toggle unreachable');
+  return bar;
+}
+`
 
-	util := readAssetLF(t, "static/js/util.js")
-	builder := between(t, util, "function ensureGridSearch(", "\n}\n")
-	if !strings.Contains(builder, "wrap.addEventListener('click'") || !strings.Contains(builder, "stopPropagation") {
-		t.Error("the filter box must stop its own clicks: the extensions filter sits on a foldable bar")
+func TestExtensionPlateStaysOpen(t *testing.T) {
+	chrome := findChrome()
+	if chrome == "" {
+		t.Skip("Chrome or Edge required for extension layout")
+	}
+	dir := t.TempDir()
+	copyEmbeddedAssets(t, dir)
+	const seed = `<head><script>
+localStorage.setItem('termcp.workspaceLayout', 'classic');
+localStorage.setItem('termcp.section.exts', 'collapsed');
+window.seeded = localStorage.getItem('termcp.section.exts') === 'collapsed';
+</script>`
+	page := strings.Replace(readAssetLF(t, "index.html"), "<head>", seed, 1)
+	const probe = `<script>
+try {
+  const get = selector => document.querySelector(selector);
+  function check(ok, message) { if (!ok) throw Error(message); }
+  check(window.seeded, 'missing legacy preference');
+  renderExtensionGrid([{name:'paper', status:'idle', description:'Scan', tags:['ocr']}]);
+  ` + classicExtensionHeaderProbe + `
+  const bar = checkClassicHeader();
+  check(get('#sec-exts > .nethub-glyph + #ext-head-label') && get('#ext-head-tail > #ext-count'), 'title or count misplaced');
+  check(get('#ext-head-actions > .grid-search:first-child input'), 'search must lead actions');
+  function visible(where) {
+    for (const id of ['#sec-exts-body','#ext-view-toggle','#ext-grid']) {
+      check(get(id).offsetHeight > 0, id + ' hidden after ' + where);
+    }
+    check(!get('#ext-plate.is-folded, #sec-exts-body.collapsed, #sec-exts[aria-expanded], #ext-head-tail[aria-expanded]'), 'fold state after ' + where);
+  }
+  visible('startup');
+  for (const selector of ['#sec-exts','#ext-head-label','#ext-count','#ext-head-tail','.ext-head-bar','.ext-head','#ext-grid','#sec-exts-body','#ext-plate','.grid-search input']) {
+    get(selector).click();
+    visible(selector);
+  }
+  get('#ext-view-toggle').click();
+  check(get('#ext-tagbar + #ext-list-head:not([hidden]) + #ext-grid'), 'list header order');
+  check(get('#ext-list-head').offsetHeight, 'list header hidden');
+  check(get('#ext-list-head > button[data-ext-sort=name][data-direction=asc]'), 'initial name sort');
+  const status = get('#ext-list-head > button[data-ext-sort=status]');
+  status.click();
+  check(status.dataset.direction === 'asc', 'status ascending');
+  status.click();
+  check(status.dataset.direction === 'desc', 'status descending');
+  const desc = get('#ext-grid .ext-card-desc');
+  check(desc.offsetHeight && desc.textContent === 'Scan', 'list description hidden');
+  const header = get('.ext-head');
+  const search = get('#ext-head-actions > .grid-search');
+  const rect = selector => get(selector).getBoundingClientRect();
+  header.style.width = '640px';
+  const width = search.offsetWidth;
+  header.style.width = '810px';
+  check(rect('#ext-count').left - rect('#sec-exts').right <= 12, 'count separated from title');
+  const wider = search.offsetWidth;
+  const input = search.querySelector('input');
+  input.value = 'pap';
+  input.dispatchEvent(new Event('input', {bubbles:true}));
+  _extBatch.toggleSelection('paper');
+  for (const px of [430, 320]) {
+    header.style.width = px + 'px';
+    input.focus();
+    check(document.activeElement === input && input.offsetWidth >= 44 && get('#ext-count').textContent === '1/1', 'search at ' + px);
+    const bounds = bar.getBoundingClientRect(), title = rect('#sec-exts');
+    check(input.getBoundingClientRect().top < title.bottom, 'search left title row at ' + px);
+    let wrapped = false;
+    for (const el of bar.querySelectorAll('button, input')) {
+      if (!el.getClientRects().length) continue;
+      const r = el.getBoundingClientRect(), name = (el.id || el.type) + ' at ' + px;
+      check(r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom, 'overflow ' + name);
+      check(!el.disabled && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), 'unreachable ' + name);
+      if (el.matches('button') && r.top >= title.bottom) wrapped = true;
+    }
+    check(get('#ext-batch-verbs').offsetWidth && wrapped, 'missing or unwrapped batch actions at ' + px);
+    check(bar.scrollWidth <= bar.clientWidth + 1, 'batch actions overflow at ' + px);
+  }
+  check(wider > width, 'search width at 640 and 810px: ' + width + ', ' + wider);
+  document.title = 'RESULT::ok';
+} catch (e) { document.title = 'RESULT::' + e.message; }
+</script>`
+	index := filepath.Join(dir, "index.html")
+	if err := os.WriteFile(index, []byte(strings.Replace(page, "</body>", probe+"</body>", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dom := renderedProbeDOMSized(t, chrome, index, 1600, 900)
+	if !strings.Contains(dom, "<title>RESULT::ok</title>") {
+		t.Fatal(between(t, dom, "<title>", "</title>"))
 	}
 }
 
@@ -695,10 +727,7 @@ func TestExtensionHeaderFoldsFromTheWholeBar(t *testing.T) {
 //     cyberpunk meter cannot be the only markup that has one.
 //
 // So the markup always carries the track, the base sheet hides it, and
-// `html[data-theme="cyberpunk"]` lays it out. Verified in a real browser at 1440x900:
-// default-light renders "[icon] 扩展 ......... 0 [v]" with the track at display:none;
-// cyberpunk renders "[icon] 义体容量 [704px segmented bar] 0/∞ [v]", both with the
-// badge 8px from the caret at the bar's right end.
+// `html[data-theme="cyberpunk"]` lays it out.
 func TestTheCapacityMeterIsAThemeRestyle(t *testing.T) {
 	index := readAssetLF(t, "index.html")
 	head := between(t, index, `class="nethub-btn ext-head-bar"`, `id="ext-head-actions"`)
@@ -710,22 +739,11 @@ func TestTheCapacityMeterIsAThemeRestyle(t *testing.T) {
 				"a column, never owe it structure", id)
 		}
 	}
-	// After the title AND after the filter box (which the tests assert elsewhere):
-	// the gauge reads from the free space between the filter and the count. Inside
-	// the fold trigger it landed on the wrong side of the filter — between title
-	// and search — which reads as part of the trigger instead of the bar's gauge.
 	if i, j := strings.Index(head, `id="ext-head-label"`), strings.Index(head, `id="ext-capacity-track"`); i < 0 || j < 0 || i > j {
 		t.Error("the capacity bar sits AFTER the title and BEFORE the count it explains")
 	}
 	if i, j := strings.Index(head, `id="ext-capacity-track"`), strings.Index(head, `id="ext-count"`); i < 0 || j < 0 || i > j {
 		t.Error("the count must follow the bar: the bar is the gauge, the number is the reading")
-	}
-	// And it must NOT be inside the fold button: the button now ends right after
-	// the title, so anything still in it sits left of the filter box.
-	fold := between(t, index, `class="ext-fold-btn"`, "</button>")
-	if strings.Contains(fold, `id="ext-capacity-track"`) {
-		t.Error("the capacity bar must not live inside the fold trigger: there it lands between the title " +
-			"and the filter box instead of spanning the space between filter and count")
 	}
 	// The bar is decoration; the number beside it is what a reader needs.
 	if !strings.Contains(head, `id="ext-capacity-track" aria-hidden="true"`) {
@@ -743,11 +761,9 @@ func TestTheCapacityMeterIsAThemeRestyle(t *testing.T) {
 			t.Errorf("cyberpunk must lay out the bar: missing %q", want)
 		}
 	}
-	// It spans the header's free space rather than sitting as a short chip: a gauge
-	// that does not reach reads as decoration.
 	track := between(t, cyber, ".ext-capacity-track {", "}")
-	if !strings.Contains(track, "flex: 1 1 auto") {
-		t.Error("the cyberpunk capacity bar must fill the header's free space (`flex: 1 1 auto`)")
+	if strings.Contains(track, "flex: 1") || strings.Contains(track, "margin-left: auto") {
+		t.Error("the capacity meter must keep the count beside the title")
 	}
 	// Segmented, not a smooth fill: that pattern IS the HUD look.
 	if !strings.Contains(cyber, "repeating-linear-gradient") {

@@ -42,7 +42,12 @@ function archiveDefaultCollapsed() {
   return true;
 }
 
+function archiveIsTab() {
+  return document.documentElement.dataset.workspaceLayout === 'workspace';
+}
+
 function setArchiveCollapsed(collapsed, persist) {
+  if (archiveIsTab()) return;
   var frame = document.querySelector('.workspace-frame');
   var body = document.getElementById('extpanel-body');
   var trigger = document.getElementById('extpanel-toggle');
@@ -71,6 +76,7 @@ function setArchiveCollapsed(collapsed, persist) {
 }
 
 function archiveCollapsed() {
+  if (archiveIsTab()) return true; // The connections drawer has no peer to close.
   var frame = document.querySelector('.workspace-frame');
   var body = document.getElementById('extpanel-body');
   if (archiveIsDrawer()) return !(body && body.classList.contains('drawer-open'));
@@ -97,6 +103,10 @@ function toggleArchive() {
 /* The drawer close key and the drawer's own x both reach for this, so the column
    has one door from the inside as well as out. */
 window.termcpToggleArchive = function (open) {
+  if (archiveIsTab()) {
+    document.getElementById(open === false ? 'workspace-extensions' : 'workspace-archive').click();
+    return;
+  }
   setArchiveCollapsed(open === false, true);
 };
 
@@ -162,9 +172,11 @@ function paintArchiveTrigger(n) {
 var _archiveWasDrawer = archiveIsDrawer();
 var _archiveResizeTimer = 0;
 window.addEventListener('resize', function () {
+  if (archiveIsTab()) return;
   if (_archiveResizeTimer) clearTimeout(_archiveResizeTimer);
   _archiveResizeTimer = setTimeout(function () {
     _archiveResizeTimer = 0;
+    if (archiveIsTab()) return;
     var drawer = archiveIsDrawer();
     if (drawer === _archiveWasDrawer) return;
     var wasDrawer = _archiveWasDrawer;
@@ -213,4 +225,13 @@ window.addEventListener('resize', function () {
   }, true);
 })();
 
-setArchiveCollapsed(initialArchiveCollapsed(), false);
+function syncArchiveLayout() {
+  _archiveWasDrawer = archiveIsDrawer();
+  if (archiveIsTab()) {
+    document.querySelector('.workspace-frame').classList.remove('ext-collapsed');
+    document.getElementById('extpanel-body').classList.remove('drawer-open');
+    paintDrawerScrim();
+  } else {
+    setArchiveCollapsed(initialArchiveCollapsed(), false);
+  }
+}

@@ -50,6 +50,13 @@ func ApplyArgs(ext *Extension, args map[string]any, update bool) error {
 		}
 		ext.Tags = tags
 	}
+	if hasOpt(args, "keywords") {
+		keywords, err := optStringSlice(args, "keywords")
+		if err != nil {
+			return err
+		}
+		ext.Keywords = keywords
+	}
 	if hasOpt(args, "description") {
 		ext.Description = strings.TrimSpace(optString(args, "description", ""))
 	}

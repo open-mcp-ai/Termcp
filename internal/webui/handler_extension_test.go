@@ -69,13 +69,17 @@ func TestExtensionTagsREST(t *testing.T) {
 mode = "pipe"
 command = "example"
 description = "Read text"
-tags = [" OCR ", "ocr", " ", "图片"]`)); err != nil {
+tags = [" OCR ", "ocr", " ", "图片"]
+keywords = [" 识别 ", "ocr", "OCR", " "]`)); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handler{Extensions: extensions.NewReconciler(store, nil, nil, nil, nil)}
-	rows := getExtensions(t, h)
-	if len(rows) != 1 || rows[0].Description != "Read text" || !slices.Equal(rows[0].Tags, []string{"OCR", "图片"}) {
-		t.Fatalf("rows = %+v", rows)
+	for _, rows := range [][]extensionSummary{getExtensions(t, h), h.extensionRows()} {
+		if len(rows) != 1 || rows[0].Description != "Read text" ||
+			!slices.Equal(rows[0].Tags, []string{"OCR", "图片"}) ||
+			!slices.Equal(rows[0].Keywords, []string{"识别", "ocr"}) {
+			t.Fatalf("rows = %+v", rows)
+		}
 	}
 }
 

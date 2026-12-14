@@ -9,6 +9,12 @@ function sessdockEl() {
   return document.getElementById('sessdock');
 }
 
+function isSideDock() {
+  var root = document.documentElement;
+  return !!root && (root.dataset ? root.dataset.workspaceLayout :
+    root.getAttribute && root.getAttribute('data-workspace-layout')) === 'workspace';
+}
+
 /** The bare tab row's note.
  *
  *  The dock lists one tab per RUNNING SESSION plus one per window with no session
@@ -305,9 +311,19 @@ function dockEntries() {
     /* sessions.js loads AFTER this file, and the page's first paint runs before
        it, so the predicate is asked for by name rather than assumed present. */
     if (typeof isHiddenSession === 'function' && isHiddenSession(s)) return;
+    covered[s.id] = true;
     entries.push({ key: 'sess:' + s.id, win: null, sid: s.id, session: s });
   });
+  // A window can outlive its session or belong to a hidden extension.
+  entries.forEach(function (entry) {
+    var s = entry.session;
+    entry.live = !!s && s.status === 'running' &&
+      !(typeof isHiddenSession === 'function' && isHiddenSession(s));
+  });
+  var side = isSideDock();
   entries.sort(function (a, b) {
+    // Keep archived windows reachable after the running sessions.
+    if (side && a.live !== b.live) return a.live ? -1 : 1;
     /* A session the snapshot has not reported yet (the window of a dial in flight)
        sorts last rather than first: it is the newest thing on the bar, and it will
        take its place from created_at on the frame after it exists. Sorting it first
@@ -361,6 +377,11 @@ function refreshSessionTabbar() {
   if (!bar) return;
   var wins = allShellWins();
   var entries = dockEntries();
+  var liveCount = document.getElementById('workspace-live-count');
+  if (liveCount) {
+    var count = String(entries.filter(function (entry) { return entry.live; }).length);
+    if (liveCount.textContent !== count) liveCount.textContent = count;
+  }
   // The empty marker rides the tab strip's place: it says why the row is bare
   // (no windows) without pretending a window exists.
   paintSessdockEmpty(entries.length === 0);
@@ -418,6 +439,15 @@ function refreshSessionTabbar() {
   document.body.classList.toggle('has-fullscreen-window', fs);
   var scroll = document.getElementById('session-tabs-scroll');
   if (!scroll) return;
+  var vertical = isSideDock();
+  var enteringSide = vertical && !scroll._sideDock;
+  if (vertical !== !!scroll._sideDock) {
+    scroll._sideDock = vertical;
+    if (vertical) scroll.setAttribute('aria-orientation', 'vertical');
+    else scroll.removeAttribute('aria-orientation');
+    closeSessionTabMenu();
+  }
+  var reveal = null;
   var validKeys = Object.create(null);
   entries.forEach(function (e) { validKeys[e.key] = true; });
   /* Reuse by KEY: a window-less tab has no window to key on, and a window that
@@ -545,11 +575,14 @@ function refreshSessionTabbar() {
        them is looking at that session. dockKeyForWindow answers that — every panel
        is keyed by the session it shows. */
     var tabActive = !!w && !!topWin && dockKeyForWindow(topWin) === entry.key;
+    if (vertical && tabActive && (enteringSide || !tab.classList.contains('active'))) reveal = tab;
     /* classList.toggle with a force argument still writes the class attribute when
        the presence does not change, and this loop runs several times per
        arrangement click. Reading first keeps an unchanged tab byte-identical, so
        the strip is not style-invalidated for news it does not carry. */
     if (tab.classList.contains('active') !== tabActive) tab.classList.toggle('active', tabActive);
+    var other = vertical && !entry.live;
+    if (tab.classList.contains('workspace-other-window') !== other) tab.classList.toggle('workspace-other-window', other);
     var selVal = tabActive ? 'true' : 'false';
     if (tab.getAttribute('aria-selected') !== selVal) tab.setAttribute('aria-selected', selVal);
     /* A window-less entry is still a session with a state, so the tab says which:
@@ -627,6 +660,13 @@ function refreshSessionTabbar() {
     }
   }
   if (stripDiffers) order.forEach(function (t) { scroll.appendChild(t); });
+  // Session snapshots refresh frequently. Only a change of focus should scroll.
+  if (reveal && scroll.clientHeight && scroll.scrollHeight > scroll.clientHeight) {
+    var bounds = scroll.getBoundingClientRect();
+    var row = reveal.getBoundingClientRect();
+    if (row.top < bounds.top) scroll.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) scroll.scrollTop += row.bottom - bounds.bottom;
+  }
   /* The bar's keys read the list that was just rendered, so they are refreshed
      here rather than on a timer: a count painted from a previous frame is exactly
      the bug this ordering prevents. */
@@ -1053,8 +1093,7 @@ function panelChannelLabel(win) {
  *  has an answer the page cannot guess: the reader dragged a channel out to look
  *  at it separately, and pressing the tab is how they say "take me back there".
  *
- *  So the press opens a menu UPWARDS from the tab (the dock is the bottom edge of
- *  the page) with one row per panel, named by the channels it holds. One panel
+ *  So the press opens a menu with one row per panel, named by its channels. One panel
  *  keeps the old behaviour and raises the window directly: a menu for a single
  *  choice is an extra press for nothing. */
 function openSessionPanelsMenu(entry, tabEl) {
@@ -1095,15 +1134,16 @@ function openSessionPanelsMenu(entry, tabEl) {
   });
 
   document.body.appendChild(menu);
-  /* Fixed, measured after mounting, and opening UPWARDS: the anchor is a tab in the
-     dock's bottom bar, so there is no room below it by definition. */
+  // Open towards the work area from either edge of the viewport.
   var r = menu.getBoundingClientRect();
   var vw = window.innerWidth || 0;
   var tab = tabEl && tabEl.getBoundingClientRect ? tabEl.getBoundingClientRect() : null;
-  var left = tab ? tab.left : 8;
+  var side = tab && isSideDock();
+  var left = side ? Math.max(8, tab.left - r.width - 6) : tab ? tab.left : 8;
   if (left + r.width > vw - 8) left = Math.max(8, vw - r.width - 8);
   var top = tab ? tab.top - r.height - 6 : 8;
-  if (top < 8) top = Math.min(8 + (window.innerHeight || 0) - r.height - 8, (tab ? tab.bottom + 6 : 8));
+  if (side) top = Math.min(tab.top, window.innerHeight - r.height - 8);
+  else if (top < 8) top = Math.min(8 + (window.innerHeight || 0) - r.height - 8, (tab ? tab.bottom + 6 : 8));
   menu.style.left = left + 'px';
   menu.style.top = Math.max(8, top) + 'px';
   var first = menu.querySelector('.sess-tab-menu-item');
@@ -1179,6 +1219,7 @@ function openSessionTabMenu(entry, x, y) {
   var vw = window.innerWidth || 0;
   var vh = window.innerHeight || 0;
   var left = x, top = y;
+  if (isSideDock() && x >= r.width + 8) left = x - r.width;
   if (left + r.width > vw - 8) left = Math.max(8, vw - r.width - 8);
   if (top + r.height > vh - 8) top = Math.max(8, vh - r.height - 8);
   menu.style.left = left + 'px';
@@ -1749,10 +1790,24 @@ function updateSessionTabbarToggle() {
  *  rather than a resize listener, because the dock changes height when a
  *  language switch rewrites its labels or a web font lands. */
 function syncDockDepth() {
+  var side = isSideDock();
+  var live = side && document.getElementById('workspace-live');
+  // A stacked mobile list has no right inset. Measure the whole column so
+  // its toggle remains reachable even with the list collapsed.
+  var right = 0;
+  if (live && live.getBoundingClientRect) {
+    var box = live.getBoundingClientRect();
+    if (box.width && box.left > window.innerWidth / 2) right = window.innerWidth - box.left;
+  }
+  document.documentElement.style.setProperty('--dock-right', right + 'px');
+  // The floating window clamp also uses its container's measured width.
+  ['pane-workspace', 'shell-windows-container'].forEach(function (id) {
+    var host = document.getElementById(id);
+    if (host && host.style) host.style.right = right ? 'var(--dock-right)' : '';
+  });
   var el = sessdockEl();
-  if (!el) return;
-  var r = el.getBoundingClientRect();
-  var h = isFinite(r.height) ? Math.max(0, r.height) : 0;
+  var height = !side && el ? el.getBoundingClientRect().height : 0;
+  var h = isFinite(height) ? Math.max(0, height) : 0;
   document.documentElement.style.setProperty('--dock-h', h + 'px');
 }
 
@@ -1819,7 +1874,10 @@ syncDockDepth();
 (function () {
   if (typeof ResizeObserver === 'undefined') return;
   var dock = sessdockEl();
-  if (dock) new ResizeObserver(syncDockDepth).observe(dock);
+  var live = document.getElementById('workspace-live');
+  var observer = new ResizeObserver(syncDockDepth);
+  if (dock) observer.observe(dock);
+  if (live) observer.observe(live);
 })();
 window.addEventListener('resize', syncDockDepth);
 
@@ -1864,7 +1922,7 @@ function toggleShellWindowMax(win) {
     win.style.top = 'calc(' + insetTop + ' + 8px)';
     /* dvh, not vh: iOS Safari's 100vh includes the collapsing address bar, so a
        vh-based maximize leaves the bottom of the terminal cut off. */
-    win.style.width = 'calc(100vw - 16px)';
+    win.style.width = 'calc(100vw - var(--dock-right, 0px) - 16px)';
     win.style.height = 'calc(100dvh - ' + insetTop + ' - ' + insetBottom + ' - 16px)';
     var maxBtnR = win.querySelector('.shell-window-max-btn');
     if (maxBtnR) { maxBtnR.setAttribute('data-i18n-title', 'win.restore.tip'); maxBtnR.title = t('win.restore.tip'); }

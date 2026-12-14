@@ -30,10 +30,11 @@ let requests = 0;
 const fetch = () => { requests++; throw Error('unexpected request'); };
 const window = {localStorage, fetch};
 function element() {
+  const desc = {classList: new Set()};
   return {
     dataset: {}, classList: {toggle() {}}, addEventListener() {},
     setAttribute(k,v) { this[k] = v; }, getAttribute(k) { return this[k]; },
-    querySelectorAll: () => [], querySelector: () => null
+    querySelectorAll: () => [], querySelector: selector => selector === ".ext-card-desc" ? desc : null
   };
 }
 const grid = element(), toggle = element();
@@ -98,5 +99,22 @@ assert.doesNotMatch(failed, /<mark>|ext-needs|ext-scope/);
 card({status:'idle', needs:['scan']}, 'ext-needs');
 const recovered = card({status:'available', failure, host_count:2}, 'ext-scope');
 assert.doesNotMatch(recovered, /broken|ext-fail/);
+`)
+}
+
+func TestExtensionDescriptionFallback(t *testing.T) {
+	runExtensionViewJS(t, `
+function check(description, tags, text, fallback) {
+  const tile = renderExtensionCard({name:'paper', status:'idle', description, tags});
+  const desc = tile.querySelector('.ext-card-desc');
+  assert.equal(desc.textContent, text);
+  assert.equal(desc.title, text);
+  assert.equal(desc.classList.has('is-tag-fallback'), fallback);
+}
+const tags = [' OCR ', 'ocr', ' ', 'Fine Print'];
+check(' Scan ', tags, 'Scan', false);
+check('  ', tags, 'OCR · Fine Print', true);
+check(undefined, ['<mark>'], '<mark>', true);
+check(null, [' ', null], '', false);
 `)
 }
