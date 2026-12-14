@@ -223,20 +223,55 @@ function extSelectTag(kind, key) {
   renderExtensionGrid(_extRows || []);
 }
 
+function extSearchInput() {
+  return document.querySelector('.grid-search[data-grid-search-for="ext-grid"] input');
+}
+
 /** Drop the pressed chip and empty the filter box: the way out of a filter that
  *  matches nothing. The box is cleared through its own input event so whoever owns
  *  its state hears about it. */
 function extClearFilters() {
   _extTagMode = 'all';
   _extTagKey = '';
-  var input = document.querySelector('.grid-search[data-grid-search-for="ext-grid"] input');
-  if (input && input.value) {
+  var input = extSearchInput();
+  if (input) input.focus({ preventScroll: true });
+  if (input && input.value.trim()) {
     input.value = '';
-    try {
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    } catch (e) { /* no Event constructor: the repaint below still drops the chip */ }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
   }
+  if (input) input.value = '';
   renderExtensionGrid(_extRows || []);
+}
+
+function extFocusChip(bar, chip) {
+  var previous = bar.querySelector('[tabindex="0"]');
+  if (previous && previous !== chip) previous.tabIndex = -1;
+  chip.tabIndex = 0;
+  if (document.activeElement !== chip) chip.focus({ preventScroll: true });
+  var bounds = bar.getBoundingClientRect();
+  var rect = chip.getBoundingClientRect();
+  if (rect.left < bounds.left) bar.scrollLeft += rect.left - bounds.left - 4;
+  else if (rect.right > bounds.right) bar.scrollLeft += rect.right - bounds.right + 4;
+}
+
+function extTagKeydown(event) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  var bar = event.currentTarget;
+  var chip = event.target;
+  if (chip.parentNode !== bar) return;
+  var next;
+  switch (event.key) {
+    case 'ArrowLeft': next = chip.previousElementSibling; break;
+    case 'ArrowRight': next = chip.nextElementSibling; break;
+    case 'Home': next = bar.firstElementChild; break;
+    case 'End': next = bar.lastElementChild; break;
+    default: return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  extFocusChip(bar, next || chip);
 }
 
 /** The chip row. Present only while some extension carries a tag; with none the
@@ -254,6 +289,10 @@ function paintExtTagBar(grid, needle) {
   }
   var bar = document.getElementById('ext-tagbar');
   if (!info.tags.length) {
+    if (bar && bar.contains(document.activeElement)) {
+      var input = extSearchInput();
+      if (input) input.focus({ preventScroll: true });
+    }
     if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
     return;
   }
@@ -273,7 +312,8 @@ function paintExtTagBar(grid, needle) {
     bar = document.createElement('div');
     bar.className = 'ext-tagbar';
     bar.id = 'ext-tagbar';
-    bar.setAttribute('role', 'group');
+    bar.setAttribute('role', 'toolbar');
+    bar.addEventListener('keydown', extTagKeydown);
     bar.setAttribute('data-i18n-aria', 'ext.tags.aria');
   }
   if (grid.parentNode && (bar.parentNode !== grid.parentNode || bar.nextElementSibling !== grid)) {
@@ -285,6 +325,7 @@ function paintExtTagBar(grid, needle) {
   var held = document.activeElement;
   var heldKind = held && bar.contains(held) ? held.getAttribute('data-ext-tag-kind') : null;
   var heldKey = heldKind ? (held.getAttribute('data-ext-tag') || '') : '';
+  var restore, pressed;
   /* Emptying the bar collapses its scroll width, which snaps a scrolled bar back
      to its start: pressing the last chip would send the reader to the first. The
      offset is read before the wipe and written back once the chips exist again. */
@@ -307,11 +348,18 @@ function paintExtTagBar(grid, needle) {
     countEl.textContent = String(c.count);
     chip.appendChild(nameEl);
     chip.appendChild(countEl);
-    chip.addEventListener('click', function () { extSelectTag(c.kind, c.key); });
+    chip.tabIndex = -1;
+    chip.addEventListener('click', function () {
+      extFocusChip(bar, chip);
+      extSelectTag(c.kind, c.key);
+    });
     bar.appendChild(chip);
-    if (heldKind === c.kind && heldKey === c.key) chip.focus();
+    if (c.pressed) pressed = chip;
+    if (heldKind === c.kind && heldKey === c.key) restore = chip;
   });
   bar.scrollLeft = keepLeft;
+  if (heldKind) extFocusChip(bar, restore || pressed);
+  else pressed.tabIndex = 0;
 }
 
 function extRowByName(name) {
@@ -533,6 +581,7 @@ function renderExtensionGrid(rows) {
      (tick, switch, run key, gear) survives the rebuild, its node does not. */
   var held = document.activeElement;
   var heldIn = held && grid.contains(held) ? held.className : '';
+  var restoreCardFocus;
   var draw = {};
   var prev = null;
   list.forEach(function (ext) {
@@ -542,8 +591,7 @@ function renderExtensionGrid(rows) {
     if (!node || node._extSig !== sig) {
       var rebuilt = renderExtensionCard(ext);
       if (heldIn && node && node.contains(held)) {
-        var same = rebuilt.querySelector('.' + heldIn.split(' ')[0]);
-        if (same) same.focus();
+        restoreCardFocus = rebuilt.querySelector('.' + heldIn.split(' ')[0]);
       }
       /* The new node takes the old one's place, or the old one stays on the plate
          beside it and the reader sees the card twice. */
@@ -598,16 +646,15 @@ function renderExtensionGrid(rows) {
       if (emptyClear) emptyClear.textContent = t('ext.filter.clear');
     }
   }
-  /* Selection is derived from the set, never read back from the DOM, and it is
-     pruned against what is still listed: a template that disappeared while the
-     batch was being picked must not stay ticked, or the count lies and a delete
-     is sent for something already gone. The prune rides on rows having arrived —
-     an empty list would drop a tick made before the first frame. */
-  _extBatch.syncCards(!!_extRows && _extRows.length > 0);
+  if (heldIn && document.activeElement !== held && document.activeElement === document.body) {
+    var target = restoreCardFocus || (grid.contains(held) ? held : extSearchInput());
+    if (target) target.focus({ preventScroll: true });
+  }
+  _extBatch.syncCards(true);
   _extBatch.update();
   /* The count above the grid updates with the list: whether empty or populated,
      the readout is permanent. */
-  paintExtensionStat();
+  paintExtensionStat(list.length, !!extNeedle || _extTagMode !== 'all');
   /* The cards are live: a frame that arrives while one is open is what it was
      opened to watch, so every open card repaints from the row that just changed. */
   extRepaintWindows();
@@ -672,9 +719,19 @@ function renderExtensionEmpty() {
  * to 义体容量 through the catalog, so the same number reads as a capacity there — no
  * branch here knows which theme is active.
  */
-function paintExtensionStat() {
+function paintExtensionStat(visible, filtered) {
   var badge = document.getElementById('ext-count');
-  if (badge) badge.textContent = String((_extRows || []).length);
+  if (!badge) return;
+  var total = _extRows.length;
+  var text = filtered ? visible + '/' + total : String(total);
+  var label = t('ext.filter.results', { visible: visible, total: total });
+  if (badge.title === label && badge.textContent === text) return;
+  badge.setAttribute('role', 'status');
+  badge.setAttribute('aria-live', 'polite');
+  badge.setAttribute('aria-atomic', 'true');
+  badge.setAttribute('aria-label', label);
+  badge.title = label;
+  badge.textContent = text;
 }
 
 function renderExtensionCard(ext) {
@@ -728,10 +785,10 @@ function renderExtensionCard(ext) {
      what a switch is for — the run/stop key next to it cannot show "off" because off
      is the absence of a run. */
   var enabledBox = ext.enabled === false
-    ? '<input type="checkbox" class="ext-card-switch" tabindex="-1"' +
+    ? '<input type="checkbox" class="ext-card-switch"' +
       ' title="' + escapeHtml(t('ext.card.enableTitle', { name: name })) + '"' +
       ' aria-label="' + escapeHtml(t('ext.card.enableTitle', { name: name })) + '">'
-    : '<input type="checkbox" class="ext-card-switch" tabindex="-1" checked' +
+    : '<input type="checkbox" class="ext-card-switch" checked' +
       ' title="' + escapeHtml(t('ext.card.disableTitle', { name: name })) + '"' +
       ' aria-label="' + escapeHtml(t('ext.card.disableTitle', { name: name })) + '">';
   /* The gear opens the configuration, the way the host cards' own gear does: the
@@ -778,7 +835,7 @@ function renderExtensionCard(ext) {
     /* The tick target. A real checkbox, the same choice the archive's rows make and
        for the same reason: the card body already means "open", so the tick needs an
        element of its own rather than a mode that reinterprets the body. */
-    '<input type="checkbox" class="ext-card-tick" tabindex="-1"' + (selected ? ' checked' : '') +
+    '<input type="checkbox" class="ext-card-tick"' + (selected ? ' checked' : '') +
       ' title="' + escapeHtml(t('nethub.batch.selectOne', { name: name })) + '"' +
       ' aria-label="' + escapeHtml(t('nethub.batch.selectOne', { name: name })) + '">' +
     '<span class="node-lamp ' + lamp + '" aria-hidden="true"></span>' +
@@ -802,6 +859,11 @@ function renderExtensionCard(ext) {
     fail +
     '</div>' +
     '</div>';
+  tile.querySelectorAll('.conn-nm, .ext-needs').forEach(function (el) {
+    el.title = el.textContent;
+  });
+  var failEl = tile.querySelector('.ext-fail');
+  if (failEl) failEl.title = (failEl.title ? failEl.title + '\n' : '') + failEl.textContent;
   var descEl = tile.querySelector('.ext-card-desc');
   if (descEl) {
     descEl.textContent = desc;
@@ -819,7 +881,7 @@ function renderExtensionCard(ext) {
      * on the card. Two targets, two meanings, no mode to consult. */
     inner.title = t('ext.tip.status');
     inner.addEventListener('click', function (e) {
-      if (e.target.closest('.ext-retry-btn, .conn-edit-btn, .ext-card-tick, .ext-card-switch')) return;
+      if (e.defaultPrevented || e.target.closest('button, input, label, a, [role="button"]')) return;
       /* A status card is a readout, not a terminal the click is aiming at: it opens
          centred, in the cascade, wherever the pointer happened to be. */
       openExtensionWindow(name, null);

@@ -817,9 +817,34 @@ function ensureGridSearch(grid, storageKey, placeholderKey, initialPlaceholder, 
   input.placeholder = initialPlaceholder || t(placeholderKey);
   input.setAttribute('aria-label', initialPlaceholder || t(placeholderKey));
   input.value = window[storageKey] || '';
-  input.addEventListener('input', function () {
-    window[storageKey] = String(input.value || '').trim().toLowerCase();
+  var extensionSearch = grid.id === 'ext-grid';
+  if (extensionSearch) {
+    input.setAttribute('aria-controls', grid.id);
+    input.addEventListener('compositionstart', function () {
+      input._pendingSearch = gridSearchNeedle(grid);
+    });
+    input.addEventListener('compositionend', function () {
+      delete input._pendingSearch;
+      updateSearch();
+    });
+    input.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape' || !input.value || event.defaultPrevented || event.isComposing ||
+          event.keyCode === 229 || input._pendingSearch !== undefined ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  input.addEventListener('input', updateSearch);
+  function updateSearch(event) {
+    if (extensionSearch && (input._pendingSearch !== undefined || (event && event.isComposing))) return;
+    var needle = String(input.value || '').trim().toLowerCase();
+    if (extensionSearch && needle === window[storageKey]) return;
+    window[storageKey] = needle;
     onChange(window[storageKey]);
+    if (extensionSearch) return;
     /* Repainting the list rebuilds the grid, which can rebuild this box's
        siblings — but the box itself is kept, so the caret survives. Restore the
        caret to the end anyway: focus was lost to the repaint. */
@@ -829,7 +854,7 @@ function ensureGridSearch(grid, storageKey, placeholderKey, initialPlaceholder, 
       var end = again.value.length;
       try { again.setSelectionRange(end, end); } catch (e) {}
     }
-  });
+  }
   /* A click inside the filter box must never bubble to a parent that has its own
      action: the extensions filter sits on an expandable bar whose background
      clicks toggle the section shut, and typing or clicking inside the field would
@@ -846,5 +871,6 @@ function ensureGridSearch(grid, storageKey, placeholderKey, initialPlaceholder, 
 function gridSearchNeedle(grid) {
   if (!grid) return '';
   var box = document.querySelector('.grid-search[data-grid-search-for="' + grid.id + '"] .archive-search-input');
+  if (box && box._pendingSearch !== undefined) return box._pendingSearch;
   return box ? String(box.value || '').trim().toLowerCase() : '';
 }

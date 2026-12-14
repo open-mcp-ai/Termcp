@@ -99,7 +99,7 @@
    The move is not cosmetic: a control cannot be nested inside a <button>, so the
    look had to move up a level to let the keys sit inside the bar at all. That is
    exactly why the first attempt put them outside — and why it looked wrong. */
-.ext-head { flex: 0 0 auto; display: flex; min-width: 0; }
+.ext-head { container: ext-head / inline-size; flex: 0 0 auto; display: flex; min-width: 0; }
 /* The bar reuses .nethub-btn's DRESSING but not its geometry: that rule is
    `flex: 0 0 50px` (a trigger sized to its own content in a column), while this
    element is a full-width row that holds the trigger and the keys. Without the
@@ -1472,41 +1472,38 @@
    is not on screen, and the folded bar is meant to shrink back to its trigger. */
 .workspace-exts.is-folded .grid-search-inhead { display: none; }
 
-/* NARROW: the plate owns the whole row here, so the bar has to fit it, and it did
-   not — 636px of keys inside a 430px plate, the overflow simply clipped. The four
-   wordless verb glyphs were the largest part of that width and are one key now;
-   what is left is made to fit by dropping the words whose glyph is unmistakable
-   (trash, down-arrow, plus) and by letting the filter be the elastic item instead
-   of a fixed 170px. The verbs key keeps its word because it is a door rather than
-   a verb — the words are in the menu behind it.
-
-   Placed after the wide rule above, not in the @media block near the top of the
-   file: same specificity, and the later declaration is the one that wins. */
-@media (max-width: 799px) {
+/* The side panels can leave the header much narrower than the viewport.
+   Compact the keys and let the search field shrink before adding a row. */
+@container ext-head (max-width: 820px) {
   .ext-head-actions #ext-batch-delete span,
   .ext-head-actions #ext-batch-export span,
   .ext-head-actions #ext-add span { display: none; }
   .ext-head-actions .ext-key,
   .ext-head-actions .ext-add-split .batch-open-main { padding: 0 8px; }
   .archive-search.grid-search-inhead { flex: 1 1 60px; width: auto; min-width: 60px; }
-  /* The action cluster is `flex: 0 0 auto` on the wide bar so its keys never move
-     under the pointer — correct there, where there is room. Here it is the reason
-     the bar could not fit: an unshrinkable cluster 441px wide inside a 430px plate,
-     with the rightmost keys silently clipped. Allowing it to shrink costs nothing
-     the user can feel, because the only elastic item is the filter box: the keys
-     keep their size and the box gives up width instead. */
   .ext-head-actions { flex: 0 1 auto; min-width: 0; }
 }
-/* PHONE: 375px is the narrowest width that is still a common phone, and at that
-   width six controls plus a filter box do not fit however much the box gives up
-   (measured: 322px of content in a 271px bar). The verbs key drops its word here
-   too — the caret alone still reads as "a door", and its title, aria-label and the
-   menu behind it all keep the name. Tighter gaps and a 44px floor on the filter
-   make up the rest. */
-@media (max-width: 479px) {
+/* Reserve the second row even before selection so invert stays under the
+   pointer as batch keys appear. Folding hides the entire row. */
+@container ext-head (max-width: 560px) {
+  .ext-head .ext-head-bar.nethub-btn { flex-wrap: wrap; height: auto; min-height: 50px; }
+  .ext-head .ext-head-bar .ext-fold-btn { height: auto; min-height: 48px; }
+  .ext-head .ext-head-bar .ext-head-tail { height: auto; align-self: stretch; }
+  .ext-head .ext-head-bar .ext-head-actions {
+    flex: 1 1 100%; height: auto; justify-content: flex-end;
+    padding: 0 10px 8px; border-left: 0;
+  }
+}
+@container ext-head (max-width: 479px) {
   .ext-head-actions { gap: 6px; }
   .ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }
   .archive-search.grid-search-inhead { min-width: 44px; }
+}
+/* At the start of the three-column layout even the icon keys can
+   consume the full row. Give search its own line when that happens. */
+@container ext-head (max-width: 285px) {
+  .ext-head-actions { flex-wrap: wrap; }
+  .archive-search.grid-search-inhead { flex-basis: 100%; }
 }
 .archive-search-input {
   width: 100%;
@@ -1915,6 +1912,110 @@
 }
 .workspace-exts .ext-filter-empty .ext-filter-clear:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
 
+/* The card's status line, in EVERY theme: the status word is never the thing that
+   gives way, the "needs" list is. It shrinks to an ellipsis so the enable switch at
+   the end of the row always keeps its place. Every selector here is scoped to
+   .workspace-exts .ext-card, so no other card's meta row or separator is touched. */
+.workspace-exts .ext-card .node-meta { min-width: 0; flex-wrap: nowrap; }
+.workspace-exts .ext-card .node-status { flex: 0 0 auto; white-space: nowrap; }
+.workspace-exts .ext-card .node-meta > .node-sep { flex: 0 0 auto; }
+.workspace-exts .ext-card .ext-needs {
+  flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.workspace-exts .ext-card .ext-card-switch { flex: 0 0 auto; }
+
+/* The two default themes dress the directory like a Finder / System Settings pane:
+   soft corners, hairline edges, quiet neutral layers, and states that are told
+   apart by fill and edge rather than by weight. Colour and corner only; the grid,
+   the card's padding and every other theme are left alone. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tagbar {
+  border-bottom-color: color-mix(in srgb, var(--border-subtle) 60%, transparent);
+}
+/* Chips: no outline at rest, a faint neutral fill instead. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tag-chip {
+  border-color: transparent; color: var(--text-secondary);
+  background-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tag-chip:not([aria-pressed="true"]):hover {
+  color: var(--text-primary);
+  background-color: color-mix(in srgb, var(--text-primary) 9%, transparent);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tag-chip:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+/* Pressed: a tinted capsule, not a solid slab. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tag-chip[aria-pressed="true"] {
+  color: color-mix(in srgb, var(--accent) 50%, var(--text-primary)); background-color: var(--accent-surface);
+  border-color: var(--accent-border); font-weight: 600;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-tag-count {
+  font-size: 11px; opacity: 1;
+}
+
+/* The header's search box and count badge share one neutral surface. The badge
+   sizes to its text, so "12/50" sits on one line with even digits. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-count-badge {
+  box-sizing: border-box; flex: 0 0 auto; width: auto; min-width: 22px; height: 20px; padding: 0 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 999px;
+  background-color: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-secondary);
+  font: 600 11px/1 var(--font-sans); font-variant-numeric: tabular-nums;
+  letter-spacing: 0; white-space: nowrap;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .grid-search-inhead {
+  border: 1px solid var(--border-subtle); border-radius: 7px;
+  background-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary); font-size: 12px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .grid-search-inhead input {
+  border: 0; border-radius: inherit; background-color: transparent; box-shadow: none; outline: none;
+  color: inherit; font-size: 12px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .grid-search-inhead:hover {
+  border-color: var(--border-strong);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .grid-search-inhead:focus-within,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .grid-search-inhead:focus-visible {
+  outline: none; border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* Cards: a soft corner and a hairline. Hover deepens the edge, a ticked card takes
+   the accent tint, and keyboard focus is the only state that draws a ring. The
+   padding is the shared rule's, so the cards stay as compact as they were. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .conn-grid > .ext-card {
+  border-color: var(--border-subtle); border-radius: 10px; box-shadow: none;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .conn-grid > .ext-card:not(.batch-selected):hover {
+  background-color: var(--bg-card-hover); border-color: var(--border-strong);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .conn-grid > .ext-card:not(.batch-selected):focus-within {
+  border-color: var(--accent-border);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .conn-grid > .ext-card.batch-selected {
+  background-color: var(--accent-surface); border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .conn-grid > .ext-card:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-card .conn-nm-row button {
+  border-radius: 7px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-card .conn-nm-row button:focus-visible,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-card .ext-card-switch:focus-visible,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-card .ext-card-tick:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+/* Nothing on a card reads below 11px. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-card :is(.node-status, .ext-needs, .node-addr, .ext-count, .ext-fail) {
+  font-size: 11px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-exts .ext-filter-empty .ext-filter-clear {
+  border-color: var(--border-subtle); border-radius: 7px; font-size: 11px;
+}
+
 /* Small screens: one column, and chips tall enough for a thumb. */
 @media (max-width: 640px) {
   .workspace-exts .conn-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -1922,6 +2023,24 @@
   .workspace-exts .conn-grid > .ext-card { padding: 12px; }
   .workspace-exts .ext-card .conn-nm { font-size: 14px; }
   .workspace-exts .ext-filter-empty .ext-filter-clear { height: 36px; padding: 0 14px; }
+  /* The run and gear keys get a 32px target, and the enable switch is drawn a
+     real 40x24 track (18px knob, 2px inset, 16px travel) that stays pushed to
+     the row's right edge, with a row tall enough to hold it. */
+  .workspace-exts .ext-card .ext-run-btn,
+  .workspace-exts .ext-card .conn-edit-btn {
+    box-sizing: border-box; min-width: 32px; min-height: 32px;
+    display: inline-flex; align-items: center; justify-content: center;
+    touch-action: manipulation;
+  }
+  .workspace-exts .ext-card .node-meta { min-height: 32px; align-items: center; }
+  .workspace-exts .ext-card .ext-card-switch::after {
+    width: 18px; height: 18px; left: 2px; top: 2px; transform: none;
+  }
+  .workspace-exts .ext-card .ext-card-switch:checked::after { transform: translateX(16px); }
+  .workspace-exts .ext-card .ext-card-switch {
+    box-sizing: border-box; flex: 0 0 40px; width: 40px; height: 24px; margin-left: auto;
+    touch-action: manipulation;
+  }
 }
 /* Touch: the bar is swiped, so the scrollbar that a mouse needs is only clutter. */
 @media (pointer: coarse) and (hover: none) {
@@ -2633,4 +2752,35 @@
      and has to read as part of the slab's border, not as a button parked on it. */
   .drawer-close { width: 28px; height: 52px; }
   .workspace-sessions .conn-tile.sess-tile { width: 132px; padding: 9px 6px 7px; }
+}
+
+/* Default workspace surfaces. Keep split controls square at their shared edge. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(
+  .nethub-btn, .nethub-body, .sessdock
+) { border-radius: 12px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(
+  .nethub .node-card, .archive-row, .nethub-open-menu, .sess-tab-menu,
+  .sessdock .session-tabbar-menu, .sessdock .clients-panel
+) { border-radius: 10px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(
+  .nethub-rail-expand, .nethub-rail-item,
+  .nethub-open-plate, .nethub-menu-item, .drawer-add, .ext-key:not(.batch-open-main), .archive-search-input,
+  .node-card .conn-nm-row button, .archive-row-del, .sess-tab-menu-item,
+  .sessdock .session-tab, .sessdock .clients-btn, .sessdock-actions button,
+  .session-tabbar-menu .lang-opt
+) { border-radius: 7px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub .nethub-select-toggle,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub .nethub-batch-icon { border-radius: 7px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(
+  .archive-row-tick, .ext-card-tick, .sessdock .session-tab-tick
+) { border-radius: 4px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .archive-count-badge { border-radius: 999px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) :is(.drawer-add.drawer-add-grow, .ext-add-split .nethub-open-plate) { border-style: solid; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub-open-plate > .batch-open-main { border-radius: 7px 0 0 7px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .nethub-open-plate > .batch-open-caret { border-radius: 0 7px 7px 0; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .ext-fold-btn { border-radius: 12px 0 0 12px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .ext-head-tail { border-radius: 0 12px 12px 0; }
+@media (max-width: 799px) {
+  html:is([data-theme="default-light"], [data-theme="default-dark"]) #sec-entries-body { border-radius: 0 12px 12px 0; }
+  html:is([data-theme="default-light"], [data-theme="default-dark"]) .extpanel-body { border-radius: 12px 0 0 12px; }
 }

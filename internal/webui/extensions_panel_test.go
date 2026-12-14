@@ -592,7 +592,7 @@ func TestExtensionCountRidesTheHeader(t *testing.T) {
 	if !strings.Contains(ext, `document.getElementById('ext-count')`) {
 		t.Error("paintExtensionStat must write the header badge")
 	}
-	if !strings.Contains(ext, "paintExtensionStat();") {
+	if !strings.Contains(ext, "paintExtensionStat(list.length,") {
 		t.Error("renderExtensionGrid must call paintExtensionStat, or the count never updates")
 	}
 

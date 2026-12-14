@@ -267,7 +267,10 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 	// (636px of content in a 430px plate, the overflow clipped), and the four wordless
 	// verb glyphs were the largest part of it. The rules below are what makes the rest
 	// fit; each one is here because the bar stops fitting without it.
-	narrow := between(t, css, "/* NARROW: the plate owns the whole row here", "/* PHONE: 375px")
+	if !strings.Contains(between(t, css, ".ext-head {", "}"), "container: ext-head / inline-size;") {
+		t.Error(".ext-head must register the ext-head container so the bar responds to its available width")
+	}
+	narrow := between(t, css, "@container ext-head (max-width: 820px)", "@container ext-head (max-width: 560px)")
 	for _, want := range []string{
 		".ext-head-actions #ext-batch-delete span",
 		".ext-head-actions #ext-add span { display: none; }",
@@ -278,7 +281,13 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 			t.Errorf("the narrow bar is missing %q; without it the keys are clipped off the right edge", want)
 		}
 	}
-	phone := between(t, css, "/* PHONE: 375px", ".archive-search-input {")
+	stacked := between(t, css, "@container ext-head (max-width: 560px)", "@container ext-head (max-width: 479px)")
+	headBar := between(t, stacked, ".ext-head .ext-head-bar.nethub-btn {", "}")
+	actions := between(t, stacked, ".ext-head .ext-head-bar .ext-head-actions {", "}")
+	if !strings.Contains(headBar, "flex-wrap: wrap;") || !strings.Contains(actions, "flex: 1 1 100%;") {
+		t.Error("at 560px the bar must wrap and reserve a full second row for batch actions")
+	}
+	phone := between(t, css, "@container ext-head (max-width: 479px)", "@container ext-head (max-width: 285px)")
 	for _, want := range []string{
 		".ext-head-actions { gap: 6px; }",
 		".ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }",
