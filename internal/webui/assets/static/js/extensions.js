@@ -424,7 +424,7 @@ function positionExtTagPopover(bar) {
   var width = viewport ? viewport.width : document.documentElement.clientWidth;
   var height = viewport ? viewport.height : window.innerHeight;
   if (!anchor.width || anchor.bottom < y || anchor.top > y + height) {
-    closeExtTagPopover(bar);
+    closeExtTagPopover(bar, anchor.width > 0 && popup.contains(document.activeElement));
     return;
   }
   var below = y + height - anchor.bottom - 18;
@@ -542,7 +542,7 @@ function openExtTagPopover(bar) {
     window.visualViewport.addEventListener('resize', reposition);
     window.visualViewport.addEventListener('scroll', reposition);
   }
-  var observer = new MutationObserver(function () { closeExtTagPopover(bar); });
+  var observer = new MutationObserver(function () { closeExtTagPopover(bar, true); });
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-workspace-layout', 'data-workspace-tab'] });
   bar._dismiss = function () {
     events.forEach(function (name) { document.removeEventListener(name, outside, true); });
