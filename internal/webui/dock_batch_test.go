@@ -804,3 +804,128 @@ func probeFirstJSON(t *testing.T, dom string) map[string]any {
 	}
 	return out[0]
 }
+
+// THE API PAGE IS A PAGE ON A PHONE TOO, and it was broken in three ways that a
+// desktop browser cannot show: the header stopped 115px short of the content
+// because a 420px unbreakable table set the wrap's min-content, the theme key had
+// twelve characters crammed into 32px because its spans had lost the class names
+// the shared stylesheet targets, and the page was letterboxed inside the safe area
+// because its viewport meta never opted into `viewport-fit=cover`.
+//
+// The geometry is asserted by rendering, because every one of these is a computed
+// result: `width: 100%` is only correct in combination with `margin: 0 auto` inside a
+// column flex container, and that combination is not readable off the sheet.
+func TestTheAPIPageFitsAPhoneAndItsHeaderSpansIt(t *testing.T) {
+	chrome := findChrome()
+	if chrome == "" {
+		t.Skip("no browser to measure the API page's layout")
+	}
+	dir := t.TempDir()
+	copyEmbeddedAssets(t, dir)
+	page := filepath.Join(dir, "api.html")
+	raw, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `
+(function () {
+  var deadline = Date.now() + 20000;
+  function ready() {
+    var h = document.querySelector('.app-header');
+    return h && h.getBoundingClientRect().width > 0;
+  }
+  var tick = setInterval(function () {
+    if (!ready() && Date.now() < deadline) return;
+    clearInterval(tick);
+    var vw = document.documentElement.clientWidth;
+    var h = document.querySelector('.app-header');
+    var wrap = document.querySelector('.wrap');
+    var btn = document.querySelector('.theme-btn');
+    var label = document.querySelector('.theme-label');
+    var table = document.querySelector('table');
+    document.title = 'RESULT::' + JSON.stringify([{
+      vw: vw,
+      docW: document.documentElement.scrollWidth,
+      headerW: Math.round(h.getBoundingClientRect().width),
+      wrapW: Math.round(wrap.getBoundingClientRect().width),
+      btnW: Math.round(btn.getBoundingClientRect().width),
+      labelDisplay: label ? getComputedStyle(label).display : '(missing)',
+      tableOverflowX: table ? getComputedStyle(table).overflowX : '(none)'
+    }]);
+  }, 40);
+})();
+`
+	if err := os.WriteFile(filepath.Join(dir, "api_probe.js"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), "</body>", `<script src="api_probe.js"></script></body>`, 1))
+	if err := os.WriteFile(page, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A phone width, and a desktop width for the other side of the same rules.
+	for _, tc := range []struct {
+		width int
+		phone bool
+	}{{1400, false}, {390, true}} {
+		got := probeFirstJSON(t, renderedProbeDOMSized(t, chrome, page, tc.width, 844))
+		if got["docW"] != got["vw"] {
+			t.Errorf("%vpx: the page scrolls sideways (%v wide in a %v viewport); the API table's "+
+				"unbreakable paths must not set the page's width", tc.width, got["docW"], got["vw"])
+		}
+		// ONLY ON THE PHONE: a desktop header is the full window while the wrap is
+		// centred at 860px, and that difference is the design. The bug was that the
+		// wrap could EXCEED the header, which is only reachable below 860px.
+		if tc.phone {
+			if hw, _ := got["headerW"].(float64); hw > 0 {
+				if ww, _ := got["wrapW"].(float64); ww > hw {
+					t.Errorf("%vpx: the content reaches %v while the header ends at %v — the wrap is a "+
+						"flex item whose `margin: 0 auto` cancelled the stretch, so it fell back to "+
+						"fit-content and min-content (a 420px table) won", tc.width, ww, hw)
+				}
+			}
+		}
+		if got["tableOverflowX"] != "auto" {
+			t.Errorf("%vpx: the API table needs its own horizontal scroller; got overflow-x %v",
+				tc.width, got["tableOverflowX"])
+		}
+		if !tc.phone {
+			continue
+		}
+		// The shared narrow block retires these words; api.html's spans have to carry
+		// the class names it targets or the 32px key keeps all twelve characters.
+		if got["labelDisplay"] != "none" {
+			t.Errorf("the theme label must be retired on a phone (its class is what the narrow block "+
+				"hides); got display %v", got["labelDisplay"])
+		}
+		if w, _ := got["btnW"].(float64); w > 40 {
+			t.Errorf("the theme key is a glyph on a phone, not a 119px label: got %vpx", w)
+		}
+	}
+}
+
+// And the meta is the pair to that geometry: `viewport-fit=cover` is the only way
+// the browser reports a non-zero inset, so without it the env() padding above is
+// dead code and the page is letterboxed inside the safe area instead.
+func TestTheAPIPageOptsIntoTheSafeArea(t *testing.T) {
+	page := readAssetLF(t, "api.html")
+	if !strings.Contains(page, "viewport-fit=cover") {
+		t.Error("api.html needs viewport-fit=cover: without it env(safe-area-inset-*) is 0 on a " +
+			"notched phone and the page is squeezed inside the safe area instead")
+	}
+	css := readAssetLF(t, "static/css/docs.css")
+	header := between(t, css, ".app-header {", "}")
+	if !strings.Contains(header, "env(safe-area-inset-top, 0px)") {
+		t.Error("with viewport-fit=cover the header starts at y=0, so it has to inset itself")
+	}
+	wrap := between(t, css, ".wrap {", "}")
+	if !strings.Contains(wrap, "env(safe-area-inset-bottom, 0px)") {
+		t.Error("the page's last line has to clear the home indicator")
+	}
+	// width: 100% is the half that restores the flex stretch; max-width alone leaves
+	// fit-content in charge, which is how the header ended up 115px short.
+	if !strings.Contains(wrap, "width: 100%") {
+		t.Error("the wrap needs `width: 100%`: `margin: 0 auto` cancels the flex stretch, and " +
+			"fit-content never goes below the table's min-content width")
+	}
+}
