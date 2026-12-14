@@ -1145,7 +1145,11 @@ func TestNetHubSidebarKeepsThePageFromScrolling(t *testing.T) {
 	// panel, plus what sits below it. Each term is pinned to the rule that owns it, so
 	// changing one of them fails here instead of silently reintroducing the scrollbar.
 	header := between(t, css, ".app-header {", "}")
-	if !strings.Contains(header, "padding: 12px 16px") {
+	/* The vertical padding is still 12px with the safe-area inset ADDED, not
+	   swapped in: env() is 0 on a desktop, so the 57px chrome above the dock is
+	   unchanged there, and the inset only exists on a phone — where body is
+	   `height: auto`, the columns stack, and this ceiling is not in play. */
+	if !strings.Contains(header, "padding: calc(12px + env(safe-area-inset-top, 0px))") {
 		t.Error("the header's padding changed; the chrome above the dock is 57px (48 + two 1px borders), " +
 			"so the sidebar ceiling in workspace.css must be recounted")
 	}

@@ -210,7 +210,6 @@
     align-self: center;
     margin-left: 2px;
     padding: 1px 6px;
-    border-radius: 10px;
     background: var(--term-danger-16);
     color: var(--term-danger-soft);
     border: 1px solid var(--term-danger-soft-5);
@@ -264,7 +263,6 @@
     padding: 0;
     margin-left: 0;
     border: none;
-    border-radius: 4px;
     background: transparent;
     color: var(--term-fg-faint-4);
     cursor: pointer;
@@ -275,7 +273,7 @@
   .title-copy-btn:hover { color: var(--term-fg-bright); background: var(--term-white-08); }
   .title-copy-btn svg { display: block; }
   .shell-window-header-btns { display: flex; gap: 0; flex-shrink: 0; margin-left: auto; align-self: center; }
-  .shell-window-header-btns button { width: 26px; height: 26px; padding: 0; border: none; background: transparent; color: var(--term-fg-faint-4); cursor: pointer; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
+  .shell-window-header-btns button { width: 26px; height: 26px; padding: 0; border: none; background: transparent; color: var(--term-fg-faint-4); cursor: pointer; display: flex; align-items: center; justify-content: center; }
   .shell-window-collapse-btn { position: relative; margin-right: 2px; }
   .shell-window-collapse-btn .ic-u, .shell-window-collapse-btn .ic-d { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
   .shell-window-header-btns button:hover { color: var(--term-fg-bright); background: var(--term-white-08); }
@@ -529,7 +527,7 @@
      is only 34px tall and a bar would eat the glyphs it exists to reach. */
   .shell-tab-bar { display: flex; align-items: flex-end; gap: 0; flex: 0 1 auto; min-width: 0; padding-left: 8px; align-self: stretch; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .shell-tab-bar::-webkit-scrollbar { display: none; }
-  .shell-tab-btn { width: 28px; height: 100%; padding: 0 4px; border: 1px solid transparent; border-radius: 4px 4px 0 0; background: transparent; color: var(--term-fg-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: color .12s, background .12s, border-color .12s; position: relative; bottom: -1px; }
+  .shell-tab-btn { width: 28px; height: 100%; padding: 0 4px; border: 1px solid transparent; background: transparent; color: var(--term-fg-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: color .12s, background .12s, border-color .12s; position: relative; bottom: -1px; }
   .shell-tab-btn:hover { color: var(--term-fg-bright); background: var(--term-white-04); }
   .shell-tab-btn.active { color: var(--term-fg-soft); background: var(--term-bg); border-color: var(--term-border); border-bottom-color: var(--term-bg); }
   /* Shell channel tabs (bottom of terminal area, one tab per multiplexed shell) */

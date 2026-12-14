@@ -76,7 +76,12 @@
   /* Sticky and translucent: the page scrolls under it, so the wordmark and the
      language switch stay reachable in a long session list. blur() is what keeps
      the bar readable over scrolling cards without painting a solid slab. */
-  .app-header { position: sticky; top: 0; z-index: var(--z-header); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-header); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  /* The top inset is added, not swapped in: `viewport-fit=cover` means the
+     header really does start at y=0 on a notched phone, so its own 12px would
+     put the wordmark under the status bar. --app-header-h comes from
+     getBoundingClientRect().bottom, so the tiled overlay insets itself by this
+     without a second constant to keep in sync. env() is 0 on a desktop. */
+  .app-header { position: sticky; top: 0; z-index: var(--z-header); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: calc(12px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) 12px calc(16px + env(safe-area-inset-left, 0px)); border-bottom: 1px solid var(--border-subtle); background: var(--bg-header); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
   /* The two header dropdowns (language, theme) are CHILDREN of this header, so
      their own z-index only ranks them against each other: the header is a
      stacking context, and everything inside it — the menus included — sorts in
@@ -128,7 +133,7 @@
   .lang-switch { position: relative; display: inline-flex; flex-shrink: 0; }
   .lang-btn {
     display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 0.82rem;
-    color: var(--accent); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-subtle);
+    color: var(--accent); padding: 6px 8px; border: 1px solid var(--border-subtle);
     background: var(--bg-card); cursor: pointer;
   }
   .lang-btn:hover { background: var(--accent-surface); border-color: var(--border-strong); }
@@ -175,11 +180,22 @@
      same list as --font-sans with the TC faces moved in front, kept in
      tokens.css so both stacks cannot drift apart. */
   body.lang-hant { font-family: var(--font-sans-hant); }
-  .app-header h1 { margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-primary); }
+  /* Wordmark and build string share ONE ROW, sitting on ONE BASELINE — and that is
+     the centred look, not a compromise: measured with canvas ink metrics, the label's
+     ink centre lands 0.5px from the wordmark's. The flex keyword `center` is NOT the
+     same thing and was tried and rejected: it centres the BOXES, and a 17.6px line box
+     and a 11.52px one do not carry their ink symmetrically, so the small label floated
+     2px HIGH. `flex-end` was tried too and hung it 1px low. Baseline is the one that
+     puts the small run back in the middle of the big one, at every width. */
+  .app-header h1 { margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-primary);
+    display: flex; align-items: baseline; }
   /* Build version beside the wordmark, filled in from GET /api/version. Left
-     margin, not a space, so a failed fetch leaves no gap after the wordmark. */
+     margin, not a space, so a failed fetch leaves no gap after the wordmark — and
+     `:empty` is what makes that true inside a flex row, where an empty span is
+     still an item and would otherwise collect its margin. */
   .app-header .app-version { margin-left: 6px; font-size: 0.72rem; font-weight: 500; color: var(--text-muted); }
-  .btn { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-secondary); cursor: pointer; }
+  .app-header .app-version:empty { display: none; }
+  .btn { font: inherit; padding: 8px 14px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-secondary); cursor: pointer; }
   .btn:hover { background: var(--bg-card-hover); border-color: var(--border-strong); color: var(--text-primary); }
   .btn-primary { background: var(--success); border-color: var(--success); color: var(--text-on-accent); }
   .btn-primary:hover { background: var(--success-hover); border-color: var(--success-hover); }
@@ -197,7 +213,7 @@
   .dock { padding: 16px 0; }
 
   .icon-btn {
-    width: 36px; height: 36px; padding: 0; border-radius: 8px; border: 1px solid var(--border-subtle);
+    width: 36px; height: 36px; padding: 0; border: 1px solid var(--border-subtle);
     background: var(--bg-card); color: var(--text-primary); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
     transition: background .12s, border-color .12s, color .12s;
@@ -342,7 +358,6 @@
     padding: 10px 12px;
     background: var(--bg-card);
     border: 1px solid var(--border-subtle);
-    border-radius: 0;
     box-shadow: 0 1px 3px var(--shadow-card-soft);
     transition: box-shadow 0.22s ease, transform 0.22s ease, border-color 0.22s ease;
     text-align: left;
@@ -556,7 +571,6 @@
     width: 55px;
     height: 55px;
     background: var(--bg-card);
-    border-radius: 3px;
     overflow: hidden;
     line-height: 0;
     box-sizing: border-box;
@@ -597,15 +611,18 @@
   }
   #ui-copy-toast.ui-copy-toast-visible { opacity: 1; }
   /* Server-pushed user notifications (MCP notify_user): toast stack, top-right. */
+  /* Fixed to the top-right corner, which is the notch corner in portrait and
+     the status-bar edge in landscape. Its width cap subtracts the same two
+     insets, or a wide card would reach past the short edge it just moved off. */
   #ui-notify-stack {
     position: fixed;
-    top: 14px;
-    right: 14px;
+    top: calc(14px + env(safe-area-inset-top, 0px));
+    right: calc(14px + env(safe-area-inset-right, 0px));
     display: flex;
     flex-direction: column;
     gap: 10px;
-    width: min(340px, calc(100vw - 28px));
-    max-height: calc(100dvh - 28px);
+    width: min(340px, calc(100vw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     z-index: var(--z-notify);
     pointer-events: none;
   }

@@ -95,6 +95,25 @@ func renderedProbeDOM(t *testing.T, chrome, path string) string {
 // A zero width leaves the browser's own window size alone.
 func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int) string {
 	t.Helper()
+	return renderedProbeDOMInsets(t, chrome, path, width, height, nil)
+}
+
+// safeArea is a device's notch and home indicator, in CSS pixels.
+type safeArea struct{ Top, Bottom, Left, Right int }
+
+// renderedProbeDOMInsets is renderedProbeDOMSized with the safe-area insets a
+// notched phone reports.
+//
+// WHY THIS EXISTS: `env(safe-area-inset-*)` is 0 on every desktop browser, so a
+// test that only reads the stylesheet can assert that the calc() is SPELLED right
+// but never that it produces the intended height. Emulation.setSafeAreaInsetsOverride
+// makes the browser itself report the insets, so `calc(42px + env(...))` really
+// evaluates to 76px and the dock cap can be measured instead of trusted.
+//
+// It is deliberately not folded into renderedProbeDOMSized: the override changes
+// every env() on the page, so a test that wants the desktop answer must not get it.
+func renderedProbeDOMInsets(t *testing.T, chrome, path string, width, height int, insets *safeArea) string {
+	t.Helper()
 	// The budget covers launching Chrome, loading the page and rendering the
 	// result. 30s was measured on a warm local machine and expired on a loaded CI
 	// runner (the read deadline fired at Page.navigate before the probe had
@@ -164,7 +183,7 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 	var id int
 	var sessionID string
 	loaded := make(map[string]bool)
-	read := func() (int, json.RawMessage) {
+	read := func() (int, json.RawMessage, string) {
 		var reply struct {
 			ID     int             `json:"id"`
 			Method string          `json:"method"`
@@ -180,13 +199,32 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 		if err := conn.ReadJSON(&reply); err != nil {
 			t.Fatalf("headless browser protocol: %v", err)
 		}
+		msg := ""
 		if reply.Error != nil {
-			t.Fatalf("headless browser protocol: %s", reply.Error.Message)
+			msg = reply.Error.Message
 		}
 		if reply.Method == "Page.lifecycleEvent" && reply.Params.Name == "load" {
 			loaded[reply.Params.LoaderID] = true
 		}
-		return reply.ID, reply.Result
+		return reply.ID, reply.Result, msg
+	}
+	// callSoft is call for a method the browser may not implement: it hands back
+	// the protocol's complaint instead of failing the test.
+	callSoft := func(method string, params any) string {
+		id++
+		request := map[string]any{"id": id, "method": method, "params": params}
+		if sessionID != "" {
+			request["sessionId"] = sessionID
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			got, _, msg := read()
+			if got == id {
+				return msg
+			}
+		}
 	}
 	call := func(method string, params any) json.RawMessage {
 		id++
@@ -198,10 +236,14 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 			t.Fatal(err)
 		}
 		for {
-			got, result := read()
-			if got == id {
-				return result
+			got, result, msg := read()
+			if got != id {
+				continue
 			}
+			if msg != "" {
+				t.Fatalf("headless browser protocol: %s", msg)
+			}
+			return result
 		}
 	}
 	var target struct{ TargetID string }
@@ -219,6 +261,17 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 			"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false,
 		})
 	}
+	if insets != nil {
+		// Applied through the page's own session, before navigating, so the first
+		// layout the page runs already sees the insets. A browser too old for this
+		// method answers with a protocol error, which the call check turns into a
+		// skip rather than a red test: the assertion is about CSS, not about which
+		// Chrome the runner happens to have.
+		if msg := applySafeArea(callSoft, *insets); msg != "" {
+			t.Skipf("this browser cannot emulate safe-area insets (%s); the dock cap still "+
+				"follows env() by construction, but its height cannot be measured here", msg)
+		}
+	}
 	call("Page.setLifecycleEventsEnabled", map[string]any{"enabled": true})
 	var navigation struct {
 		LoaderID  string `json:"loaderId"`
@@ -228,7 +281,9 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 		t.Fatalf("headless browser navigation failed: %s (%v)", navigation.ErrorText, err)
 	}
 	for !loaded[navigation.LoaderID] {
-		read()
+		if _, _, msg := read(); msg != "" {
+			t.Fatalf("headless browser protocol: %s", msg)
+		}
 	}
 	result := call("Runtime.evaluate", map[string]any{
 		"expression": `new Promise(resolve => {
@@ -251,4 +306,15 @@ func renderedProbeDOMSized(t *testing.T, chrome, path string, width, height int)
 		t.Fatalf("headless browser probe failed: %s (%v)", result, err)
 	}
 	return dom.Result.Value
+}
+
+// applySafeArea tells the browser to report these insets, which is what makes
+// `env(safe-area-inset-bottom)` non-zero on a machine that has no notch. Returns
+// the protocol's complaint, or "" on success.
+func applySafeArea(callSoft func(string, any) string, a safeArea) string {
+	return callSoft("Emulation.setSafeAreaInsetsOverride", map[string]any{
+		"insets": map[string]any{
+			"top": a.Top, "bottom": a.Bottom, "left": a.Left, "right": a.Right,
+		},
+	})
 }
