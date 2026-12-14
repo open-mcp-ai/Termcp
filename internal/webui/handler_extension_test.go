@@ -63,6 +63,26 @@ func extensionTestHandler(t *testing.T) *Handler {
 	return &Handler{Sessions: sessMgr, MsgMgr: msgMgr, Extensions: r}
 }
 
+func TestExtensionTagsREST(t *testing.T) {
+	store := extensions.NewStore(t.TempDir())
+	if err := store.SaveTemplate("reader", []byte(`target = "internal"
+mode = "pipe"
+command = "example"
+description = "Read text"
+tags = [" OCR ", "ocr", " ", "图片"]
+keywords = [" 识别 ", "ocr", "OCR", " "]`)); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Extensions: extensions.NewReconciler(store, nil, nil, nil, nil)}
+	for _, rows := range [][]extensionSummary{getExtensions(t, h), h.extensionRows()} {
+		if len(rows) != 1 || rows[0].Description != "Read text" ||
+			!slices.Equal(rows[0].Tags, []string{"OCR", "图片"}) ||
+			!slices.Equal(rows[0].Keywords, []string{"识别", "ocr"}) {
+			t.Fatalf("rows = %+v", rows)
+		}
+	}
+}
+
 func getExtensions(t *testing.T, h *Handler) []extensionSummary {
 	t.Helper()
 	mux := http.NewServeMux()

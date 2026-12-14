@@ -22,6 +22,17 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 	// the extension listing — they change what the table carries — and every other kind
 	// ignored them, so `ls --json` answered prose to a caller waiting for JSON. Naming the
 	// verb that takes the flag is the same shape as the `ls host <name>` refusals below.
+	for _, flag := range []string{"tag", "search"} {
+		if stmt.FlagState(flag) == directive.FlagAbsent {
+			continue
+		}
+		if stmt.Kind != "ext" || stmt.Target != "" && stmt.Target != "ext" {
+			return []envelope.Slot{badRequest(stmt, "--"+flag+" only filters extensions. Try ls ext --"+flag+" media.")}
+		}
+		if value, _ := stmt.Flag(flag); strings.TrimSpace(value) == "" {
+			return []envelope.Slot{badRequest(stmt, "--"+flag+" needs a non-empty value. Try ls ext --"+flag+" media.")}
+		}
+	}
 	if stmt.Kind != "ext" {
 		for _, f := range []string{"json", "tools"} {
 			if stmt.FlagState(f) != directive.FlagAbsent {

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-workspace-layout="workspace" data-workspace-tab="extensions">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -20,7 +20,12 @@
   <div class="page-backdrop" aria-hidden="true"></div>
   <header class="app-header">
     <h1>termcp<span class="app-version" id="app-version" title="termcp -version"></span></h1>
+    <div id="workspace-tools"></div>
     <nav class="app-header-nav" aria-label="Docs" data-i18n-aria="nav.docs">
+      <button type="button" id="workspace-layout-toggle">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 12h16M7 3v9"/></svg>
+        <span>Classic layout</span>
+      </button>
       <!-- Trigger + menu. The trigger is shaped like the API link beside it
            (same border, radius and blue label) and shows the language in use;
            the menu below it marks that same choice. -->
@@ -152,72 +157,20 @@
         </div>
       </div>
       </aside>
-      <!-- The centre stage, wearing the SESSIONS PLATE's body (a section header
-           over a .conn-grid) around the EXTENSION panel's own toolbar and keys.
-           That is the point of this layout: the plate is the frame a user already
-           learns for a list of cards, and the extensions keep every button they
-           had — the batch switch, select-all, the split key with its export and
-           delete menu, and the New / Import pair at the bottom. Only the outer
-           box changed, so nothing an operator knows how to press moved. -->
       <div class="workspace-panel workspace-sessions workspace-exts" id="ext-plate">
-        <!-- The plate's own trigger, in the HOSTS column's shape (.nethub-btn):
-             glyph, label, caret. Point the caret and the plate folds away, which
-             is what every other foldable column on this page already does.
-
-             The batch keys ride the same bar, to the right of the fold trigger,
-             rather than a toolbar of their own underneath. They act on the cards
-             BELOW them, so on the bar they read as that list's own controls; as a
-             separate row they were a band of chrome between the title and the
-             thing it titles. The wrapper stops its clicks from reaching the fold
-             trigger, so ticking a card's batch switch never collapses the plate. -->
         <div class="ext-head">
-          <!-- ONE bar, not a bar plus a cluster beside it. The title trigger and
-               the batch keys are the same row of the same box: the trigger is the
-               bar's leading cell, the keys follow it inside the border, and the
-               whole thing is 50px tall like every other column's trigger. Putting
-               the keys OUTSIDE the trigger's box is what looked wrong — they read
-               as a separate floating cluster that happened to be right-aligned,
-               rather than as controls of this column.
-
-               The wrapper carries .nethub-btn's dressing (border, height, focus
-               ring) and the trigger inside it is a bare button: a control cannot
-               be nested in a button, so the look moves up one level and the
-               behaviour stays on the real key. -->
           <div class="nethub-btn ext-head-bar" role="group" aria-labelledby="ext-head-label">
-            <button type="button" class="ext-fold-btn" id="sec-exts" aria-expanded="true" aria-controls="sec-exts-body" title="Extensions" data-i18n-title="nav.extensions">
-              <!-- The plate's original glyph: two OVERLAPPING squares with registration marks
-                   at the outer corners. It says "a thing plugged into another thing",
-                   which is what an extension is, and what this column showed before
-                   the header was rebuilt. It was swapped for a 2x2 grid of equal
-                   squares during that rebuild — a shape that reads as "a grid of
-                   items", i.e. the LIST rather than what lives in it, and it had the
-                   further problem of being the densest possible mark at 22px. -->
+            <span class="ext-head-title" id="sec-exts">
               <span class="nethub-glyph" aria-hidden="true"><svg viewBox="0 0 16 16" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="1.5" width="8" height="8" rx="1.5"/><rect x="6.5" y="6.5" width="8" height="8" rx="1.5"/><path d="M4 14.5v1.5M14.5 4H16"/></svg></span>
               <span class="nethub-label" id="ext-head-label" data-i18n="nav.extensions">Extensions</span>
-            </button>
-            <!-- Cyberpunk capacity gauge between filter and count; base sheet hides
-                 it, see .ext-head-tail for the pinning. -->
+            </span>
             <span class="ext-capacity-track" id="ext-capacity-track" aria-hidden="true">
               <span class="ext-capacity-fill"></span>
             </span>
-            </button>
-            <!-- Count + caret live outside the trigger, in a tail group pinned right:
-                 see .ext-head-tail in workspace.css for why. -->
-            <span class="ext-head-tail" id="ext-head-tail" role="button" tabindex="0" aria-label="Extensions" data-i18n-aria="nav.extensions">
-              <!-- The count rides the header, the way the archive's does. It
-                   belongs HERE rather than on a line of its own above the cards:
-                   a separate readout said "Extensions:" directly under a header
-                   that already says "Extensions", which is the same word twice,
-                   one row apart. On the header it is the number that belongs to
-                   the title, and the column body is left to the cards.
-
-                   It is permanent, unlike the archive's: that one hides at zero
-                   because an empty archive says nothing, while "no extensions" is
-                   the state an author needs to see before creating the first one. -->
+            <span class="ext-head-tail" id="ext-head-tail">
               <span class="ext-count-badge" id="ext-count">0</span>
-              <span class="nethub-caret" aria-hidden="true"><svg viewBox="0 0 12 8" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1 2l5 4 5-4"/></svg></span>
             </span>
-            <div class="ext-head-actions" id="ext-head-actions" onclick="event.stopPropagation()">
+            <div class="ext-head-actions" id="ext-head-actions">
               <!-- FLAT keys on the header bar, right-aligned as ONE group.
                    There is no "enter selection mode" here: every extension card is
                    tickable all the time, so a switch that exists only to make cards
@@ -234,6 +187,7 @@
                    key itself creates one, its caret drops a menu whose item is the
                    file import. Creating is the common case, so it is the face;
                    importing a set is the other door, one click behind it. -->
+              <button type="button" class="ext-key ext-key-icon" id="ext-view-toggle" aria-controls="ext-grid" title="Switch to compact list" data-i18n-title="ext.view.list" aria-label="Switch to compact list" data-i18n-aria="ext.view.list"></button>
               <button type="button" class="ext-key ext-key-danger" id="ext-batch-delete" title="Delete selected" data-i18n-title="ext.batch.deleteTitle" aria-label="Delete selected extensions" data-i18n-aria="ext.batch.deleteAria" hidden>
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 01-1-1h-4a1 1 0 01-1 1v3M4 7h16"/></svg>
                 <span data-i18n="common.delete">Delete</span>
@@ -289,7 +243,13 @@
             <span class="ext-inscription-line" data-i18n="ext.inscription.a"></span>
             <span class="ext-inscription-line" data-i18n="ext.inscription.b"></span>
           </p>
-          <div id="ext-grid" class="conn-grid"></div>
+          <div id="ext-list-head" class="ext-list-head" hidden>
+            <button type="button" data-ext-sort="name" aria-pressed="true" data-direction="asc" data-i18n="ext.list.name">Name</button>
+            <span class="ext-col-desc" data-i18n="ext.list.desc">Description</span>
+            <button type="button" data-ext-sort="status" aria-pressed="false" data-i18n="ext.list.status">Status</button>
+            <span class="ext-col-actions" data-i18n="ext.list.actions">Actions</span>
+          </div>
+          <div id="ext-grid" class="conn-grid" data-ext-view="grid"></div>
         </div>
       </div>
       <!-- The right column wears the EXTENSIONS PANEL's frame: a trigger key, a
@@ -413,6 +373,18 @@
           </div>
           <div id="archive-grid" class="conn-grid"></div>
         </div>
+      </aside>
+      <aside id="workspace-live">
+        <div id="workspace-tabs" role="tablist" aria-labelledby="workspace-extensions workspace-archive">
+          <button type="button" role="tab" id="workspace-extensions" aria-controls="sec-exts-body" aria-selected="true"><span data-i18n="nav.extensions">Extensions</span> <span class="workspace-count">0</span></button>
+          <button type="button" role="tab" id="workspace-archive" aria-controls="extpanel-body" aria-selected="false" tabindex="-1"><span data-i18n="sec.archive">Archive</span> <span class="workspace-count">0</span></button>
+        </div>
+        <div id="workspace-archive-actions"></div>
+        <button type="button" id="workspace-live-toggle" aria-controls="sessdock" data-i18n-title="workspace.live" data-i18n-aria="workspace.live">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3m5 0h5"/></svg>
+          <span class="workspace-live-label" data-i18n="workspace.live">Active sessions</span>
+          <span id="workspace-live-count" class="workspace-count">0</span>
+        </button>
       </aside>
     </div>
   </div>
@@ -749,5 +721,6 @@
   <script src="static/js/extensions.js"></script>
   <script src="static/js/archive-column.js"></script>
   <script src="static/js/clients.js"></script>
+  <script src="static/js/workspace-layout.js"></script>
 </body>
 </html>

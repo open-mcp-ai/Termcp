@@ -46,6 +46,7 @@ var flagProbes = map[string]string{
 	"auth": `auth ${1} --answer ${2}`,
 	"open": `open h --name ${1} --on-exit ${2} --rows ${3} --cols ${4} --size ${5} --bind-host ${6} --remote-host ${7} ` +
 		`--remote-port ${8} --local-port ${9} --local-host ${10} --target ${11} --argv ${12}`,
+	"ls":     `ls ext --tag ${1} --search ${2}`,
 	"get":    `get h file /x --op ${1}`,
 	"close":  `close h --grace ${1} --forward-id ${2}`,
 	"key":    `key h:1 ctrl+c --repeat ${1}`,

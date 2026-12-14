@@ -1,0 +1,140 @@
+/* The switch stays in the original navigation in both layouts. */
+#workspace-layout-toggle {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 6px 9px; border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: var(--bg-card); color: var(--accent); cursor: pointer; font: 500 .8rem var(--font-sans);
+}
+#workspace-layout-toggle svg { width: 16px; height: 16px; flex: none; }
+#workspace-layout-toggle:hover, #workspace-live-toggle:hover {
+  background: var(--accent-surface); border-color: var(--accent-border);
+}
+#workspace-layout-toggle:focus-visible, #workspace-live-toggle:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+html:not([data-workspace-layout="workspace"]) :is(#workspace-tools, #workspace-live),
+html[data-workspace-layout="workspace"] #extpanel { display: none; }
+
+html[data-workspace-layout="workspace"] .app-header {
+  flex: none; gap: 6px 10px; padding: 7px 12px;
+}
+#workspace-tools {
+  display: flex; align-items: center; gap: 5px; order: 1; flex: none;
+  padding-left: 10px; border-left: 1px solid var(--border-subtle);
+}
+html[data-workspace-layout="workspace"] #workspace-tools #session-tabbar-actions {
+  display: flex; padding: 0; border: 0; margin: 0;
+}
+html[data-workspace-layout="workspace"] #workspace-tools .clients-menu { position: static; }
+#workspace-tools :is(.clients-btn, .ext-key, .session-tabbar-toggle, .session-tabbar-tile, .session-tabbar-select) {
+  height: 30px; min-width: 30px; padding: 0 7px; justify-content: center; border-radius: 8px;
+}
+#workspace-tools :is(.session-tabbar-menu, .clients-panel) {
+  top: calc(100% + 6px); bottom: auto; right: 0; left: auto;
+  max-height: min(60dvh, calc(100dvh - var(--app-header-h, 80px) - 12px));
+  overflow-y: auto; overscroll-behavior: contain;
+  border-radius: 10px; box-shadow: 0 8px 24px var(--shadow-dropdown);
+}
+html[data-workspace-layout="workspace"] #workspace-tools .clients-panel { right: 12px; }
+html[data-workspace-layout="workspace"] .app-header:has(#workspace-tools :is(details[open], .session-tabbar-menu:not(.hidden))) {
+  z-index: var(--z-header-raised);
+}
+
+/* Reuse the third grid track, independently of the archive drawer state. */
+html[data-workspace-layout="workspace"] .workspace-frame { --ext-w: 250px; }
+html[data-workspace-layout="workspace"][data-live-open="false"] .workspace-frame { --ext-w: 56px; }
+#workspace-live {
+  grid-column: 3; display: flex; flex-direction: column; gap: 8px;
+  min-width: 0; min-height: 0; max-height: 100%;
+}
+#workspace-live-toggle {
+  display: flex; flex: none; align-items: center; gap: 8px; padding: 0 12px; min-height: 50px;
+  background: var(--glass-plate-strong); border: 1px solid var(--border-subtle); border-radius: 12px;
+  color: var(--accent); font: 600 .82rem var(--font-sans); cursor: pointer;
+}
+#workspace-live-toggle svg { width: 20px; height: 20px; flex: none; }
+.workspace-live-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#workspace-live-count {
+  margin-left: auto; padding: 2px 6px; border-radius: 10px;
+  background: var(--accent-surface); font: 600 .7rem var(--font-mono);
+}
+#workspace-live #sessdock {
+  display: flex; position: static; z-index: auto; flex: 0 1 auto; min-height: 0;
+  /* The dock is the page's last row here too, so the home indicator is added to
+     the cap instead of being paid for out of it (see .sessdock in workspace.css).
+     `none` would have let the bar grow into the gesture area. */
+  max-height: calc(42px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px;
+  box-shadow: 0 2px 8px var(--shadow-soft);
+}
+html[data-live-open="false"] #workspace-live #sessdock { display: none; }
+#workspace-live #sessdock-bar {
+  flex: 0 1 auto; min-height: 0; flex-flow: column nowrap; align-items: stretch; gap: 4px; padding: 6px;
+}
+#workspace-live #dock-batch {
+  order: -1; gap: 5px; padding: 2px 2px 6px; border-bottom: 1px solid var(--border-subtle);
+}
+#workspace-live #sessdock-bar:has(#sessdock-empty) #dock-batch { display: none; }
+#workspace-live .ext-key { min-width: 32px; min-height: 32px; padding: 0 7px; border-radius: 7px; }
+#workspace-live #sessdock-empty {
+  display: block; padding: 18px 8px; color: var(--text-muted); font-size: .8rem;
+  line-height: 1.5; text-align: center; text-wrap: balance;
+}
+#workspace-live #session-tabs-scroll {
+  flex: 0 1 auto; height: auto; min-height: 0; padding: 2px;
+  flex-flow: column nowrap; align-items: stretch; overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain; touch-action: pan-y pinch-zoom;
+}
+#workspace-live .session-tab {
+  flex: none; width: 100%; max-width: none; min-width: 0; gap: 5px; padding: 5px;
+  border-radius: 8px;
+}
+#workspace-live .session-tab-label { flex: 1 1 auto; }
+#workspace-live :is(.session-tab-tick, .session-tab-close) { width: 22px; height: 22px; border-radius: 5px; }
+#workspace-live .session-tab.active { box-shadow: inset 3px 0 var(--term-accent); }
+
+@media (min-width: 800px) {
+  html[data-live-open="false"] #workspace-live-toggle { padding: 0; justify-content: center; }
+  html[data-live-open="false"] #workspace-live-toggle :is(.workspace-live-label, #workspace-live-count) { display: none; }
+}
+@media (max-width: 1100px) {
+  html[data-workspace-layout="workspace"] .app-header :is(.theme-label, .theme-current, .api-nav-label) { display: none; }
+}
+@media (max-width: 799px) {
+  html[data-workspace-layout="workspace"] .app-header { gap: 4px; padding: 5px 8px; }
+  html[data-workspace-layout="workspace"] .app-header-nav { gap: 4px; }
+  html[data-workspace-layout="workspace"] .app-header :is(.lang-current, .app-version) { display: none; }
+  /* workspace.css hides all three controls with !important on narrow screens. */
+  html[data-workspace-layout="workspace"] #workspace-tools #session-tabbar-toggle {
+    display: inline-flex !important;
+  }
+  #workspace-tools { padding-left: 0; border: 0; margin-left: auto; }
+
+  /* Let the two children participate directly in the frame's wrapping row. */
+  #workspace-live { display: contents; }
+  #workspace-live-toggle { order: 2; max-width: 52%; min-height: 50px; padding-inline: 8px; gap: 5px; }
+  /* Two caps, because the dock is two things here. Closed, it is the tab bar the
+     page has always had: two rows of keys plus the home indicator, the same 70px
+     + inset the shared sheet uses. Open, it is this layout's scrollable panel and
+     may take the taller clamp — still with the inset added, never eaten. */
+  #workspace-live #sessdock { order: 2; flex: 0 0 100%; min-width: 0; max-height: calc(70px + env(safe-area-inset-bottom, 0px)); }
+  html[data-live-open="true"] #workspace-live #sessdock { max-height: calc(clamp(110px, 36dvh, 300px) + env(safe-area-inset-bottom, 0px)); }
+  html:not([data-live-open="true"]) #workspace-live #sessdock { display: none; }
+}
+@media (max-width: 480px) {
+  html[data-workspace-layout="workspace"] .app-header h1 { display: none; }
+  html[data-workspace-layout="workspace"] .app-header-nav { margin-left: 0; }
+  html[data-workspace-layout="workspace"] .app-header-nav :is(.theme-btn, .lang-btn, a, #workspace-layout-toggle) { padding-inline: 5px; }
+  html[data-workspace-layout="workspace"] .theme-switch { position: static; }
+  html[data-workspace-layout="workspace"] .theme-menu { left: 8px; right: auto; min-width: 0; }
+}
+@media (max-width: 360px) {
+  html[data-workspace-layout="workspace"] .app-header { padding-inline: 4px; }
+  html[data-workspace-layout="workspace"] #workspace-layout-toggle { min-width: 36px; justify-content: center; }
+  html[data-workspace-layout="workspace"] #workspace-layout-toggle span { display: none; }
+}
+@media (pointer: coarse) {
+  #workspace-layout-toggle, #workspace-tools :is(button, .clients-btn), #workspace-live .ext-key {
+    min-height: 36px; min-width: 36px;
+  }
+  #workspace-live :is(.session-tab-tick, .session-tab-close) { width: 32px; height: 32px; }
+}

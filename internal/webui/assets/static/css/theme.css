@@ -15,11 +15,11 @@
 .conn-tile.entry-card {
   transition: background .16s ease, box-shadow .2s ease, transform .2s ease, border-color .16s ease;
 }
-.conn-tile.entry-card:hover {
+.conn-tile.ext-card:hover {
   transform: translateY(-2px); border-color: var(--border-strong);
   box-shadow: inset 0 1px 0 var(--glow-white-04), 0 10px 26px var(--shadow-card-hover);
 }
-.conn-tile.entry-card:active { transform: translateY(0) scale(.99); }
+.conn-tile.ext-card:active { transform: translateY(0) scale(.99); }
 .conn-tile.sess-tile {
   padding: 10px 8px 8px;
   background-color: var(--glass-tile);
@@ -59,7 +59,7 @@
   /* The connecting bar is decoration too: at rest it stays at its readable value,
      so the "still dialling" state is legible without it. */
   .conn-tile.sess-tile .sess-status-ic.is-connecting { animation: none; opacity: 1; transform: none; }
-  .conn-tile.entry-card:hover, .conn-tile.entry-card:active { transform: none; }
+  .conn-tile.ext-card:hover, .conn-tile.ext-card:active { transform: none; }
   /* A breathing backdrop is decoration: at rest it simply stays at its brighter
      value, so nothing about the page's contrast changes. */
   .page-backdrop { animation: none; opacity: 1; }
@@ -322,7 +322,7 @@
 .workspace-sessions, #sec-entries-body, .modal { box-shadow: 0 4px 18px var(--shadow-card); }
 .workspace-sessions .section-header { border-bottom: 1px solid var(--border-subtle); font-weight: 600; }
 .conn-tile.entry-card { border-radius: 9px; }
-.conn-tile.entry-card:hover { transform: none; }
+.conn-tile.ext-card:hover { transform: none; }
 .conn-tile.sess-tile, .sess-terminal-ic { border-radius: 9px; }
 .conn-tile.sess-tile .sess-status-ic.is-live { box-shadow: none; animation: none; }
 .sess-terminal-ic img.terminal-shell-icon { filter: var(--theme-icon-filter); }
