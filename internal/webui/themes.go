@@ -85,6 +85,15 @@ func (t themeFS) Open(name string) (fs.File, error) {
 		// Legacy --assets paths keep their priority, even behind a themed URL.
 		sources = append([]themeSource{{t.externalAssets, logical}}, sources...)
 		sources = append(sources, themeSource{t.embedded, logical})
+	} else if rel == "assets" {
+		/* The SAME fallback one level up, or the directory listing disagrees with
+		   what Open will serve. `themes/<id>/assets/<x>` may be answered by the
+		   shared `<x>`, so listing `themes/<id>/assets` has to include the shared
+		   root's own entries — otherwise a theme that ships no assets of its own
+		   has an empty `assets` in every walk (fs.WalkDir cannot enumerate a
+		   directory that no layer lists, however well Open resolves files inside
+		   it), and the page copied out of it lost its stylesheets. */
+		sources = append(sources, themeSource{t.embedded, "."})
 	}
 	return openThemeSources(sources)
 }
