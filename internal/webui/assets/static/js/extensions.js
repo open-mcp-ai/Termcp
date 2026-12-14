@@ -53,12 +53,56 @@ var EXT_LAMP_CLASSES = {
   disabled: 'is-disabled'
 };
 
-/* STOP AND RUN ARE THE ONLY TWO FACES OF ONE KEY: a square while it is running, a
-   triangle while it is not. A third "retry" arrow was here for a moment and it was a
-   mistake — a down extension has exactly one thing to do next, and two glyphs that
-   both mean "bring it up" made the reader stop and compare them. */
+var SVG_EXT_RETRY = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6a5.7 5.7 0 1 0 0 4M13.5 2v4h-4"/></svg>';
 var SVG_EXT_STOP = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>';
 var SVG_EXT_RUN = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="currentColor"><path d="M5 3.2l8 4.8-8 4.8z"/></svg>';
+
+function setExtensionView(view) {
+  var grid = document.getElementById('ext-grid');
+  var key = document.getElementById('ext-view-toggle');
+  if (!grid || !key) return;
+  view = view === 'list' ? 'list' : 'grid';
+
+  // Keep the first visible card in place when the number of columns changes.
+  var body = document.getElementById('sec-exts-body');
+  var anchor, offset;
+  if (body && body.scrollTop > 0) {
+    var top = body.getBoundingClientRect().top;
+    anchor = Array.prototype.find.call(grid.querySelectorAll('.ext-card'), function (card) {
+      return card.getBoundingClientRect().bottom > top;
+    });
+    // A shorter row could disappear above the panel if we kept a negative offset.
+    if (anchor) offset = Math.max(top, anchor.getBoundingClientRect().top);
+  }
+  grid.setAttribute('data-ext-view', view);
+  if (anchor) {
+    var shift = anchor.getBoundingClientRect().top - offset;
+    body.scrollTop += shift;
+  }
+
+  var label = view === 'list' ? 'ext.view.grid' : 'ext.view.list';
+  key.setAttribute('data-i18n-title', label);
+  key.setAttribute('data-i18n-aria', label);
+  key.title = view === 'list' ? t('ext.view.grid') : t('ext.view.list');
+  key.setAttribute('aria-label', key.title);
+  key.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">' +
+    (view === 'list' ? '<path d="M1.5 1.5h5v5h-5zM9.5 1.5h5v5h-5zM1.5 9.5h5v5h-5zM9.5 9.5h5v5h-5z"/>'
+      : '<path d="M1 3h2m2 0h10M1 8h2m2 0h10M1 13h2m2 0h10"/>') + '</svg>';
+  try { localStorage.setItem('termcp.extView', view); } catch (_) {}
+}
+
+(function () {
+  var key = document.getElementById('ext-view-toggle');
+  if (!key) return;
+  var view;
+  try { view = localStorage.getItem('termcp.extView'); } catch (_) {}
+  setExtensionView(view);
+  key.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var grid = document.getElementById('ext-grid');
+    setExtensionView(grid.getAttribute('data-ext-view') === 'list' ? 'grid' : 'list');
+  });
+})();
 
 function extLampClass(status) {
   return EXT_LAMP_CLASSES[status] || 'is-offline';
@@ -521,7 +565,7 @@ function renderExtensionGrid(rows) {
     /* The filter box lives on the HEADER, right of the vertical divider hairline
        (.ext-head-actions border-left), alongside the action buttons:
        - Left of the hairline: [glyph + title] ... [cyberpunk gauge] [count + caret]
-       - Right of the hairline: [filter box] [new] [batch verbs] [invert]
+       - Right of the hairline: [filter box] [view] [new] [batch verbs] [invert]
        Keeping the filter inside .ext-head-actions puts it on the action side of the
        divider and leaves the gauge sitting directly beside the count it reports. */
     var box = document.querySelector('.grid-search[data-grid-search-for="ext-grid"]');
@@ -758,6 +802,7 @@ function renderExtensionCard(ext) {
     ? '' : String(ext.description).trim();
   var running = ext.status === 'available' || (ext.instances > 0);
   var stopped = !!ext.stopped;
+  var failure = ext.status === 'unavailable' && !stopped && ext.enabled !== false && ext.failure && ext.failure.reason;
   var runBtn = '';
   if (ext.enabled === false) {
     /* A parked extension has no runtime to act on: the only way up is the switch,
@@ -768,12 +813,9 @@ function renderExtensionCard(ext) {
     runBtn = '<button type="button" class="ext-retry-btn ext-run-btn" data-ext-act="stop" title="' +
       escapeHtml(stopTitle) + '" aria-label="' + escapeHtml(stopTitle) + '">' + SVG_EXT_STOP + '</button>';
   } else {
-    /* THE WORD MAY BE "retry" — a down extension with a recorded failure is a repair,
-       not a first use — but the GLYPH does not change: the next thing this key does is
-       start it, and the tooltip is where the finer reading belongs. */
-    var upTitle = stopped ? t('ext.start.title') : (ext.status === 'idle' ? t('ext.use.title') : t('ext.retry.title'));
+    var upTitle = failure ? t('ext.retry.title') : (ext.status === 'idle' && !stopped ? t('ext.use.title') : t('ext.start.title'));
     runBtn = '<button type="button" class="ext-retry-btn ext-run-btn" data-ext-act="start" title="' +
-      escapeHtml(upTitle) + '" aria-label="' + escapeHtml(upTitle) + '">' + SVG_EXT_RUN + '</button>';
+      escapeHtml(upTitle) + '" aria-label="' + escapeHtml(upTitle) + '">' + (failure ? SVG_EXT_RETRY : SVG_EXT_RUN) + '</button>';
   }
   /* THE SWITCH, ON THE CARD, because it is the one decision that is not about this
      run: enabled=false is a file, it covers every host and every later process, and
@@ -796,12 +838,6 @@ function renderExtensionCard(ext) {
      behind the key that means "settings". */
   var gearBtn = '<button type="button" class="conn-edit-btn" title="' + escapeHtml(t('conn.aria.editProfile')) +
     '" aria-label="' + escapeHtml(t('conn.aria.editProfile')) + '">' + SVG_CONN_EDIT + '</button>';
-  var meta =
-    '<span class="node-status ' + lamp + '">' + escapeHtml(extStatusLabel(ext.status)) + '</span>' +
-    (ext.needs && ext.needs.length
-      ? '<span class="node-sep" aria-hidden="true">·</span>' +
-        '<span class="ext-needs">' + escapeHtml(t('ext.card.needs', { names: ext.needs.join(', ') })) + '</span>'
-      : '');
   /* COUNTS, NOT CONTENT. A template that names eight hosts with three tunnels
      each would push every other card off the panel; what a reader needs at this
      level is "how much is behind this one", and the window behind the card is
@@ -812,23 +848,17 @@ function renderExtensionCard(ext) {
   if (ext.forward_count === undefined) {
     (ext.targets || []).forEach(function (row) { fwdCount += (row.forwards || []).length; });
   }
-  var scope = '';
-  if (hostCount > 0) {
-    scope += '<span class="ext-count">' +
-      escapeHtml(tCount('ext.card.hosts.one', 'ext.card.hosts.other', { count: hostCount })) + '</span>';
-  }
-  if (fwdCount > 0) {
-    if (scope) scope += '<span class="node-sep" aria-hidden="true">·</span>';
-    scope += '<span class="ext-count">' +
-      escapeHtml(tCount('ext.card.forwards.one', 'ext.card.forwards.other', { count: fwdCount })) + '</span>';
-  }
-  if (scope) scope = '<div class="node-addr">' + scope + '</div>';
-  // One line, not the history: the verdict is what the panel is for, and the
-  // card's own window serves the rest.
-  var fail = '';
-  if (ext.failure && ext.failure.reason) {
-    fail = '<div class="ext-fail" title="' + escapeHtml(t('ext.fail.title', { stage: ext.failure.stage || '' })) + '">' +
-      escapeHtml(ext.failure.reason) + '</div>';
+  var scope = [];
+  if (hostCount > 0) scope.push(tCount('ext.card.hosts.one', 'ext.card.hosts.other', { count: hostCount }));
+  if (fwdCount > 0) scope.push(tCount('ext.card.forwards.one', 'ext.card.forwards.other', { count: fwdCount }));
+  var needs = ext.needs && ext.needs.length ? t('ext.card.needs', { names: ext.needs.join(', ') }) : '';
+  var detail = failure || needs || scope.join(' · ');
+  var meta = '<span class="node-status ' + lamp + '">' + escapeHtml(extStatusLabel(ext.status)) + '</span>';
+  if (detail) {
+    var kind = failure ? 'ext-fail' : (needs ? 'ext-needs' : 'ext-scope');
+    var title = failure ? t('ext.fail.title', { stage: ext.failure.stage || '' }) + '\n' + detail : detail;
+    meta += '<span class="node-sep" aria-hidden="true">·</span>' +
+      '<span class="ext-card-detail ' + kind + '" title="' + escapeHtml(title) + '">' + escapeHtml(detail) + '</span>';
   }
   tile.innerHTML =
     '<div class="entry-card-inner">' +
@@ -849,21 +879,29 @@ function renderExtensionCard(ext) {
     '</div>' +
     /* Empty on purpose: the description is the author's text and is written with
        textContent once the markup exists. */
-    (desc ? '<div class="ext-card-desc"></div>' : '') +
+    '<div class="ext-card-desc"></div>' +
     /* THE SWITCH RIDES THE STATUS LINE, at its far right. It is a second reading of the
        same question the word beside it answers (is this extension doing anything here),
        so the two belong on one line: on a row of its own it floated under the gear and
        read as a third key. */
     '<div class="node-meta">' + meta + enabledBox + '</div>' +
-    scope +
-    fail +
     '</div>' +
     '</div>';
-  tile.querySelectorAll('.conn-nm, .ext-needs').forEach(function (el) {
-    el.title = el.textContent;
-  });
-  var failEl = tile.querySelector('.ext-fail');
-  if (failEl) failEl.title = (failEl.title ? failEl.title + '\n' : '') + failEl.textContent;
+  // Give the status window its own keyboard target, separate from the controls.
+  var opener = tile.querySelector('.conn-nm');
+  if (opener) {
+    opener.title = name;
+    opener.tabIndex = 0;
+    opener.setAttribute('role', 'button');
+    opener.setAttribute('aria-label', name + ' · ' + t('ext.tip.status'));
+    opener.addEventListener('click', function () { openExtensionWindow(name, null); });
+    opener.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) opener.click();
+    });
+  }
   var descEl = tile.querySelector('.ext-card-desc');
   if (descEl) {
     descEl.textContent = desc;

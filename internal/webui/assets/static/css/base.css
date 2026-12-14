@@ -366,7 +366,7 @@
     flex-direction: column;
     justify-content: center;
   }
-  .conn-tile.entry-card:active {
+  .conn-tile.ext-card:active {
     transform: translateY(-1px) scale(0.985);
     box-shadow: 0 4px 14px var(--shadow-card);
     transition-duration: 0.08s;

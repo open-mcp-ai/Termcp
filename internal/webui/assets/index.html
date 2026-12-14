@@ -234,6 +234,7 @@
                    key itself creates one, its caret drops a menu whose item is the
                    file import. Creating is the common case, so it is the face;
                    importing a set is the other door, one click behind it. -->
+              <button type="button" class="ext-key ext-key-icon" id="ext-view-toggle" aria-controls="ext-grid" title="Switch to compact list" data-i18n-title="ext.view.list" aria-label="Switch to compact list" data-i18n-aria="ext.view.list"></button>
               <button type="button" class="ext-key ext-key-danger" id="ext-batch-delete" title="Delete selected" data-i18n-title="ext.batch.deleteTitle" aria-label="Delete selected extensions" data-i18n-aria="ext.batch.deleteAria" hidden>
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 01-1-1h-4a1 1 0 01-1 1v3M4 7h16"/></svg>
                 <span data-i18n="common.delete">Delete</span>
@@ -289,7 +290,7 @@
             <span class="ext-inscription-line" data-i18n="ext.inscription.a"></span>
             <span class="ext-inscription-line" data-i18n="ext.inscription.b"></span>
           </p>
-          <div id="ext-grid" class="conn-grid"></div>
+          <div id="ext-grid" class="conn-grid" data-ext-view="grid"></div>
         </div>
       </div>
       <!-- The right column wears the EXTENSIONS PANEL's frame: a trigger key, a

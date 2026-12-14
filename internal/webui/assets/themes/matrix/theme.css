@@ -120,7 +120,7 @@ body { font-weight: 700; }
   box-shadow: 3px 3px 0 #020803;
   transition: border-color .12s, background .12s, transform .12s;
 }
-.conn-tile.entry-card:hover, .conn-tile.sess-tile:hover {
+.conn-tile.ext-card:hover, .conn-tile.sess-tile:hover {
   border-color: var(--accent); box-shadow: 3px 3px 0 #315b30; transform: translateY(-1px);
 }
 .conn-tile.sess-tile.batch-selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -166,6 +166,6 @@ body { font-weight: 700; }
 .docs-page .copy-btn, .docs-page .toc a { font-weight: 700; }
 
 @media (prefers-reduced-motion: reduce) {
-  .conn-tile.entry-card:hover, .conn-tile.sess-tile:hover,
+  .conn-tile.ext-card:hover, .conn-tile.sess-tile:hover,
   .btn:active, .lang-btn:active, .theme-btn:active { transform: none; }
 }

@@ -270,7 +270,7 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 	if !strings.Contains(between(t, css, ".ext-head {", "}"), "container: ext-head / inline-size;") {
 		t.Error(".ext-head must register the ext-head container so the bar responds to its available width")
 	}
-	narrow := between(t, css, "@container ext-head (max-width: 820px)", "@container ext-head (max-width: 560px)")
+	narrow := between(t, css, "@container ext-head (max-width: 820px)", "@container ext-head (max-width: 620px)")
 	for _, want := range []string{
 		".ext-head-actions #ext-batch-delete span",
 		".ext-head-actions #ext-add span { display: none; }",
@@ -281,13 +281,13 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 			t.Errorf("the narrow bar is missing %q; without it the keys are clipped off the right edge", want)
 		}
 	}
-	stacked := between(t, css, "@container ext-head (max-width: 560px)", "@container ext-head (max-width: 479px)")
+	stacked := between(t, css, "@container ext-head (max-width: 620px)", "@container ext-head (max-width: 479px)")
 	headBar := between(t, stacked, ".ext-head .ext-head-bar.nethub-btn {", "}")
 	actions := between(t, stacked, ".ext-head .ext-head-bar .ext-head-actions {", "}")
 	if !strings.Contains(headBar, "flex-wrap: wrap;") || !strings.Contains(actions, "flex: 1 1 100%;") {
-		t.Error("at 560px the bar must wrap and reserve a full second row for batch actions")
+		t.Error("at 620px or narrower the bar must wrap and reserve a full second row for batch actions")
 	}
-	phone := between(t, css, "@container ext-head (max-width: 479px)", "@container ext-head (max-width: 285px)")
+	phone := between(t, css, "@container ext-head (max-width: 479px)", "@container ext-head (max-width: 350px)")
 	for _, want := range []string{
 		".ext-head-actions { gap: 6px; }",
 		".ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }",
@@ -296,6 +296,13 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 		if !strings.Contains(phone, want) {
 			t.Errorf("the phone-width bar is missing %q", want)
 		}
+	}
+	compact := between(t, css, "@container ext-head (max-width: 350px)", "\n}")
+	if !strings.Contains(between(t, compact, ".ext-head-actions {", "}"), "flex-wrap: wrap;") {
+		t.Error("at 350px or narrower the actions must wrap so the search field can move to its own row")
+	}
+	if !strings.Contains(between(t, compact, ".archive-search.grid-search-inhead {", "}"), "flex-basis: 100%;") {
+		t.Error("at 350px or narrower the search field must take a full row to leave room for the action buttons")
 	}
 }
 

@@ -648,6 +648,19 @@
 @keyframes nethubStatusPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 /* The node row: a resource, not a host card. The status lamp leads the row. */
 .conn-tile.node-card .entry-card-inner { gap: 9px; align-items: flex-start; }
+#conn-grid .node-card :is(.entry-card-inner, .conn-nm) { cursor: pointer; }
+#conn-grid .node-card:not(.batch-selected, .entry-connecting, .node-focus):hover {
+  background-color: var(--bg-card-hover); border-color: var(--border-strong);
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"])
+  #conn-grid .node-card:not(.batch-selected, .entry-connecting, .node-focus) {
+  box-shadow: none; transform: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  #conn-grid .node-card:not(:hover, :focus-within)
+    :is(.conn-quick-btn, .conn-edit-btn, .sess-copy-btn):not(:disabled) { opacity: .6; }
+}
+#conn-grid .node-card .conn-nm-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .node-lamp {
   flex: 0 0 auto; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%;
   background: var(--text-faint); box-shadow: 0 0 0 1px var(--bg-subtle);
@@ -863,14 +876,7 @@
   margin-top: 3px; font: 400 .64rem var(--font-mono); color: var(--text-muted);
   overflow-wrap: anywhere;
 }
-/* The verdict on a down extension: separated by a dashed edge so it reads as an
-   annotation on the card rather than as another property of it, and clamped so
-   a verbose process exit cannot push the rest of the list out of the panel. */
-.ext-fail {
-  margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border-subtle);
-  font: 400 .64rem/1.35 var(--font-mono); color: var(--danger);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
+.ext-card-detail.ext-fail { color: var(--danger); }
 .ext-retry-btn {
   flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: none; border-radius: 0;
   background: transparent; color: var(--text-secondary); cursor: pointer;
@@ -1485,7 +1491,7 @@
 }
 /* Reserve the second row even before selection so invert stays under the
    pointer as batch keys appear. Folding hides the entire row. */
-@container ext-head (max-width: 560px) {
+@container ext-head (max-width: 620px) {
   .ext-head .ext-head-bar.nethub-btn { flex-wrap: wrap; height: auto; min-height: 50px; }
   .ext-head .ext-head-bar .ext-fold-btn { height: auto; min-height: 48px; }
   .ext-head .ext-head-bar .ext-head-tail { height: auto; align-self: stretch; }
@@ -1501,7 +1507,7 @@
 }
 /* At the start of the three-column layout even the icon keys can
    consume the full row. Give search its own line when that happens. */
-@container ext-head (max-width: 285px) {
+@container ext-head (max-width: 350px) {
   .ext-head-actions { flex-wrap: wrap; }
   .archive-search.grid-search-inhead { flex-basis: 100%; }
 }
@@ -1849,6 +1855,14 @@
 .workspace-exts .conn-grid > .ext-card:not(.batch-selected):focus-within { border-color: var(--accent); }
 .workspace-exts .ext-card .entry-card-inner,
 .workspace-exts .ext-card .entry-card-main { min-width: 0; }
+.workspace-exts .ext-card .entry-card-main {
+  display: grid; grid-template: 26px 18px 22px / minmax(0, 1fr); row-gap: 5px; align-items: center;
+}
+.workspace-exts .ext-card .ext-card-tick { margin-top: 5.5px; }
+.workspace-exts .ext-card .node-lamp { margin-top: 9px; }
+@media (hover: hover) and (pointer: fine) {
+  .ext-card:not(:hover, :focus-within) .conn-nm-row button:not(:disabled) { opacity: .6; }
+}
 
 /* The name row: the name gives up width, the keys beside it never do.
  *
@@ -1870,19 +1884,10 @@
 /* The description: one line, the author's text, cut with an ellipsis (its title
    carries the rest). */
 .workspace-exts .ext-card .ext-card-desc {
-  margin: 3px 0 0; min-width: 0;
+  min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: 400 12px/1.5 var(--font-sans); color: var(--text-secondary);
 }
-.workspace-exts .ext-card .ext-card-desc + * { margin-top: 4px; }
-/* On a card the verdict is ONE line, cut with an ellipsis: the card's window
-   carries the full reason, and a second line here only made a failing card
-   taller than its row-mates. The base rule's dashed edge and colour stand. */
-.workspace-exts .ext-card .ext-fail {
-  display: block; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-
 /* The FILTERED empty: rows exist and the filter box or a chip hides them all. The
    bare empty slot stays hidden by `.ext-empty` above, because the plate's
    inscription is its empty state; this one is the filter's, so it is laid out, says
@@ -1912,18 +1917,40 @@
 }
 .workspace-exts .ext-filter-empty .ext-filter-clear:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
 
-/* The card's status line, in EVERY theme: the status word is never the thing that
-   gives way, the "needs" list is. It shrinks to an ellipsis so the enable switch at
-   the end of the row always keeps its place. Every selector here is scoped to
-   .workspace-exts .ext-card, so no other card's meta row or separator is touched. */
-.workspace-exts .ext-card .node-meta { min-width: 0; flex-wrap: nowrap; }
-.workspace-exts .ext-card .node-status { flex: 0 0 auto; white-space: nowrap; }
-.workspace-exts .ext-card .node-meta > .node-sep { flex: 0 0 auto; }
-.workspace-exts .ext-card .ext-needs {
-  flex: 0 1 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+/* Only the detail yields space to the switch and status. */
+.workspace-exts .ext-card .node-meta { min-width: 0; margin: 0; white-space: nowrap; }
+.ext-card .ext-card-detail {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  text-transform: none; letter-spacing: normal; font-weight: 400;
 }
-.workspace-exts .ext-card .ext-card-switch { flex: 0 0 auto; }
+.ext-card .ext-scope { color: var(--text-muted); }
+
+/* Narrow lists keep the title and status lines. Wide lists reserve both
+   action columns even when the run button is absent. */
+#ext-grid[data-ext-view="list"] {
+  container: ext-list / inline-size; grid-template-columns: minmax(0, 1fr); gap: 4px;
+}
+#ext-grid[data-ext-view="list"] > .ext-card { padding: 4px 12px; }
+#ext-grid[data-ext-view="list"] .entry-card-main { grid-template-rows: 32px 32px; row-gap: 0; }
+@container ext-list (width < 600px) {
+  .ext-card .ext-card-desc { display: none; }
+  #ext-grid .ext-card-tick { margin-top: 8.5px; }
+  #ext-grid .node-lamp { margin-top: 12px; }
+}
+@container ext-list (min-width: 600px) {
+  #ext-grid[data-ext-view="list"] > .ext-card { height: 48px; padding-block: 0; }
+  #ext-grid[data-ext-view="list"] .entry-card-main {
+    grid-template: auto / minmax(0, 1fr) minmax(0, 1.3fr) minmax(190px, 1.2fr) 32px 32px;
+    column-gap: 8px;
+  }
+  #ext-grid .entry-card-inner { height: 100%; align-items: center; }
+  #ext-grid :is(.ext-card-tick, .node-lamp) { margin-top: 0; }
+  #ext-grid .conn-nm-row { display: contents; }
+  #ext-grid .entry-card-main > *, #ext-grid .conn-nm-row > * { grid-row: 1; }
+  #ext-grid .ext-run-btn { grid-column: 4; }
+  #ext-grid .conn-edit-btn { grid-column: 5; }
+  #ext-grid .conn-nm-row button { justify-self: center; }
+}
 
 /* The two default themes dress the directory like a Finder / System Settings pane:
    soft corners, hairline edges, quiet neutral layers, and states that are told
@@ -2032,7 +2059,9 @@ html:is([data-theme="default-light"], [data-theme="default-dark"]) .workspace-ex
     display: inline-flex; align-items: center; justify-content: center;
     touch-action: manipulation;
   }
-  .workspace-exts .ext-card .node-meta { min-height: 32px; align-items: center; }
+  .workspace-exts .ext-card .entry-card-main { grid-template-rows: 32px 18px 32px; }
+  .workspace-exts .ext-card .ext-card-tick { margin-top: 8.5px; }
+  .workspace-exts .ext-card .node-lamp { margin-top: 12px; }
   .workspace-exts .ext-card .ext-card-switch::after {
     width: 18px; height: 18px; left: 2px; top: 2px; transform: none;
   }
