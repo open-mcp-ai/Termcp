@@ -34,9 +34,9 @@ import (
 // reply — one line, only when it happened — because a caller that is not told will keep
 // writing the spelling that only works by accident, and the operator editing `paths`
 // needs to know which spelling their rule was matched against.
-func (s *Server) adaptCallPaths(g gate, args map[string]any) []string {
+func (s *Server) adaptCallPaths(g gate, args map[string]any) ([]string, *mcp.CallToolResult) {
 	if len(args) == 0 || !g.known {
-		return nil
+		return nil, nil
 	}
 	var adapted []string
 	for _, key := range g.PathArgs {
@@ -53,10 +53,18 @@ func (s *Server) adaptCallPaths(g gate, args map[string]any) []string {
 		// AN EXTENSION'S OWN DIRECTORY FIRST: `ext:<name>/<file>` has to become a real path
 		// before the whitelist, the handler and the log each read it, which is the same
 		// reason the Windows spelling is settled here. See resolveExtPath.
+		if strings.HasPrefix(raw, ExtPrefix) {
+			if bad := s.refuseLocalFile(); bad != nil {
+				return nil, bad
+			}
+		}
 		if resolved, ok := s.resolveExtPath(raw); ok {
 			args[key] = resolved
 			adapted = append(adapted, raw+" -> "+resolved)
 			continue
+		}
+		if strings.HasPrefix(raw, ExtPrefix) {
+			return nil, toolError(CodeForbidden, "%s", "An ext: path must stay inside its extension directory. Use ext:<name>/<relative path>.")
 		}
 		spelled, ok := sftp.WireSpelling(raw)
 		if !ok {
@@ -65,7 +73,7 @@ func (s *Server) adaptCallPaths(g gate, args map[string]any) []string {
 		args[key] = spelled
 		adapted = append(adapted, raw+" -> "+spelled)
 	}
-	return adapted
+	return adapted, nil
 }
 
 // isLocalPathArg reports whether a path argument names a path on the caller's machine.
@@ -170,5 +178,9 @@ func (s *Server) resolveExtPath(raw string) (string, bool) {
 	if tail == "" {
 		return dir, true
 	}
-	return filepath.Join(dir, filepath.FromSlash(tail)), true
+	tail = filepath.FromSlash(tail)
+	if !filepath.IsLocal(tail) {
+		return "", false
+	}
+	return filepath.Join(dir, tail), true
 }
