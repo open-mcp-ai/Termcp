@@ -79,11 +79,11 @@ func TestASessionDeathEvictsItsEngine(t *testing.T) {
 	if bad != nil {
 		t.Fatal("session should be running")
 	}
-	before, err := s.sftpEngines.Get(sess.ID, cli)
+	before, err := s.sftpEngines.Get(t.Context(), sess.ID, cli)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := s.sftpEngines.Get(sess.ID, cli); after != before {
+	if after, _ := s.sftpEngines.Get(t.Context(), sess.ID, cli); after != before {
 		t.Fatal("the engine was not reused while the session lives, so this test proves nothing")
 	}
 
@@ -93,7 +93,7 @@ func TestASessionDeathEvictsItsEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the dead session's engine to be forgotten", func() bool {
-		view, _ := s.sftpEngines.Get(sid, cli)
+		view, _ := s.sftpEngines.Get(t.Context(), sid, cli)
 		return view != before
 	})
 }
@@ -131,7 +131,7 @@ func TestTheEngineCacheIsSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			client, err := e.Get("s1", cli)
+			client, err := e.Get(t.Context(), "s1", cli)
 			errs[i] = err
 			if client != nil {
 				got[i] = client

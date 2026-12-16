@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,9 +32,9 @@ import (
 // The pool's Client is shared and its Close is a no-op, so the `defer sftpCli.Close()`
 // that every caller below already has stays right: a preview finishing must not close the
 // engine a download is using.
-func (h *Handler) sftpFor(sess *session.Session, sshClient *ssh.Client) (*sftp.Client, error) {
+func (h *Handler) sftpFor(ctx context.Context, sess *session.Session, sshClient *ssh.Client) (*sftp.Client, error) {
 	if h.SFTP != nil && sess != nil {
-		return h.SFTP.Get(sess.ID, sshClient)
+		return h.SFTP.Get(ctx, sess.ID, sshClient)
 	}
 	return sftp.NewClient(sshClient)
 }
@@ -137,7 +138,7 @@ func (h *Handler) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Remote: use SFTP
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		slog.Error("sftp client", "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -288,7 +289,7 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, path string, offset,
 // whole file to the termcp host first.
 func (h *Handler) serveRemoteFile(w http.ResponseWriter, r *http.Request, path string, sess *session.Session, sshClient *ssh.Client, offset, length int64, isRange bool, hdr http.Header) {
 	// Remote — SFTP streaming.
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -406,7 +407,7 @@ func (h *Handler) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Remote — SFTP streaming.
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -443,7 +444,7 @@ func (h *Handler) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -488,7 +489,7 @@ func (h *Handler) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -525,7 +526,7 @@ func (h *Handler) handleMakeDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sftpCli, err := h.sftpFor(sess, sshClient)
+	sftpCli, err := h.sftpFor(r.Context(), sess, sshClient)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

@@ -493,11 +493,11 @@ func TestTheFilePanelSharesOneSFTPEnginePerSession(t *testing.T) {
 		t.Fatal("the session should resolve to a live transport")
 	}
 	h := &Handler{Sessions: env.sessMgr, SFTP: pool}
-	first, err := h.sftpFor(env.sess, sshClient)
+	first, err := h.sftpFor(t.Context(), env.sess, sshClient)
 	if err != nil {
 		t.Fatalf("first engine: %v", err)
 	}
-	second, err := h.sftpFor(env.sess, sshClient)
+	second, err := h.sftpFor(t.Context(), env.sess, sshClient)
 	if err != nil {
 		t.Fatalf("second engine: %v", err)
 	}
