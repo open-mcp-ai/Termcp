@@ -8,8 +8,9 @@ Termcp 在同一个端口上同时提供四种入口，它们操作**同一批�
 | MCP | AI Agent | Streamable HTTP（`/stream`）、SSE（`/sse`）、stdio 桥（本地子进程） |
 | REST | AI Agent（纯 curl，无需 MCP） | `POST /api/term`（与 MCP `term` 同一套指令） |
 | REST + WebSocket | 脚本 / 程序 | `/api/*`、`/api/ui/ws` |
+| 浮动窗口客户端（`termcp tui`） | 人 | 同一个 `/api/ui/ws` 加 REST |
 
-四者共享一套会话内核，所以你在浏览器里看到的、Agent 正在驱动的、脚本在读的是同一条终端。指令空间由实例自述（`help`、`help <directive>`、空 `cmd` 返回引导），端点见 [`api.md`](./api.md)。
+它们共享一套会话内核，所以你在浏览器里看到的、Agent 正在驱动的、脚本在读的是同一条终端。指令空间由实例自述（`help`、`help <directive>`、空 `cmd` 返回引导），端点见 [`api.md`](./api.md)。
 
 ## 按客户端接入
 
@@ -101,6 +102,10 @@ Termcp 在同一个端口上同时提供四种入口，它们操作**同一批�
 
 > **关于 `dsh`**：它是一个 profile launcher（`dsh --profile <name>`），自己没有 mcp 子命令——
 > MCP 配置属于它启动的那个应用（如 `dsh-web-app`），所以按该应用的文档配（多数是上面那个 `mcpServers` 形状）。
+
+### 桌面客户端：`termcp tui`
+
+`termcp tui --host 127.0.0.1 --port 18765` 在终端里开一扇浮动窗口客户端。每扇窗口是实例里某个会话的一个 shell 通道，经 `/api/ui/ws` 订阅输出、发送按键，经 REST 新建会话/shell、重命名、终止、删除与审批——和浏览器、AI 的 MCP 输入看的是同一批会话，没有本地 shell。端点上没有实例应答时它先拉起一个（空闲不限时），`--no-start` 拒绝拉起。`--headless` 实例或 `no_webui` 构建没有 UI WebSocket，客户端说明原因后退出，不做 REST 轮询兜底。关窗只取消订阅，shell 继续在服务端运行；快捷键见 `termcp tui --help` 或客户端里的 F1。
 
 ## 认证
 

@@ -144,8 +144,8 @@ npm 包装器会下载对应平台的预编译二进制（可用 `TERMCP_VERSION
 
 | | |
 | --- | --- |
-| [`docs/cli.md`](./docs/cli.md) | 全部 flag 与子命令、能力闸门、认证。 |
-| [`docs/clients.md`](./docs/clients.md) | 四个入口的完整接法：MCP 传输、stdio 桥、认证、REST 示例，以及单工具面。 |
+| [`docs/cli.md`](./docs/cli.md) | 全部 flag 与子命令、能力闸门、认证——含 `termcp tui`：接在实例上的浮动窗口终端客户端。 |
+| [`docs/clients.md`](./docs/clients.md) | 全部入口的完整接法：MCP 传输、stdio 桥、`termcp tui` 桌面客户端、认证、REST 示例，以及单工具面。 |
 | [`docs/deploy.md`](./docs/deploy.md) | Docker、多阶段构建、Compose、纯 API 构建。 |
 | [`docs/protocol.md`](./docs/protocol.md) | `TERM/1` 规格：线格式、状态码、标头、19 条指令、三个闸门。 |
 | [`docs/capabilities.md`](./docs/capabilities.md) | 完整能力面与安全模型。 |

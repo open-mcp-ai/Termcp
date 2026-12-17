@@ -76,6 +76,12 @@ func TestParseSubcommand(t *testing.T) {
 		{in: []string{"stdio", "help"}, wantName: "stdio", wantAction: actionHelp},
 		{in: []string{"stdio", "--help"}, wantName: "stdio", wantAction: actionHelp},
 		{in: []string{"stdio", "--port", "9000"}, wantName: "stdio", wantRest: []string{"--port", "9000"}},
+		// tui is a value namespace too: its flags follow the name.
+		{in: []string{"tui"}, wantName: "tui"},
+		{in: []string{"tui", "--help"}, wantName: "tui", wantAction: actionHelp},
+		{in: []string{"tui", "help"}, wantName: "tui", wantAction: actionHelp},
+		{in: []string{"tui", "--no-start"}, wantName: "tui", wantRest: []string{"--no-start"}},
+		{in: []string{"tui", "--port", "9000"}, wantName: "tui", wantRest: []string{"--port", "9000"}},
 		{in: []string{"daemon", "bogus"}, wantErr: `unknown action "bogus"`},
 		{in: []string{"daemon", "--stdio"}, wantErr: "the action comes right after the subcommand"},
 		{in: []string{"daemon", "--daemon"}, wantErr: "the action comes right after the subcommand"},
@@ -278,6 +284,36 @@ func TestKeepAliveForActualCountdown(t *testing.T) {
 		// shorter than the floor itself.
 		if c.idle > 0 && got > 0 && got >= c.idle && c.idle > 250*time.Millisecond {
 			t.Errorf("keepAliveFor(%v) = %v, which is not faster than the countdown", c.idle, got)
+		}
+	}
+}
+
+// TestTUIHelpNamesTheThingsAPersonNeeds pins the help a `termcp tui --help`
+// caller reads: where it attaches, what closing a window does, and that a
+// headless instance is a refusal rather than a silent fallback.
+func TestTUIHelpNamesTheThingsAPersonNeeds(t *testing.T) {
+	var buf bytes.Buffer
+	runTUIHelp(&buf)
+	help := buf.String()
+	for _, want := range []string{
+		"termcp tui",
+		"--no-start",
+		"/api/ui/ws",
+		"--headless",
+		"Closing a window",
+		"F1 help",
+		"Ctrl+Q quit",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("tui help misses %q", want)
+		}
+	}
+	// The CLI speaks English; the client's own text is Chinese. Two audiences,
+	// two languages, and a help page that mixed them would serve neither.
+	for _, r := range help {
+		if r > 0x2000 {
+			t.Errorf("tui help carries non-Latin text %q; the CLI help is English", r)
+			break
 		}
 	}
 }
