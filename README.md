@@ -150,8 +150,8 @@ LAN IP; from another container on the same network as `http://termcp:18765/strea
 
 | | |
 | --- | --- |
-| [`docs/cli.md`](./docs/cli.md) | Every flag and subcommand, capability gates, authentication. |
-| [`docs/clients.md`](./docs/clients.md) | All four entrances end to end: MCP transports, the stdio bridge, authentication, REST examples, and the one-tool surface. |
+| [`docs/cli.md`](./docs/cli.md) | Every flag and subcommand, capability gates, authentication — including `termcp tui`, the floating-window terminal client that attaches to an instance. |
+| [`docs/clients.md`](./docs/clients.md) | Every entrance end to end: MCP transports, the stdio bridge, the `termcp tui` desktop client, authentication, REST examples, and the one-tool surface. |
 | [`docs/deploy.md`](./docs/deploy.md) | Docker, multi-stage builds, Compose, pure-API build. |
 | [`docs/protocol.md`](./docs/protocol.md) | `TERM/1` specification: wire format, status codes, headers, the 19 directives, the three gates. |
 | [`docs/capabilities.md`](./docs/capabilities.md) | The full capability surface and the security model. |
