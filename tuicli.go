@@ -20,7 +20,7 @@ import (
 // and the approvals it approves are the instance's, shared with the AI's MCP
 // tools and the browser UI. Quitting closes nothing but this process's
 // subscriptions.
-func runTUI(cfg *config.Config, noStart bool, idleTimeoutArg string) {
+func runTUI(cfg *config.Config, noStart bool, idleTimeoutArg, langArg string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -29,6 +29,7 @@ func runTUI(cfg *config.Config, noStart bool, idleTimeoutArg string) {
 		Credential:  daemon.Credential(cfg),
 		NoStart:     noStart,
 		IdleTimeout: idleTimeoutArg,
+		Lang:        langArg,
 	})
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "tui: %v\n", err)
@@ -63,6 +64,9 @@ func runTUIHelp(w io.Writer) {
 	fmt.Fprintln(w, "  --no-start              never launch an instance.")
 	fmt.Fprintln(w, "  --idle-timeout          how long a launched instance may sit idle before it")
 	fmt.Fprintln(w, "                          exits on its own; none by default (0 disables).")
+	fmt.Fprintln(w, "  --lang                  interface language: auto, en, zh-Hans or zh-Hant")
+	fmt.Fprintln(w, "                          (default auto follows the system locale). $TERMCP_LANG")
+	fmt.Fprintln(w, "                          sets the same choice; --lang wins over it.")
 	fmt.Fprintln(w, "  --data-dir              where a launched instance keeps its data; also where")
 	fmt.Fprintln(w, "                          its log is written (<data-dir>/termcp.log).")
 	fmt.Fprintln(w, "  --no-internal           (launch) do not offer the built-in loopback profile.")
@@ -70,5 +74,5 @@ func runTUIHelp(w io.Writer) {
 	fmt.Fprintln(w, "Keys (F1 inside the client lists them too):")
 	fmt.Fprintln(w, "  F1 help · F3 new shell · F4 close window · F5 new session · F6 cycle windows")
 	fmt.Fprintln(w, "  F7 sidebar · F8 approvals · F9 rename session · F10 terminate session")
-	fmt.Fprintln(w, "  Ctrl+W delete shell (asks first) · Ctrl+Q quit")
+	fmt.Fprintln(w, "  F12 language · Ctrl+W delete shell (asks first) · Ctrl+Q quit")
 }

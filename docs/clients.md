@@ -105,7 +105,7 @@ Termcp 在同一个端口上同时提供四种入口，它们操作**同一批�
 
 ### 桌面客户端：`termcp tui`
 
-`termcp tui --host 127.0.0.1 --port 18765` 在终端里开一扇浮动窗口客户端。每扇窗口是实例里某个会话的一个 shell 通道，经 `/api/ui/ws` 订阅输出、发送按键，经 REST 新建会话/shell、重命名、终止、删除与审批——和浏览器、AI 的 MCP 输入看的是同一批会话，没有本地 shell。端点上没有实例应答时它先拉起一个（空闲不限时），`--no-start` 拒绝拉起。`--headless` 实例或 `no_webui` 构建没有 UI WebSocket，客户端说明原因后退出，不做 REST 轮询兜底。关窗只取消订阅，shell 继续在服务端运行；快捷键见 `termcp tui --help` 或客户端里的 F1。
+`termcp tui --host 127.0.0.1 --port 18765` 在终端里开一扇浮动窗口客户端。每扇窗口是实例里某个会话的一个 shell 通道，经 `/api/ui/ws` 订阅输出、发送按键，经 REST 新建会话/shell、重命名、终止、删除与审批——和浏览器、AI 的 MCP 输入看的是同一批会话，没有本地 shell。端点上没有实例应答时它先拉起一个（空闲不限时），`--no-start` 拒绝拉起。`--headless` 实例或 `no_webui` 构建没有 UI WebSocket，客户端说明原因后退出，不做 REST 轮询兜底。关窗只取消订阅，shell 继续在服务端运行。界面文案有英文、简体中文、繁体中文三种：默认 `auto` 按系统 locale 选（认不出用英文），`--lang auto|en|zh-Hans|zh-Hant` 或 `$TERMCP_LANG` 指定初始语言，客户端里 `F12` 在四者之间循环并 toast 当前选择，选择写进 `<data-dir>/tui.json`，下次启动沿用（只有 F12 才写文件，附着运行中的实例不会创建它）。快捷键见 `termcp tui --help` 或客户端里的 F1。
 
 ## 认证
 

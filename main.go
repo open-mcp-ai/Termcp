@@ -15,6 +15,7 @@ import (
 	"github.com/open-mcp-ai/termcp/config"
 	"github.com/open-mcp-ai/termcp/core"
 	"github.com/open-mcp-ai/termcp/internal/daemon"
+	"github.com/open-mcp-ai/termcp/internal/tui"
 )
 
 // Build metadata. Release builds override these with -ldflags (the Makefile's
@@ -87,6 +88,8 @@ func main() {
 	flag.StringVar(&idleTimeoutArg, "idle-timeout", "", "How long a daemon instance may stay fully idle before it exits on its own (e.g. 10m; 0 disables). Defaults: 30s for termcp daemon stdio, none for termcp daemon start. Only meaningful when a daemon instance is launched.")
 	var noStart bool
 	flag.BoolVar(&noStart, "no-start", false, "tui: connect to the instance at --host/--port and fail if nothing answers, instead of starting one")
+	var langArg string
+	flag.StringVar(&langArg, "lang", "", "tui: interface language: auto, en, zh-Hans or zh-Hant (or $TERMCP_LANG); auto follows the system locale")
 	var bridgeNamespace string
 	flag.StringVar(&bridgeNamespace, "namespace", "", "stdio bridge: claim a caller namespace (letters/digits/-_. up to 64). The instance then lists and accepts only sessions in it, so several agents bridging to the same instance do not collide. Empty = the instance owner's view, which is the default.")
 	flag.Usage = usage
@@ -254,7 +257,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
 			os.Exit(2)
 		}
-		runTUI(cfg, noStart, idleTimeoutArg)
+		if langArg != "" && !tui.ValidLangChoice(langArg) {
+			fmt.Fprintf(os.Stderr, "invalid --lang %q: expected auto, en, zh-Hans or zh-Hant\n", langArg)
+			os.Exit(2)
+		}
+		runTUI(cfg, noStart, idleTimeoutArg, langArg)
 		return
 	}
 

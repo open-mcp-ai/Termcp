@@ -203,13 +203,15 @@ func (t *Terminal) ResizeLocal(cols, rows int) {
 	t.scroll = 0
 }
 
-// markExited 在流结束后打一行提示并把终端标成只读。
-func (t *Terminal) markExited() {
+// markExited prints the end-of-stream notice and marks the terminal read-only.
+// msg is the notice already translated into the current interface language
+// (the tui.term.exited entry).
+func (t *Terminal) markExited(msg string) {
 	if t.exited.Swap(true) {
 		return
 	}
 	t.scroll = 0
-	_, _ = t.emu.Write([]byte("\r\n\x1b[2m[通道已退出 · F4 关闭窗口 · Ctrl+W 删除 shell]\x1b[0m\r\n"))
+	_, _ = t.emu.Write([]byte("\r\n\x1b[2m" + msg + "\x1b[0m\r\n"))
 }
 
 // Exited 报告通道流是否已结束。

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -214,7 +216,9 @@ func newTestModel(t *testing.T) (*Model, *fakeAPI, *fakeWire) {
 		"s2": {{ID: "sh3", Index: 1, Name: "bash", Status: api.SessionExited}},
 	}
 	wire := &fakeWire{}
-	m := newModel(rest, wire, nil, "127.0.0.1:18765")
+	// Existing assertions are written in the zh-Hans copy; the multilingual
+	// tests switch through setLang.
+	m := newModel(rest, wire, nil, "127.0.0.1:18765", LangZhHans)
 	m.W, m.H = 110, 32
 	m.started = true
 	m.sessions = rest.sessions
@@ -283,6 +287,8 @@ func keyMsg(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyF9}
 	case "f10":
 		return tea.KeyMsg{Type: tea.KeyF10}
+	case "f12":
+		return tea.KeyMsg{Type: tea.KeyF12}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -630,11 +636,11 @@ func TestKeyForwardedToTerminalAsInputFrame(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// 只读窗口不接受输入。
+	// 只读窗口不接受输入。这是一次状态断言，不是等待：forwardKey 在
+	// Exited() 上同步拒绝，键根本不会被交给模拟器，所以不存在"稍后才到"的帧。
 	feed(m, wsEventMsg{ev: TerminalDone{ID: "sh1", Cursor: 0}})
 	before := len(wire.recorded())
 	feed(m, keyMsg("x"))
-	time.Sleep(30 * time.Millisecond)
 	if after := wire.recorded(); len(after) != before {
 		t.Errorf("an exited window forwarded input: %v", after[before:])
 	}
@@ -1004,5 +1010,309 @@ func TestMouseWheelOverAltScreenGoesToTheProgram(t *testing.T) {
 			t.Fatalf("the wheel never reached the program: %v", wire.recorded())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// ---------------------------------------------------------------- 界面语言
+
+// setLang pins the model's interface language without touching the F12 cycle,
+// so a render assertion can name the language it is written in.
+func setLang(m *Model, choice string) {
+	m.langChoice = choice
+	m.lang = resolveLang(choice)
+}
+
+// TestF12CyclesLanguagesAndPersists pins the whole switch: the cycle order, the
+// toast that names the choice in its own script, the immediate re-render, and
+// the write to <data-dir>/tui.json that makes the choice survive a restart.
+func TestF12CyclesLanguagesAndPersists(t *testing.T) {
+	m, _, _ := newTestModel(t)
+	dir := t.TempDir()
+	m.dataDir = dir
+	setLang(m, LangAuto)
+
+	steps := []struct {
+		choice  string
+		label   string // as rendered in the language being switched TO
+		runtime string // the resolved catalog, when the choice is concrete
+	}{
+		{LangEN, "ENG", LangEN},
+		{LangZhHans, "简中", LangZhHans},
+		{LangZhHant, "繁中", LangZhHant},
+		{LangAuto, "", ""}, // label depends on the machine's locale
+	}
+	for _, step := range steps {
+		cmd := feed(m, keyMsg("f12"))
+		if m.langChoice != step.choice {
+			t.Fatalf("F12 moved to %q, want %q", m.langChoice, step.choice)
+		}
+		if step.runtime != "" && m.lang != step.runtime {
+			t.Errorf("choice %q resolved to %q, want %q", step.choice, m.lang, step.runtime)
+		}
+		// The toast reports the choice in the language now in effect.
+		if len(m.toasts) == 0 {
+			t.Fatalf("F12 to %q showed no toast", step.choice)
+		}
+		got := m.toasts[0].message
+		if step.label != "" && got != step.label {
+			t.Errorf("toast for %q says %q, want %q", step.choice, got, step.label)
+		}
+		if step.label == "" {
+			want := langLabel(m.lang, LangAuto)
+			if got != want {
+				t.Errorf("toast for auto says %q, want %q", got, want)
+			}
+		}
+		if m.toasts[0].title != T(m.lang, "lang.label", nil) {
+			t.Errorf("toast title %q is not the localized %q", m.toasts[0].title, T(m.lang, "lang.label", nil))
+		}
+		// Applying the returned command is what writes the file.
+		apply(m, cmd)
+		if got := loadLangChoice(dir); got != step.choice {
+			t.Errorf("after F12 to %q, tui.json remembers %q", step.choice, got)
+		}
+	}
+}
+
+// TestF12ReachesTheClientUnderAnOverlay keeps the language switch usable where
+// it matters most: a dialog or overlay the user cannot read is exactly when
+// they would press it.
+func TestF12ReachesTheClientUnderAnOverlay(t *testing.T) {
+	for _, setup := range []struct {
+		name string
+		open func(m *Model)
+	}{
+		{"help", func(m *Model) { m.showHelp = true }},
+		{"approvals", func(m *Model) { m.showApprovals = true }},
+		{"dialog", func(m *Model) { m.openNewSessionDialog() }},
+	} {
+		t.Run(setup.name, func(t *testing.T) {
+			m, _, _ := newTestModel(t)
+			setLang(m, LangZhHans)
+			setup.open(m)
+			feed(m, keyMsg("f12"))
+			if m.lang != LangZhHant {
+				t.Errorf("F12 under %s moved to %q, want zh-Hant", setup.name, m.lang)
+			}
+			// The overlay stays open: switching language is not dismissing it.
+			if !m.overlayOpen() {
+				t.Errorf("%s closed when the language changed", setup.name)
+			}
+		})
+	}
+}
+
+// TestLangChoiceSurvivesRestart is the "next launch uses it" half: a model
+// built from the remembered choice comes up in that language.
+func TestLangChoiceSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	m, _, _ := newTestModel(t)
+	m.dataDir = dir
+	setLang(m, LangZhHans)
+	apply(m, feed(m, keyMsg("f12"))) // -> zh-Hant
+
+	choice := initialLangChoice("", "", loadLangChoice(dir))
+	next := newModel(newFakeAPI(), &fakeWire{}, nil, "127.0.0.1:18765", choice)
+	if next.lang != LangZhHant {
+		t.Fatalf("a restart picked %q, want zh-Hant", next.lang)
+	}
+	if next.dataDir != "" {
+		// newModel keeps persistence opt-in (Run sets the data dir); the point
+		// here is that constructing a model writes nothing by itself.
+		t.Errorf("newModel set a data dir on its own")
+	}
+}
+
+// TestNoWindowTUIWritesNothing pins the other half of persistence: attaching
+// without ever pressing F12 leaves the data dir alone.
+func TestNoWindowTUIWritesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	m, _, _ := newTestModel(t)
+	m.dataDir = dir
+	feed(m, keyMsg("f1")) // some interaction, no language switch
+	feed(m, keyMsg("esc"))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("an F12-free session created %s (err = %v)", dir, err)
+	}
+}
+
+// TestLangSwitchRedrawsEveryLanguageCut asserts the whole frame survives in
+// each language: the desktop, scrollback indicator, read-only badge, approval
+// queue, help overlay and dialogs stay within W and H rows, and the copy is
+// the language's own.
+func TestLangSwitchRedrawsEveryLanguageCut(t *testing.T) {
+	wants := map[string][]string{
+		LangEN: {
+			"Sessions & shells", "Sessions · 1 pending", "Connected", "F1 Help", "No open windows",
+			"Approvals 1", "Approvals ·", "Enter/A approve", "R reject",
+			"Help", "Delete shell", "Enter/Y confirm",
+			"New session", "Connection profile", "Scrollback", "Exited",
+		},
+		LangZhHans: {
+			"会话与 shell", "会话 · 批 1", "已连接", "F1 帮助", "没有打开的窗口",
+			"审批 1", "审批队列 ·", "Enter/A 批准", "R 拒绝",
+			"帮助", "删除 shell", "Enter/Y 确认",
+			"新建会话", "连接配置", "回看", "已退出",
+		},
+		LangZhHant: {
+			"工作階段與 shell", "工作階段 · 批 1", "已連線", "F1 說明", "沒有開啟的視窗",
+			"審批 1", "審批佇列 ·", "Enter/A 核准", "R 拒絕",
+			"說明", "刪除 shell", "Enter/Y 確認",
+			"新增工作階段", "連線設定", "回看", "已結束",
+		},
+	}
+	for lang := range wants {
+		t.Run(lang, func(t *testing.T) {
+			m, rest, _ := newTestModel(t)
+			setLang(m, lang)
+			rest.approvals = []approval.Request{
+				{ID: "ap1", SessionID: "s1", ShellID: "sh1", Source: "mcp", Summary: "rm -rf /tmp/x", State: approval.Pending, Need: 2},
+			}
+			var frames []string
+			shot := func() {
+				frames = append(frames, strings.Join(assertFrame(t, m), "\n"))
+			}
+
+			// Empty desktop: sidebar header, connection state, taskbar hint,
+			// and the empty-desktop hint.
+			shot()
+
+			// A pending approval adds the taskbar count and the sidebar's
+			// pending header.
+			m.approvals = rest.approvals
+			shot()
+
+			w, _ := m.openShellWindow("s1", "sh1")
+			for i := 0; i < 80; i++ {
+				w.term.Write([]byte("line\r\n"))
+			}
+			w.term.ScrollBy(10)
+			shot() // scrollback indicator
+			w.term.ResetScroll()
+			feed(m, wsEventMsg{ev: TerminalDone{ID: "sh1", Cursor: w.cursor}})
+			shot() // read-only badge
+
+			// Approval overlay.
+			m.showApprovals = true
+			shot()
+			m.showApprovals = false
+
+			// Help overlay.
+			m.showHelp = true
+			shot()
+			m.showHelp = false
+
+			// Confirm dialog.
+			m.openDeleteShellDialog()
+			shot()
+			m.dialog = nil
+
+			// New-session form.
+			m.openNewSessionDialog()
+			shot()
+
+			all := strings.Join(frames, "\n")
+			for _, s := range wants[lang] {
+				if !strings.Contains(all, s) {
+					t.Errorf("%s frames are missing %q", lang, s)
+				}
+			}
+		})
+	}
+}
+
+// TestApprovalDetailNamesTheReviewedKind asserts the queue's detail line names
+// what will happen in the reader's language, reusing the Web catalog's kinds.
+func TestApprovalDetailNamesTheReviewedKind(t *testing.T) {
+	m, _, _ := newTestModel(t)
+	m.openShellWindow("s1", "sh1")
+	for lang, want := range map[string]string{
+		LangEN:     "file write",
+		LangZhHans: "文件写入",
+		LangZhHant: "檔案寫入",
+	} {
+		setLang(m, lang)
+		m.approvals = []approval.Request{
+			{ID: "ap1", SessionID: "s1", ShellID: "sh1", Source: "mcp", Kind: approval.KindFileWrite, State: approval.Pending, Need: 1},
+		}
+		m.showApprovals = true
+		frame := strings.Join(assertFrame(t, m), "\n")
+		if !strings.Contains(frame, want) {
+			t.Errorf("%s overlay does not name the kind as %q:\n%s", lang, want, frame)
+		}
+		m.showApprovals = false
+	}
+	// The shell-input kind is spelled out rather than shown as shell_input.
+	setLang(m, LangEN)
+	if got := m.approvalKindLabel(approval.Request{Kind: approval.KindShellInput}); got != "shell input" {
+		t.Errorf("shell input kind = %q", got)
+	}
+}
+
+// TestActivityMarkersAreLocalized pins that the title-bar and sidebar activity
+// markers follow the language rather than being hardcoded Chinese.
+func TestActivityMarkersAreLocalized(t *testing.T) {
+	m, _, _ := newTestModel(t)
+	m.openShellWindow("s1", "sh1")
+	a := activity{src: "ai"}
+	if got, want := m.activityText(a), "AI is typing"; got != want {
+		setLang(m, LangEN)
+		if got = m.activityText(a); got != want {
+			t.Errorf("en activity text = %q, want %q", got, want)
+		}
+	}
+	setLang(m, LangEN)
+	if got := m.activityText(a); got != "AI is typing" {
+		t.Errorf("en typing = %q", got)
+	}
+	if got := m.activityText(activity{src: "human"}); got != "Human is typing" {
+		t.Errorf("en human typing = %q", got)
+	}
+	if got := m.activityText(activity{src: "human", submit: true}); got != "Human submitted" {
+		t.Errorf("en human submitted = %q", got)
+	}
+	setLang(m, LangZhHant)
+	if got := m.activityText(activity{src: "human"}); got != "人工 輸入中" {
+		t.Errorf("zh-Hant human typing = %q", got)
+	}
+	setLang(m, LangZhHans)
+	if got := m.activityShort(activity{src: "human"}); got != "人…" {
+		t.Errorf("zh-Hans short mark = %q", got)
+	}
+}
+
+// TestOpFailureToastIsLocalized pins the "<action> failed" pattern, which is
+// assembled from a localized operation name rather than concatenated onto it.
+func TestOpFailureToastIsLocalized(t *testing.T) {
+	for lang, want := range map[string]string{
+		LangEN:     "Delete shell failed",
+		LangZhHans: "删除 shell失败",
+		LangZhHant: "刪除 shell失敗",
+	} {
+		m, _, _ := newTestModel(t)
+		setLang(m, lang)
+		feed(m, opDoneMsg{op: opDeleteShell, err: errors.New("boom")})
+		if len(m.toasts) != 1 {
+			t.Fatalf("%s: no toast for a failed op: %+v", lang, m.toasts)
+		}
+		if got := m.toasts[0].title; got != want {
+			t.Errorf("%s op failure title = %q, want %q", lang, got, want)
+		}
+	}
+}
+
+// TestExitNoticeFollowsTheLanguage pins the terminal's end-of-stream line: it
+// is passed in already translated, so it matches the chrome around it.
+func TestExitNoticeFollowsTheLanguage(t *testing.T) {
+	m, _, _ := newTestModel(t)
+	setLang(m, LangEN)
+	w, _ := m.openShellWindow("s1", "sh1")
+	feed(m, wsEventMsg{ev: TerminalDone{ID: "sh1", Cursor: w.cursor}})
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "Channel exited") {
+		t.Errorf("the en exit notice is not in the terminal:\n%s", view)
+	}
+	if strings.Contains(view, "通道已退出") {
+		t.Errorf("the zh-Hans exit notice leaked into an en session:\n%s", view)
 	}
 }

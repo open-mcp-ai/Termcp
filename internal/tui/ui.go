@@ -121,6 +121,8 @@ type (
 		res CreateShellResult
 		err error
 	}
+	// langSavedMsg reports the outcome of writing the language preference.
+	langSavedMsg struct{ err error }
 	// opDoneMsg 是一次会话/shell/审批写操作的结果。
 	opDoneMsg struct {
 		op        opKind
@@ -143,22 +145,23 @@ const (
 	opDecideApproval
 )
 
-func (op opKind) title() string {
+// titleKey is the catalog key naming the operation.
+func (op opKind) titleKey() string {
 	switch op {
 	case opDeleteShell:
-		return "删除 shell"
+		return "tui.op.deleteShell"
 	case opTerminateSession:
-		return "终止会话"
+		return "tui.op.terminateSession"
 	case opDeleteSession:
-		return "删除会话"
+		return "tui.op.deleteSession"
 	case opRenameSession:
-		return "重命名会话"
+		return "tui.op.renameSession"
 	case opApprovalMode:
-		return "切换 review 模式"
+		return "tui.op.approvalMode"
 	case opDecideApproval:
-		return "审批决定"
+		return "tui.op.decideApproval"
 	}
-	return "操作"
+	return "tui.op.generic"
 }
 
 // ---------------------------------------------------------------- API / Wire
@@ -317,24 +320,47 @@ type Model struct {
 
 	started bool // 已收到第一次 WindowSizeMsg
 	loaded  bool // 已用第一批 shell 列表自动开过窗
+
+	// langChoice is the stored choice (auto/en/zh-Hans/zh-Hant); lang is the
+	// concrete catalog it resolves to. dataDir is where F12 remembers the
+	// choice (empty = do not persist).
+	langChoice string
+	lang       string
+	dataDir    string
 }
 
-func newModel(rest API, wire wireConn, events <-chan any, endpoint string) *Model {
-	return &Model{
-		api:       rest,
-		wire:      wire,
-		events:    events,
-		endpoint:  endpoint,
-		shells:    map[string][]api.Session{},
-		activity:  map[string]activity{},
-		collapsed: map[string]bool{},
-		sidebar:   true,
-		connected: true,
-		blink:     true,
-		nextWinID: 1,
-		mouseX:    -1,
-		mouseY:    -1,
+func newModel(rest API, wire wireConn, events <-chan any, endpoint, langChoice string) *Model {
+	choice := normalizeLangChoice(langChoice)
+	if choice == "" {
+		choice = LangAuto
 	}
+	return &Model{
+		api:        rest,
+		wire:       wire,
+		events:     events,
+		endpoint:   endpoint,
+		shells:     map[string][]api.Session{},
+		activity:   map[string]activity{},
+		collapsed:  map[string]bool{},
+		sidebar:    true,
+		connected:  true,
+		blink:      true,
+		nextWinID:  1,
+		mouseX:     -1,
+		mouseY:     -1,
+		langChoice: choice,
+		lang:       resolveLang(choice),
+	}
+}
+
+// T looks key up in the client's catalog for the resolved language.
+func (m *Model) T(key string, params map[string]string) string {
+	return T(m.lang, key, params)
+}
+
+// TCount is T with singular/plural key selection.
+func (m *Model) TCount(oneKey, otherKey string, count int, params map[string]string) string {
+	return TCount(m.lang, oneKey, otherKey, count, params)
 }
 
 // Init 启动事件等待、闪烁节拍和第一次审批列表读取。
@@ -422,20 +448,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:cyclops
 
 	case createdSessionMsg:
 		if msg.err != nil {
-			m.toastError("新建会话失败", msg.err.Error())
+			m.toastError(m.T("tui.toast.newSessionFailed", nil), msg.err.Error())
 			return m, nil
 		}
 		_, cmd := m.openShellWindow(msg.res.SessionID, msg.res.ShellID)
-		m.toastInfo("已新建会话", msg.res.SessionID)
+		m.toastInfo(m.T("tui.toast.sessionCreated", nil), msg.res.SessionID)
 		return m, tea.Batch(cmd, m.refreshShellsCmd())
 
 	case createdShellMsg:
 		if msg.err != nil {
-			m.toastError("新开 shell 失败", msg.err.Error())
+			m.toastError(m.T("tui.toast.newShellFailed", nil), msg.err.Error())
 			return m, nil
 		}
 		_, cmd := m.openShellWindow(msg.res.SessionID, msg.res.ShellID)
 		return m, cmd
+
+	case langSavedMsg:
+		if msg.err != nil {
+			m.toastError(m.T("tui.lang.saveFailed", nil), msg.err.Error())
+		}
+		return m, nil
 
 	case opDoneMsg:
 		return m, m.applyOpDone(msg)
@@ -528,7 +560,7 @@ func (m *Model) handleEvent(ev any) tea.Cmd {
 	case ConnLost:
 		m.connected = false
 		m.connErr = ev.Err
-		m.toastError("连接已断开", "实例不再应答；按 Ctrl+Q 退出")
+		m.toastError(m.T("tui.toast.disconnected.title", nil), m.T("tui.toast.disconnected.body", nil))
 		return nil
 	}
 	return nil
@@ -560,7 +592,7 @@ func (m *Model) applyRange(msg rangeMsg) tea.Cmd {
 	w.loading = false
 	cmd := m.drain(w)
 	if msg.readOnly && w.term != nil {
-		w.term.markExited()
+		w.term.markExited(m.T("tui.term.exited", nil))
 	}
 	return cmd
 }
@@ -598,7 +630,7 @@ func (m *Model) drain(w *win) tea.Cmd {
 		w.buffered = w.buffered[1:]
 	}
 	if w.done && w.cursor >= w.doneCursor && w.term != nil && !w.term.Exited() {
-		w.term.markExited()
+		w.term.markExited(m.T("tui.term.exited", nil))
 	}
 	return nil
 }
@@ -653,27 +685,28 @@ func toastUntil(seconds int) time.Time {
 
 func (m *Model) applyOpDone(msg opDoneMsg) tea.Cmd {
 	if msg.err != nil {
-		m.toastError(msg.op.title()+"失败", msg.err.Error())
+		action := m.T(msg.op.titleKey(), nil)
+		m.toastError(m.T("tui.op.failed", map[string]string{"action": action}), msg.err.Error())
 		return nil
 	}
 	switch msg.op {
 	case opDeleteShell:
 		m.dropWindow(msg.shellID)
-		m.toastInfo("已删除 shell", msg.text)
+		m.toastInfo(m.T("tui.toast.shellDeleted", nil), msg.text)
 	case opTerminateSession:
-		m.toastInfo("已终止会话", msg.text)
+		m.toastInfo(m.T("tui.toast.sessionTerminated", nil), msg.text)
 	case opDeleteSession:
 		m.dropSessionWindows(msg.sessionID)
-		m.toastInfo("已删除会话", msg.text)
+		m.toastInfo(m.T("tui.toast.sessionDeleted", nil), msg.text)
 	case opRenameSession:
-		m.toastInfo("已重命名会话", msg.text)
+		m.toastInfo(m.T("tui.toast.sessionRenamed", nil), msg.text)
 	case opApprovalMode:
-		m.toastInfo("review 模式", msg.text)
+		m.toastInfo(m.T("review.mode", nil), msg.text)
 	case opDecideApproval:
 		if msg.approve {
-			m.toastInfo("已批准", msg.text)
+			m.toastInfo(m.T("tui.toast.approved", nil), msg.text)
 		} else {
-			m.toastInfo("已拒绝", msg.text)
+			m.toastInfo(m.T("tui.toast.rejected", nil), msg.text)
 		}
 	}
 	return tea.Batch(m.refreshShellsCmd(), m.fetchApprovalsCmd())
@@ -733,10 +766,10 @@ func (m *Model) activityFor(shellID string) (activity, bool) {
 }
 
 // activityShort 是侧栏里的紧凑活动标记。
-func activityShort(a activity) string {
-	who := "人"
+func (m *Model) activityShort(a activity) string {
+	who := m.T("tui.activity.human", nil)
 	if a.src == "ai" {
-		who = "AI"
+		who = m.T("tui.activity.ai", nil)
 	}
 	if a.submit {
 		return who + "⏎"
@@ -745,15 +778,15 @@ func activityShort(a activity) string {
 }
 
 // activityText 是标题栏里的完整活动文字。
-func activityText(a activity) string {
-	who := "人工"
+func (m *Model) activityText(a activity) string {
+	who := m.T("tui.activity.humanFull", nil)
 	if a.src == "ai" {
-		who = "AI"
+		who = m.T("tui.activity.aiFull", nil)
 	}
 	if a.submit {
-		return who + " 已提交"
+		return m.T("tui.activity.submitted", map[string]string{"who": who})
 	}
-	return who + " 输入中"
+	return m.T("tui.activity.typing", map[string]string{"who": who})
 }
 
 // ---------------------------------------------------------------- 命令
@@ -1272,6 +1305,12 @@ func (m *Model) winAt(x, y int) *win {
 // ---------------------------------------------------------------- 键盘
 
 func (m *Model) handleKey(k tea.KeyMsg) tea.Cmd {
+	// F12 is global: the language switch must stay reachable under an overlay
+	// or a dialog, which is exactly where a user stuck in an unreadable
+	// language needs it.
+	if k.String() == "f12" {
+		return m.cycleLang()
+	}
 	if m.dialog != nil {
 		return m.dialogKey(k)
 	}
@@ -1381,6 +1420,32 @@ func (m *Model) handleKey(k tea.KeyMsg) tea.Cmd {
 
 	// 其余按键交给聚焦窗口里的 shell。
 	return m.forwardKey(k)
+}
+
+// cycleLang is F12: step auto -> en -> zh-Hans -> zh-Hant, show the choice in
+// a toast, and remember it for the next start.
+func (m *Model) cycleLang() tea.Cmd {
+	m.langChoice = nextLangChoice(m.langChoice)
+	m.lang = resolveLang(m.langChoice)
+	label := langLabel(m.lang, m.langChoice)
+	m.addToast(toast{
+		key:     "lang",
+		title:   m.T("lang.label", nil),
+		message: label,
+		level:   "info",
+		until:   time.Now().Add(toastTTL),
+	})
+	return m.saveLangCmd()
+}
+
+// saveLangCmd writes the remembered choice when a data dir is known. A model
+// built without one (tests, embedded use) simply does not persist.
+func (m *Model) saveLangCmd() tea.Cmd {
+	dir, choice := m.dataDir, m.langChoice
+	if dir == "" || choice == "" {
+		return nil
+	}
+	return func() tea.Msg { return langSavedMsg{err: saveLangChoice(dir, choice)} }
 }
 
 // forwardKey 把按键转发给聚焦窗口的终端模拟器（由它按当前终端模式编码）。
@@ -1595,9 +1660,13 @@ func (m *Model) openNewSessionDialog() {
 	m.showApprovals = false
 	m.showHelp = false
 	m.dialog = &dialog{
-		kind:   dlgNewSession,
-		title:  "新建会话",
-		labels: []string{"连接配置", "会话名称", "启动命令"},
+		kind:  dlgNewSession,
+		title: m.T("tui.dialog.newSession.title", nil),
+		labels: []string{
+			m.T("tui.dialog.newSession.connection", nil),
+			m.T("tui.dialog.newSession.name", nil),
+			m.T("tui.dialog.newSession.command", nil),
+		},
 		fields: []string{sshCfg, "", ""},
 	}
 }
@@ -1605,7 +1674,7 @@ func (m *Model) openNewSessionDialog() {
 func (m *Model) openRenameDialog() {
 	w := m.focused()
 	if w == nil {
-		m.toastInfo("重命名会话", "先聚焦一个窗口（或从侧栏打开一个 shell）")
+		m.toastInfo(m.T("session.prompt.rename", nil), m.T("tui.toast.focusWindowOrShell", nil))
 		return
 	}
 	name := ""
@@ -1614,8 +1683,8 @@ func (m *Model) openRenameDialog() {
 	}
 	m.dialog = &dialog{
 		kind:      dlgRenameSession,
-		title:     "重命名会话",
-		labels:    []string{"新名称"},
+		title:     m.T("session.prompt.rename", nil),
+		labels:    []string{m.T("tui.dialog.rename.name", nil)},
 		fields:    []string{name},
 		sessionID: w.sessionID,
 	}
@@ -1624,14 +1693,17 @@ func (m *Model) openRenameDialog() {
 func (m *Model) openTerminateDialog() {
 	w := m.focused()
 	if w == nil {
-		m.toastInfo("终止会话", "先聚焦一个窗口")
+		m.toastInfo(m.T("tui.op.terminateSession", nil), m.T("tui.toast.focusWindow", nil))
 		return
 	}
 	name := m.windowLabel(w)
 	m.dialog = &dialog{
-		kind:      dlgConfirmTerminateSession,
-		title:     "终止会话",
-		prompt:    []string{"终止会话 " + name + "？", "会话里的 shell 会被结束，记录仍可在归档里查看。"},
+		kind:  dlgConfirmTerminateSession,
+		title: m.T("tui.op.terminateSession", nil),
+		prompt: []string{
+			m.T("tui.dialog.terminate.question", map[string]string{"name": name}),
+			m.T("tui.dialog.terminate.body", nil),
+		},
 		sessionID: w.sessionID,
 	}
 }
@@ -1639,14 +1711,18 @@ func (m *Model) openTerminateDialog() {
 func (m *Model) openDeleteShellDialog() {
 	w := m.focused()
 	if w == nil {
-		m.toastInfo("删除 shell", "先聚焦一个窗口")
+		m.toastInfo(m.T("tui.op.deleteShell", nil), m.T("tui.toast.focusWindow", nil))
 		return
 	}
 	label := m.windowLabel(w)
 	m.dialog = &dialog{
-		kind:      dlgConfirmDeleteShell,
-		title:     "删除 shell",
-		prompt:    []string{"删除 shell " + label + "？", "通道会被关闭并从服务端移除（会话保留）。", "内置 loopback 会话的主通道由服务端保留。"},
+		kind:  dlgConfirmDeleteShell,
+		title: m.T("tui.op.deleteShell", nil),
+		prompt: []string{
+			m.T("tui.dialog.deleteShell.question", map[string]string{"label": label}),
+			m.T("tui.dialog.deleteShell.body", nil),
+			m.T("tui.dialog.deleteShell.loopback", nil),
+		},
 		sessionID: w.sessionID,
 		shellID:   w.shellID,
 	}
@@ -1703,7 +1779,7 @@ func (m *Model) submitDialog() tea.Cmd {
 		name := strings.TrimSpace(d.fields[1])
 		command := strings.TrimSpace(d.fields[2])
 		if sshCfg == "" {
-			m.toastError("新建会话失败", "连接配置不能为空（内置 loopback 配置名是 internal）")
+			m.toastError(m.T("tui.toast.newSessionFailed", nil), m.T("tui.dialog.newSession.emptyConnection", nil))
 			return nil
 		}
 		return func() tea.Msg {
@@ -1715,7 +1791,8 @@ func (m *Model) submitDialog() tea.Cmd {
 	case dlgRenameSession:
 		name := strings.TrimSpace(d.fields[0])
 		if name == "" {
-			m.toastError("重命名会话失败", "名称不能为空")
+			action := m.T("session.prompt.rename", nil)
+			m.toastError(m.T("tui.op.failed", map[string]string{"action": action}), m.T("tui.dialog.rename.emptyName", nil))
 			return nil
 		}
 		sid := d.sessionID
@@ -2039,9 +2116,9 @@ type taskbarChip struct {
 // taskbarConnText 是任务栏左端的连接状态文字（含前面的状态灯）。
 func (m *Model) taskbarConnText() (dot string, text string) {
 	if !m.connected {
-		return "●", " 已断开 "
+		return "●", " " + m.T("tui.taskbar.disconnected", nil) + " "
 	}
-	return "●", " 已连接 " + m.endpoint
+	return "●", " " + m.T("tui.taskbar.connected", nil) + " " + m.endpoint
 }
 
 // taskbarChips 计算任务栏窗口按钮的位置（渲染与鼠标命中共用同一份计算）。

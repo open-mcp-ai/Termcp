@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -27,6 +28,10 @@ type Options struct {
 	// call launches; empty means "0" (no countdown), so an instance launched by
 	// tui is the user's and does not expire under them.
 	IdleTimeout string
+	// Lang is the --lang value (auto, en, zh-Hans, zh-Hant); empty means the
+	// flag was not given. $TERMCP_LANG and the choice F12 remembers fill in
+	// below it (see initialLangChoice).
+	Lang string
 }
 
 // Run connects to the instance at Config's endpoint and runs the desktop until
@@ -39,14 +44,19 @@ func Run(ctx context.Context, opts Options) error {
 	if cfg == nil {
 		return errors.New("tui: no configuration")
 	}
+	// Startup errors are the first thing a user reads when the client cannot
+	// attach, so they are written in the resolved language already.
+	// Precedence: --lang, then $TERMCP_LANG, then the remembered choice, then auto.
+	choice := initialLangChoice(opts.Lang, os.Getenv(EnvLang), loadLangChoice(cfg.DataDir))
+	lang := resolveLang(choice)
 	base := daemon.BaseURL(cfg.Host, cfg.Port)
 
 	rep := daemon.InspectEndpoint(ctx, cfg.Host, cfg.Port, opts.Credential)
 	switch {
 	case rep.Unauthorized:
-		return fmt.Errorf("实例 %s 需要认证：用 --auth-token 或 --auth-hash 提供凭据（与实例启动时的一致）", base)
+		return errors.New(T(lang, "tui.err.unauthorized", map[string]string{"url": base}))
 	case !rep.Termcp && opts.NoStart:
-		return fmt.Errorf("没有 Termcp 实例在 %s 应答：先运行 `termcp daemon start`，或去掉 --no-start 让 tui 自己拉起一个", base)
+		return errors.New(T(lang, "tui.err.noInstance", map[string]string{"url": base}))
 	case !rep.Termcp:
 		spawnIdle := opts.IdleTimeout
 		if spawnIdle == "" {
@@ -56,10 +66,10 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		res, err := daemon.Ensure(ctx, cfg, spawnIdle)
 		if err != nil {
-			return fmt.Errorf("拉起实例失败：%w", err)
+			return fmt.Errorf("%s: %w", T(lang, "tui.err.launchFailed", nil), err)
 		}
 		if res.Unauthorized {
-			return fmt.Errorf("实例 %s 需要认证：用 --auth-token 或 --auth-hash 提供凭据", base)
+			return errors.New(T(lang, "tui.err.unauthorized.launched", map[string]string{"url": base}))
 		}
 	}
 
@@ -67,18 +77,24 @@ func Run(ctx context.Context, opts Options) error {
 	ws, err := client.DialWS(ctx)
 	if err != nil {
 		if errors.Is(err, ErrNoUIWebSocket) {
-			return fmt.Errorf("实例 %s 没有 UI WebSocket（/api/ui/ws）：它可能是用 --headless 启动的，或者这个构建不含浏览器 UI。\ntui 需要实例的 UI 通道来订阅 shell 输出；请改用 `termcp daemon start`（不带 --headless），或直接用浏览器打开 %s", base, base)
+			return errors.New(T(lang, "tui.err.noUISocket", map[string]string{"url": base}))
 		}
-		return fmt.Errorf("连接 %s 失败：%w", base, err)
+		return fmt.Errorf("%s: %w", T(lang, "tui.err.connectFailed", map[string]string{"url": base}), err)
 	}
 	defer ws.Close()
 
 	label := strings.TrimPrefix(base, "http://")
 
-	m := newModel(client, ws, ws.Events(), label)
+	// If an instance had to be launched, the stored choice belongs to the
+	// instance the data dir describes; attach-mode otherwise keeps the file
+	// as it is (loadLangChoice never creates it).
+	m := newModel(client, ws, ws.Events(), label, choice)
+	// F12 remembers the language under the data dir; attaching itself writes
+	// nothing (loadLangChoice only reads).
+	m.dataDir = cfg.DataDir
 	p := tea.NewProgram(m,
 		tea.WithAltScreen(),
-		tea.WithMouseAllMotion(), // 拖动、缩放、滚轮、按钮命中都需要全量鼠标事件
+		tea.WithMouseAllMotion(), // dragging, resizing, wheel and button hits all need full mouse events
 		tea.WithContext(ctx),
 	)
 	if _, err := p.Run(); err != nil {

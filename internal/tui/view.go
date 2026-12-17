@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -82,9 +83,9 @@ func (m *Model) drawWallpaper(c *canvas) {
 		return
 	}
 	// 没有窗口时的居中提示。
-	title := "termcp tui · 没有打开的窗口"
-	sub := "从左侧栏点击一个 shell 打开窗口 · F5 新建会话 · F1 帮助"
-	sub2 := "F3 在焦点会话上新开 shell · Ctrl+Q 退出"
+	title := m.T("tui.empty.title", nil)
+	sub := m.T("tui.empty.hint", nil)
+	sub2 := m.T("tui.empty.hint2", nil)
 	ty := d.y + d.h/2 - 1
 	if ty < d.y+1 {
 		ty = d.y + 1
@@ -120,9 +121,9 @@ func (m *Model) drawSidebar(c *canvas) {
 
 	// 表头
 	c.fill(0, 0, sw-1, 1, uv.Style{Bg: colSideHead, Fg: colSideFg, Attrs: uv.AttrBold})
-	head := " 会话与 shell"
+	head := " " + m.T("tui.sidebar.header", nil)
 	if n := len(m.approvals); n > 0 {
-		head = fmt.Sprintf(" 会话 · 批 %d", n)
+		head = " " + m.T("tui.sidebar.headerApprovals", map[string]string{"count": strconv.Itoa(n)})
 	}
 	c.text(0, 0, sepX, truncateWidth(head, sw-1), uv.Style{Bg: colSideHead, Fg: colSideFg, Attrs: uv.AttrBold})
 
@@ -161,7 +162,7 @@ func (m *Model) drawSidebar(c *canvas) {
 		// 右端标记：活动优先，其次审批数
 		right := x1 - 1
 		if a, ok := m.activityFor(r.shellID); ok {
-			tag := activityShort(a)
+			tag := m.activityShort(a)
 			tw := textWidth(tag)
 			if right-tw >= 4 {
 				fg := colInfo
@@ -172,7 +173,7 @@ func (m *Model) drawSidebar(c *canvas) {
 				right -= tw + 1
 			}
 		} else if n := m.shellApprovalCount(r.sessionID, r.shellID); n > 0 {
-			tag := fmt.Sprintf("批%d", n)
+			tag := m.T("tui.sidebar.pendingTag", map[string]string{"count": strconv.Itoa(n)})
 			tw := textWidth(tag)
 			if right-tw >= 4 {
 				c.text(right-tw, y, x1, tag, uv.Style{Bg: bg, Fg: colWarn, Attrs: uv.AttrBold})
@@ -210,10 +211,11 @@ func (m *Model) drawSideRow(c *canvas, r sideRow, x1 int) {
 	}
 	right := x1 - 1
 	if s != nil && s.ApprovalMode {
-		tag := "审"
-		if right-1 >= 4 {
-			c.text(right-1, y, x1, tag, uv.Style{Bg: bg, Fg: colWarn, Attrs: uv.AttrBold})
-			right -= 2
+		tag := m.T("tui.sidebar.reviewTag", nil)
+		tw := textWidth(tag)
+		if right-tw >= 4 {
+			c.text(right-tw, y, x1, tag, uv.Style{Bg: bg, Fg: colWarn, Attrs: uv.AttrBold})
+			right -= tw + 1
 		}
 	}
 	c.text(right-1, y, x1, dot, uv.Style{Bg: bg, Fg: dotCol})
@@ -308,10 +310,10 @@ func (m *Model) drawWindow(c *canvas, w *win, focused bool) {
 	c.fill(ct.x, ct.y, ct.w, ct.h, uv.Style{Bg: colTermBg, Fg: colTermFg})
 	switch {
 	case w.err != nil && w.term == nil:
-		c.text(ct.x+1, ct.y, ct.right(), "无法打开这个 shell", uv.Style{Bg: colTermBg, Fg: colDanger, Attrs: uv.AttrBold})
+		c.text(ct.x+1, ct.y, ct.right(), m.T("tui.window.openFailed", nil), uv.Style{Bg: colTermBg, Fg: colDanger, Attrs: uv.AttrBold})
 		c.text(ct.x+1, ct.y+1, ct.right(), w.err.Error(), uv.Style{Bg: colTermBg, Fg: colMuted})
 	case w.term == nil:
-		c.text(ct.x+1, ct.y, ct.right(), "正在加载…", uv.Style{Bg: colTermBg, Fg: colMuted})
+		c.text(ct.x+1, ct.y, ct.right(), m.T("tui.window.loading", nil), uv.Style{Bg: colTermBg, Fg: colMuted})
 	default:
 		w.term.drawTile(c, ct, focused, m.blink)
 		m.drawScrollIndicator(c, w, ct)
@@ -367,7 +369,7 @@ func (m *Model) drawTitlebar(c *canvas, w *win, focused bool, bg, fg colorRGBA) 
 		title = t
 	}
 	if a, ok := m.activityFor(w.shellID); ok {
-		tag := " " + activityText(a) + " "
+		tag := " " + m.activityText(a) + " "
 		tw := textWidth(tag)
 		if titleLimit-tw > x+4 {
 			titleLimit -= tw
@@ -391,7 +393,7 @@ func (m *Model) drawScrollIndicator(c *canvas, w *win, ct rect) {
 	if w.term == nil || w.term.ScrollOffset() <= 0 {
 		return
 	}
-	txt := fmt.Sprintf(" 回看 %d 行 · 滚轮向下到底部 / Ctrl+End 恢复 ", w.term.ScrollOffset())
+	txt := m.TCount("tui.scroll.indicator.one", "tui.scroll.indicator.other", w.term.ScrollOffset(), nil)
 	tw := textWidth(txt)
 	x := ct.right() - tw - 1
 	if x < ct.x {
@@ -407,9 +409,9 @@ func (m *Model) drawReadOnlyBadge(c *canvas, w *win, ct rect) {
 	if !w.readOnly && !w.exited() {
 		return
 	}
-	txt := " 已退出 "
+	txt := " " + m.T("tui.badge.exited", nil) + " "
 	if w.readOnly {
-		txt = " 只读 "
+		txt = " " + m.T("tui.badge.readOnly", nil) + " "
 	}
 	tw := textWidth(txt)
 	x := ct.right() - tw
@@ -424,7 +426,7 @@ func (m *Model) drawReadOnlyBadge(c *canvas, w *win, ct rect) {
 // ---------------------------------------------------------------- 任务栏
 
 func (m *Model) taskbarHelpRect() rect {
-	const label = " F1 帮助 "
+	label := " " + m.T("tui.taskbar.help", nil) + " "
 	w := textWidth(label)
 	if m.W < w+2 {
 		return rect{}
@@ -437,7 +439,7 @@ func (m *Model) taskbarApprovalRect() (rect, bool) {
 	if n == 0 {
 		return rect{}, false
 	}
-	label := fmt.Sprintf(" 审批 %d ", n)
+	label := " " + m.T("tui.taskbar.approvals", map[string]string{"count": strconv.Itoa(n)}) + " "
 	w := textWidth(label)
 	x := m.taskbarHelpRect().x - 1 - w
 	if x < 12 {
@@ -485,7 +487,7 @@ func (m *Model) drawTaskbar(c *canvas) {
 			st = uv.Style{Bg: colAccent, Fg: colTitleFgOn, Attrs: uv.AttrBold}
 		}
 		c.fill(r.x, r.y, r.w, 1, uv.Style{Bg: st.Bg})
-		c.text(r.x, r.y, r.right(), fmt.Sprintf(" 审批 %d ", len(m.approvals)), st)
+		c.text(r.x, r.y, r.right(), " "+m.T("tui.taskbar.approvals", map[string]string{"count": strconv.Itoa(len(m.approvals))})+" ", st)
 	}
 	if hr := m.taskbarHelpRect(); !hr.empty() {
 		st := uv.Style{Bg: colBarBg, Fg: colBarDim}
@@ -493,7 +495,7 @@ func (m *Model) drawTaskbar(c *canvas) {
 			st = uv.Style{Bg: colAccent, Fg: colTitleFgOn, Attrs: uv.AttrBold}
 		}
 		c.fill(hr.x, hr.y, hr.w, 1, uv.Style{Bg: st.Bg})
-		c.text(hr.x, hr.y, hr.right(), " F1 帮助 ", st)
+		c.text(hr.x, hr.y, hr.right(), " "+m.T("tui.taskbar.help", nil)+" ", st)
 	}
 }
 
@@ -507,7 +509,7 @@ func (m *Model) drawToasts(c *canvas) {
 	y := d.y + 1
 	for _, t := range m.toasts {
 		// 审批浮层/帮助打开时不叠在它们上面，但仍占位置。
-		lines := toastLines(t, max(20, min(44, d.w-4)))
+		lines := toastLines(t, max(20, min(44, d.w-4)), m.lang)
 		w := 0
 		for _, l := range lines {
 			w = max(w, textWidth(l))
@@ -554,7 +556,7 @@ func (m *Model) drawToasts(c *canvas) {
 }
 
 // toastLines 把标题与消息折成浮层里的若干行。
-func toastLines(t toast, width int) []string {
+func toastLines(t toast, width int, lang string) []string {
 	lines := []string{}
 	if t.title != "" {
 		lines = append(lines, truncateWidth(t.title, width))
@@ -565,7 +567,7 @@ func toastLines(t toast, width int) []string {
 		}
 	}
 	if len(lines) == 0 {
-		lines = []string{"（空通知）"}
+		lines = []string{T(lang, "tui.toast.empty", nil)}
 	}
 	if len(lines) > 6 {
 		lines = append(lines[:6], "…")
@@ -648,42 +650,87 @@ func centeredBox(d rect, w, h int) (int, int) {
 
 // ---------------------------------------------------------------- 帮助浮层
 
-func helpLines() []string {
-	return []string{
-		" termcp tui · 快捷键（连接实例的浮动窗口终端）",
-		"",
-		" 终端输入      直接键入，转发给焦点窗口里的服务端 shell",
-		" Ctrl+Q        退出 TUI（不动服务端的 shell）",
-		" F1 / Esc      打开 / 关闭本帮助",
-		" F2            最小化 / 还原焦点窗口",
-		" F3            在焦点会话上新开一个 shell（无窗口时新建会话）",
-		" F4            关闭焦点窗口（只取消订阅，shell 仍在服务端运行）",
-		" F5            新建会话",
-		" F6 / Ctrl+Tab 切换焦点窗口",
-		" F7            收起 / 展开左侧栏",
-		" F8            审批队列浮层（Enter 批准 / R 拒绝）",
-		" F9            重命名焦点会话",
-		" F10           终止焦点会话",
-		" Ctrl+W        删除焦点 shell（需确认）",
-		" Ctrl+←→↑↓     移动焦点窗口",
-		" Shift+←→↑↓    调整焦点窗口大小",
-		" Ctrl+End      回看历史时回到实时画面",
-		"",
-		" 鼠标：拖动标题栏移动，拖动右下角缩放",
-		"       点标题栏 ─ ▢ ✕ 最小化/最大化/关闭",
-		"       点任务栏按钮切换窗口，滚轮回看历史",
-		"       点侧栏的会话折叠/展开，点 shell 打开窗口",
-		"",
-		" 关窗只取消订阅；shell 继续在服务端运行，可从侧栏重新打开。",
-		" 按 F1 或 Esc 关闭 ",
-	}
+// helpLine is one rendered row of the help overlay. Muted rows are the
+// closing notes; styling is decided by this flag rather than by matching the
+// text, which changes with the language.
+type helpLine struct {
+	text  string
+	muted bool
 }
 
+// helpEntries is the key column of the help overlay. The key name itself
+// (Ctrl+Q, F4, ...) is a literal; labelKey is set for the one row whose first
+// column is a word (typing). descKey names the catalog entry describing it.
+var helpEntries = []struct {
+	label    string
+	labelKey string
+	descKey  string
+}{
+	{labelKey: "tui.help.label.typing", descKey: "tui.help.desc.typing"},
+	{label: "Ctrl+Q", descKey: "tui.help.desc.quit"},
+	{label: "F1 / Esc", descKey: "tui.help.desc.help"},
+	{label: "F2", descKey: "tui.help.desc.minimize"},
+	{label: "F3", descKey: "tui.help.desc.newShell"},
+	{label: "F4", descKey: "tui.help.desc.closeWindow"},
+	{label: "F5", descKey: "tui.help.desc.newSession"},
+	{label: "F6 / Ctrl+Tab", descKey: "tui.help.desc.cycle"},
+	{label: "F7", descKey: "tui.help.desc.sidebar"},
+	{label: "F8", descKey: "tui.help.desc.approvals"},
+	{label: "F9", descKey: "tui.help.desc.rename"},
+	{label: "F10", descKey: "tui.help.desc.terminate"},
+	{label: "F12", descKey: "tui.help.desc.language"},
+	{label: "Ctrl+W", descKey: "tui.help.desc.deleteShell"},
+	{label: "Ctrl+←→↑↓", descKey: "tui.help.desc.move"},
+	{label: "Shift+←→↑↓", descKey: "tui.help.desc.resize"},
+	{label: "Ctrl+End", descKey: "tui.help.desc.liveView"},
+}
+
+// helpKeyCol is the display width of the key column in the help overlay.
+const helpKeyCol = 14
+
+// padKey pads a key label to helpKeyCol columns (at least one space).
+func padKey(s string) string {
+	if d := helpKeyCol - textWidth(s); d > 0 {
+		return s + strings.Repeat(" ", d)
+	}
+	return s + " "
+}
+
+// helpLines builds the help overlay's rows in lang.
+func helpLines(lang string) []helpLine {
+	t := func(key string) string { return T(lang, key, nil) }
+	lines := []helpLine{
+		{text: " " + t("tui.help.header")},
+		{},
+	}
+	for _, e := range helpEntries {
+		label := e.label
+		if e.labelKey != "" {
+			label = t(e.labelKey)
+		}
+		lines = append(lines, helpLine{text: " " + padKey(label) + t(e.descKey)})
+	}
+	lines = append(lines,
+		helpLine{},
+		helpLine{text: " " + t("tui.help.mouse.intro")},
+		helpLine{text: "       " + t("tui.help.mouse.titleButtons")},
+		helpLine{text: "       " + t("tui.help.mouse.taskbar")},
+		helpLine{text: "       " + t("tui.help.mouse.sidebar")},
+		helpLine{},
+		helpLine{text: " " + t("tui.help.footer.closeOnly"), muted: true},
+		helpLine{text: " " + t("tui.help.footer.reopen"), muted: true},
+		helpLine{text: " " + t("tui.help.footer.dismiss"), muted: true},
+	)
+	return lines
+}
+
+func (m *Model) helpLines() []helpLine { return helpLines(m.lang) }
+
 func (m *Model) helpBox() rect {
-	lines := helpLines()
+	lines := m.helpLines()
 	w := 0
 	for _, l := range lines {
-		w = max(w, textWidth(l))
+		w = max(w, textWidth(l.text))
 	}
 	w += 4
 	h := len(lines) + 2
@@ -693,10 +740,10 @@ func (m *Model) helpBox() rect {
 
 func (m *Model) drawHelp(c *canvas) {
 	d := m.deskRect()
-	lines := helpLines()
+	lines := m.helpLines()
 	w := 0
 	for _, l := range lines {
-		w = max(w, textWidth(l))
+		w = max(w, textWidth(l.text))
 	}
 	w += 4
 	h := len(lines) + 2
@@ -705,7 +752,7 @@ func (m *Model) drawHelp(c *canvas) {
 		return
 	}
 	c.dimAll(0.45)
-	inner := drawBox(c, x, y, w, h, "帮助", colAccent)
+	inner := drawBox(c, x, y, w, h, m.T("tui.help.title", nil), colAccent)
 	for i, l := range lines {
 		if i >= inner.h {
 			break
@@ -714,10 +761,10 @@ func (m *Model) drawHelp(c *canvas) {
 		switch {
 		case i == 0:
 			st = uv.Style{Bg: colTitleIdle, Fg: colAccent, Attrs: uv.AttrBold}
-		case strings.HasPrefix(l, " 按 F1") || strings.HasPrefix(l, " 关窗只"):
+		case l.muted:
 			st = uv.Style{Bg: colTitleIdle, Fg: colMuted}
 		}
-		c.text(inner.x+1, inner.y+i, inner.right(), l, st)
+		c.text(inner.x+1, inner.y+i, inner.right(), l.text, st)
 	}
 }
 
@@ -752,7 +799,7 @@ func (m *Model) drawApprovals(c *canvas) {
 	}
 	c.dimAll(0.45)
 	b := m.approvalsBox()
-	inner := drawBox(c, b.x, b.y, b.w, b.h, fmt.Sprintf("审批队列 · 待批 %d", len(m.approvals)), colWarn)
+	inner := drawBox(c, b.x, b.y, b.w, b.h, m.T("tui.approvals.title", map[string]string{"count": strconv.Itoa(len(m.approvals))}), colWarn)
 
 	// inner 的行：表头、列表、分隔行、详情、提示。
 	hintY := inner.y + inner.h - 1
@@ -764,11 +811,11 @@ func (m *Model) drawApprovals(c *canvas) {
 		visible = 1
 	}
 
-	head := "  会话 / shell          摘要"
+	head := m.T("tui.approvals.header", nil)
 	c.text(inner.x, inner.y, inner.right(), truncateWidth(head, inner.w), uv.Style{Bg: colTitleIdle, Fg: colBarDim, Attrs: uv.AttrBold})
 
 	if len(m.approvals) == 0 {
-		c.text(inner.x+2, listTop, inner.right(), "（没有待审批的请求）", uv.Style{Bg: colTitleIdle, Fg: colMuted})
+		c.text(inner.x+2, listTop, inner.right(), m.T("tui.approvals.empty", nil), uv.Style{Bg: colTitleIdle, Fg: colMuted})
 	} else {
 		// 只画能放下的部分，围绕选中项滚动。
 		top := 0
@@ -790,10 +837,10 @@ func (m *Model) drawApprovals(c *canvas) {
 			}
 			who := m.approvalTarget(req)
 			c.text(inner.x, y, whoCol, marker+truncateWidth(who, max(1, whoCol-inner.x-1)), uv.Style{Bg: bg, Fg: colAccent})
-			need := fmt.Sprintf(" %d 人 ", max(req.Need, 1))
+			need := m.T("tui.approvals.people", map[string]string{"count": strconv.Itoa(max(req.Need, 1))})
 			nx := inner.right() - textWidth(need)
 			c.text(nx, y, inner.right(), need, uv.Style{Bg: bg, Fg: colWarn, Attrs: uv.AttrBold})
-			c.text(whoCol, y, nx-1, truncateWidth(reqSummary(req), max(1, nx-whoCol-2)), uv.Style{Bg: bg, Fg: colSideFg})
+			c.text(whoCol, y, nx-1, truncateWidth(m.reqSummary(req), max(1, nx-whoCol-2)), uv.Style{Bg: bg, Fg: colSideFg})
 		}
 	}
 
@@ -803,14 +850,18 @@ func (m *Model) drawApprovals(c *canvas) {
 	}
 	if m.approvalSel >= 0 && m.approvalSel < len(m.approvals) {
 		req := m.approvals[m.approvalSel]
-		line := fmt.Sprintf(" %s · 需要 %d 人批准 · %s", req.Source, max(req.Need, 1), approvalKindLabel(req))
+		need := max(req.Need, 1)
+		line := m.TCount("tui.approvals.detail.one", "tui.approvals.detail.other", need, map[string]string{
+			"source": req.Source,
+			"kind":   m.approvalKindLabel(req),
+		})
 		c.text(inner.x, detailY, inner.right(), truncateWidth(line, inner.w), uv.Style{Bg: colTitleIdle, Fg: colBarDim})
 		// 摘要已经在列表里显示；详情行只补充来源与类型，空间更大时再写全文。
 		_ = req
 	} else {
-		c.text(inner.x+1, detailY, inner.right(), "按 F8 刷新列表", uv.Style{Bg: colTitleIdle, Fg: colMuted})
+		c.text(inner.x+1, detailY, inner.right(), m.T("tui.approvals.refreshHint", nil), uv.Style{Bg: colTitleIdle, Fg: colMuted})
 	}
-	hint := " ↑↓ 选择 · Enter/A 批准 · R 拒绝 · Esc/F8 关闭 "
+	hint := m.T("tui.approvals.hint", nil)
 	c.text(inner.x, hintY, inner.right(), truncateWidth(hint, inner.w), uv.Style{Bg: colTitleIdle, Fg: colMuted})
 }
 
@@ -828,7 +879,7 @@ func (m *Model) approvalTarget(req approval.Request) string {
 	return who
 }
 
-func reqSummary(req approval.Request) string {
+func (m *Model) reqSummary(req approval.Request) string {
 	if req.Summary != "" {
 		return req.Summary
 	}
@@ -838,12 +889,35 @@ func reqSummary(req approval.Request) string {
 	if len(req.Keys) > 0 {
 		return "keys: " + strings.Join(req.Keys, " ")
 	}
-	return "（无摘要）"
+	return m.T("tui.approvals.noSummary", nil)
 }
 
-func approvalKindLabel(req approval.Request) string {
-	if req.Kind == "" {
-		return "shell 输入"
+// approvalKindLabel names what a queued request will do. The file_* and
+// forward_* kinds use the Web UI's review.kind.* entries (same key, same
+// translation); kinds without an entry — extension and profile changes — fall
+// back to their wire name, which is a protocol word, not interface copy.
+func (m *Model) approvalKindLabel(req approval.Request) string {
+	switch req.Kind {
+	case "", approval.KindShellInput:
+		return m.T("tui.approvals.kind.shellInput", nil)
+	case approval.KindFileWrite:
+		return m.T("review.kind.fileWrite", nil)
+	case approval.KindFileDelete:
+		return m.T("review.kind.fileDelete", nil)
+	case approval.KindFileRename:
+		return m.T("review.kind.fileRename", nil)
+	case approval.KindFileMkdir:
+		return m.T("review.kind.fileMkdir", nil)
+	case approval.KindFilePerm:
+		return m.T("review.kind.filePerm", nil)
+	case approval.KindFileLink:
+		return m.T("review.kind.fileLink", nil)
+	case approval.KindFileTruncate:
+		return m.T("review.kind.fileTruncate", nil)
+	case approval.KindForwardOpen:
+		return m.T("review.kind.forwardOpen", nil)
+	case approval.KindForwardClose:
+		return m.T("review.kind.forwardClose", nil)
 	}
 	return string(req.Kind)
 }
@@ -888,7 +962,7 @@ func (m *Model) drawDialog(c *canvas) {
 			}
 			c.text(inner.x+1, inner.y+i, inner.right(), truncateWidth(l, inner.w-2), st)
 		}
-		hint := " Enter/Y 确认 · Esc/N 取消 "
+		hint := m.T("tui.dialog.confirmHint", nil)
 		c.text(inner.x+1, inner.y+inner.h-1, inner.right(), truncateWidth(hint, inner.w-2), uv.Style{Bg: colTitleIdle, Fg: colMuted})
 		return
 	}
@@ -912,6 +986,6 @@ func (m *Model) drawDialog(c *canvas) {
 		}
 		c.text(fx+1, y, fx+fw-1, truncateWidth(val, max(1, fw-2)), st)
 	}
-	hint := " Tab 切换字段 · Enter 确认 · Esc 取消 "
+	hint := m.T("tui.dialog.formHint", nil)
 	c.text(inner.x+1, inner.y+inner.h-1, inner.right(), truncateWidth(hint, inner.w-2), uv.Style{Bg: colTitleIdle, Fg: colMuted})
 }

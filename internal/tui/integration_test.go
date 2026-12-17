@@ -360,7 +360,7 @@ func TestModelDrivesARealInstance(t *testing.T) {
 	// events=nil: this test pumps the socket by hand instead of letting the
 	// bubbletea loop's waitEvent command read from it, so a frame is never
 	// consumed twice.
-	m := newModel(env.client, env.ws, nil, "test")
+	m := newModel(env.client, env.ws, nil, "test", LangZhHans)
 	m.W, m.H = 110, 32
 	m.started = true
 

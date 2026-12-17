@@ -302,7 +302,10 @@ func TestTUIHelpNamesTheThingsAPersonNeeds(t *testing.T) {
 		"--headless",
 		"Closing a window",
 		"F1 help",
+		"F12 language",
 		"Ctrl+Q quit",
+		"--lang",
+		"TERMCP_LANG",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("tui help misses %q", want)

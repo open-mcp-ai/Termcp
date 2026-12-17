@@ -25,6 +25,7 @@ termcp <subcommand> [action] [flags]
 | `--disable-auth` | `false` | **刻意**关掉 HTTP 认证，包括非 loopback 绑定（或 `$TERMCP_DISABLE_AUTH_TOKEN=1`）。请配合 loopback 端口，只让本机调用者可达。与 `--auth-token`/`--auth-hash` 同时给出是错误，而不是某个参数静默胜出。 |
 | `--idle-timeout` | `30s / 不限` | 守护实例在无任何连接或请求时可自行退出前的时长，如 `10m`；`0` 关闭。默认：`termcp daemon stdio` 拉起的实例 30s，`termcp daemon start` 与 `termcp tui` 拉起的实例不限时。 |
 | `--no-start` | `false` | 仅 `tui`：端点上没有实例应答时不拉起，直接报告；默认会拉起一个空闲不限时的实例。 |
+| `--lang` | `auto` | 仅 `tui`：客户端界面语言，`auto`/`en`/`zh-Hans`/`zh-Hant`（或 `$TERMCP_LANG`）。`auto` 跟随系统 locale，认不出就用英文。`--lang` 优先于 `$TERMCP_LANG`，两者都优先于客户端里 F12 记住的选择；写错的值在启动时被拒，不会静默变成 `auto`。 |
 | `--namespace` | 空（实例所有者） | 仅 stdio 桥：声明调用方命名空间（字母/数字/`-_.`，最长 64），桥发的每个请求都带 `X-Termcp-Namespace`。实例侧于是只列出/接受这个命名空间里的会话，多个 bridge 接到同一实例时互不干扰。空 = 今天的全局视图。名字非法在启动时就被拒，不会留到第一条请求才失败。 |
 | `--gen-auth-hash` | *(动作)* | 生成 `--auth-hash` 用的加盐 SHA-256 哈希后退出（token 从参数取，或在终端下无回显地从 stdin 读）。 |
 | `--version` | *(动作)* | 打印版本、commit 与构建日期后退出。`make build`/release 构建经 `-ldflags` 注入版本（HEAD 正好带 tag 时为该 tag，否则 `dev-<commit>`，脏工作区再缀 `-dirty`）；裸 `go build` 或 `go install module@vX.Y.Z` 回落到 Go 工具链嵌入的模块版本（release tag，或检出的伪版本）。`dev` 表示二进制里没有任何版本信息——`go run`、`-buildvcs=false`、解包出来的 tarball——不代表源码未打 tag。 |
@@ -126,7 +127,7 @@ termcp <subcommand> [action] [flags]
 | `daemon stdio` | 与 `start` 相同，然后留在前台当该实例的 stdio 桥（可选端点值紧跟动作：`termcp daemon stdio sse`）。它拉起的实例在没有桥连接时开始倒计时。 |
 | `daemon stop` | 请求后台实例优雅停机；只有守护实例接受——手动实例会被指回它被启动的地方。 |
 | `daemon status` | 汇报实例的 pid / URL / 版本 / 日志路径。它是被动查询，它自己的请求不计入空闲倒计时，所以询问不会让它汇报的实例活着。 |
-| `tui` | 用浮动窗口终端客户端接入 `--host`/`--port` 上的实例：每扇窗口是实例里某个会话的一个 shell 通道，经 `/api/ui/ws` 订阅输出、发送按键，经 REST 做会话/shell/审批操作——和浏览器、AI 的 MCP 输入看的是同一批会话。端点上没有实例应答时先拉起一个（空闲不限时），`--no-start` 拒绝拉起并直接报告。实例用 `--headless` 启动、或这个构建不含浏览器 UI 时没有 `/api/ui/ws`，`tui` 会说明原因后退出，不做 REST 轮询兜底。关窗（F4 / 标题栏 ✕）只取消订阅，shell 继续在服务端运行；`Ctrl+W` 确认后删除 shell，`Ctrl+Q` 退出。客户端内文案为中文，快捷键见 `termcp tui --help` 或客户端里的 F1。 |
+| `tui` | 用浮动窗口终端客户端接入 `--host`/`--port` 上的实例：每扇窗口是实例里某个会话的一个 shell 通道，经 `/api/ui/ws` 订阅输出、发送按键，经 REST 做会话/shell/审批操作——和浏览器、AI 的 MCP 输入看的是同一批会话。端点上没有实例应答时先拉起一个（空闲不限时），`--no-start` 拒绝拉起并直接报告。实例用 `--headless` 启动、或这个构建不含浏览器 UI 时没有 `/api/ui/ws`，`tui` 会说明原因后退出，不做 REST 轮询兜底。关窗（F4 / 标题栏 ✕）只取消订阅，shell 继续在服务端运行；`Ctrl+W` 确认后删除 shell，`Ctrl+Q` 退出。客户端文案有英文、简体中文、繁体中文三种，默认 `auto` 跟随系统 locale；`--lang` 或 `$TERMCP_LANG` 指定初始语言，客户端里 `F12` 在 auto → en → zh-Hans → zh-Hant 之间循环并把选择记到 `<data-dir>/tui.json`（只在你按 F12 时才写文件，附着运行中的实例本身不创建任何东西）。快捷键见 `termcp tui --help` 或客户端里的 F1。 |
 
 每个 daemon 动作都经 HTTP 找它的实例，**从不查进程表**——实例在哪里监听就能在哪里找到。
 
