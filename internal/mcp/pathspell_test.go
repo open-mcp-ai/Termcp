@@ -56,9 +56,12 @@ func TestWireSpellingIsNarrow(t *testing.T) {
 // point at a file that does not exist.
 func TestALocalPathIsNotAdapted(t *testing.T) {
 	args := map[string]any{"remote_path": `C:\tc\a.txt`, "local_path": `C:\tmp\out.bin`}
-	adapted := (*Server)(nil).adaptCallPaths(lookupGate("file_read"), args)
+	adapted, refusal := (*Server)(nil).adaptCallPaths(lookupGate("file_read"), args)
 	if got := args["remote_path"]; got != "/C:/tc/a.txt" {
 		t.Errorf("remote_path = %v, want the wire form", got)
+	}
+	if refusal != nil {
+		t.Fatal(refusal)
 	}
 	if got := args["local_path"]; got != `C:\tmp\out.bin` {
 		t.Errorf("local_path = %v, want it untouched: it names a path on the caller's machine", got)
