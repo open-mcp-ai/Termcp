@@ -15,6 +15,7 @@ import (
 	"github.com/open-mcp-ai/termcp/config"
 	"github.com/open-mcp-ai/termcp/core"
 	"github.com/open-mcp-ai/termcp/internal/daemon"
+	"github.com/open-mcp-ai/termcp/internal/tui"
 )
 
 // Build metadata. Release builds override these with -ldflags (the Makefile's
@@ -85,6 +86,10 @@ func main() {
 	flag.BoolVar(&showVersion, "version", false, "Print version, commit, and build date, then exit")
 	var idleTimeoutArg string
 	flag.StringVar(&idleTimeoutArg, "idle-timeout", "", "How long a daemon instance may stay fully idle before it exits on its own (e.g. 10m; 0 disables). Defaults: 30s for termcp daemon stdio, none for termcp daemon start. Only meaningful when a daemon instance is launched.")
+	var noStart bool
+	flag.BoolVar(&noStart, "no-start", false, "tui: connect to the instance at --host/--port and fail if nothing answers, instead of starting one")
+	var langArg string
+	flag.StringVar(&langArg, "lang", "", "tui: interface language: auto, en, zh-Hans or zh-Hant (or $TERMCP_LANG); auto follows the system locale")
 	var bridgeNamespace string
 	flag.StringVar(&bridgeNamespace, "namespace", "", "stdio bridge: claim a caller namespace (letters/digits/-_. up to 64). The instance then lists and accepts only sessions in it, so several agents bridging to the same instance do not collide. Empty = the instance owner's view, which is the default.")
 	flag.Usage = usage
@@ -103,6 +108,10 @@ func main() {
 	}
 	if subName == "stdio" && action == actionHelp {
 		usage()
+		return
+	}
+	if subName == "tui" && action == actionHelp {
+		runTUIHelp(os.Stdout)
 		return
 	}
 	// Both bridge forms carry their optional endpoint as a plain word right
@@ -184,7 +193,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "invalid --idle-timeout %q: expected a duration like 10m, or 0 to disable\n", idleTimeoutArg)
 			os.Exit(2)
 		}
-		if daemonCmd != actionStart && daemonCmd != actionStdio && !isDaemonChild {
+		if daemonCmd != actionStart && daemonCmd != actionStdio && subName != "tui" && !isDaemonChild {
 			fmt.Fprintf(os.Stderr,
 				"note: --idle-timeout %s has no effect on a foreground instance; it only applies to "+
 					"a launched daemon (termcp daemon start / termcp daemon stdio). Continuing.\n", idleTimeoutArg)
@@ -237,6 +246,22 @@ func main() {
 	}
 	if daemonCmd == actionStop || daemonCmd == actionStatus {
 		runDaemonManagement(cfg, daemonCmd == actionStop)
+		return
+	}
+
+	// The tui is a client: it reads the endpoint and, only when it has to launch
+	// an instance, the data dir. It runs before the writable-dir check below so
+	// that attaching to a running instance creates nothing locally.
+	if subName == "tui" {
+		if err := cfg.Validate(); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+			os.Exit(2)
+		}
+		if langArg != "" && !tui.ValidLangChoice(langArg) {
+			fmt.Fprintf(os.Stderr, "invalid --lang %q: expected auto, en, zh-Hans or zh-Hant\n", langArg)
+			os.Exit(2)
+		}
+		runTUI(cfg, noStart, idleTimeoutArg, langArg)
 		return
 	}
 

@@ -34,6 +34,7 @@ type subcommand struct {
 var subcommands = []subcommand{
 	{name: "daemon", summary: "manage the background instance", argHint: "<action>", actions: []string{actionStart, actionStop, actionStatus, actionStdio}},
 	{name: "stdio", summary: "bridge stdin/stdout MCP to an instance already answering", argHint: "[endpoint]"},
+	{name: "tui", summary: "attach to an instance in a floating-window terminal client", argHint: ""},
 }
 
 // findSubcommand looks a namespace up by its leading word.
@@ -127,7 +128,12 @@ func usage() {
 		if len(sub.actions) > 0 {
 			detail = fmt.Sprintf("bare `termcp %s` lists the actions, --help the parameters", sub.name)
 		}
-		fmt.Fprintf(out, "  %-34s %s — %s\n", "termcp "+sub.name+" "+sub.argHint+" [flags]", sub.summary, detail)
+		form := "termcp " + sub.name
+		if sub.argHint != "" {
+			form += " " + sub.argHint
+		}
+		form += " [flags]"
+		fmt.Fprintf(out, "  %-34s %s — %s\n", form, sub.summary, detail)
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Flags:")
