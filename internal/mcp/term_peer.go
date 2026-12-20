@@ -76,6 +76,10 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 		} else if idx, isIndex := directive.ChannelIndex(stmt.Key); isIndex {
 			connIndex = idx
 		} else if !peerSubcommand(stmt.Kind, stmt.Key) {
+			if stmt.Kind == "cdp" {
+				slot := cdpUnknownWord(stmt, stmt.Key)
+				return nil, "", &slot
+			}
 			// THE WORD AFTER THE ADDRESS MAY BE A SUBCOMMAND (`protocol`, `tools`,
 			// `prompts`), and it is accepted only where one exists: `@targetId` belongs
 			// to a browser, so `cdp:1@x` is an address while `mcp:1@x` is a mistake
@@ -527,7 +531,7 @@ func peerSubcommands(kind string) []string {
 		// refusal that blames the address.
 		return []string{"tools", "prompts"}
 	case "cdp":
-		return []string{"protocol"}
+		return []string{"protocol", "url", "text", "html", "links", "table", "shot", "health"}
 	default:
 		// jrpc is the raw frame peer: it has no self-describing table to read, so the
 		// address is the whole grammar and the list is empty rather than invented.

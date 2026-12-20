@@ -62,6 +62,11 @@ func (b *fakeBrowser) sawAll() []string {
 // fakeDevtools serves /json/version and a socket that answers by method.
 func fakeDevtools(t *testing.T) (*fakeBrowser, *httptest.Server) {
 	t.Helper()
+	return fakeDevtoolsWithReply(t, nil)
+}
+
+func fakeDevtoolsWithReply(t *testing.T, respond func(map[string]any) map[string]any) (*fakeBrowser, *httptest.Server) {
+	t.Helper()
 	b := &fakeBrowser{}
 	up := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +103,11 @@ func fakeDevtools(t *testing.T) (*fakeBrowser, *httptest.Server) {
 				result = map[string]any{"result": map[string]any{"value": strings.Repeat("日本語", 4000)}}
 			case "Target.getTargets":
 				result = map[string]any{"targetInfos": []any{}}
+			}
+			if respond != nil {
+				if custom := respond(frame); custom != nil {
+					result = custom
+				}
 			}
 			_ = conn.WriteJSON(map[string]any{"id": frame["id"], "result": result})
 			// An event with the page's sessionId: what a page-scoped read must keep,

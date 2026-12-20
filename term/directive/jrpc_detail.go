@@ -63,6 +63,7 @@ const cdpDetail = `Chrome DevTools Protocol: the browser's own JSON-RPC over a s
   call <session> cdp:1 $FRAME       a browser-level method (Target.*, Browser.*)
   get <session> cdp:1               the connection: endpoint, cursor, attached tabs
   get <session> cdp:1@<id>          one tab: target, url, enabled domains
+  get <session> cdp:1@<id> url|text|html|links|table|shot|health   live reads (help get)
   get <session> cdp:1 protocol [Dom]   the browser's OWN command list, live
   read <session> cdp:1 --since N    frames after N (does not consume them)
   close <session> cdp:1@<id>        detach that tab; the tab stays open
