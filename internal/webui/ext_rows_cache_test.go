@@ -15,7 +15,7 @@ import (
 // server, or a stale cache would become a second source of truth.
 //
 // It runs the shipped module under node because the state being checked (_extRows,
-// _extRowsCached) only exists while the module runs; a source scan would pass on a
+// _extLoaded) only exists while the module runs; a source scan would pass on a
 // file that mentions localStorage and never reads it back.
 func TestThePanelPaintsFromTheCacheAndStillAsksTheServer(t *testing.T) {
 	node, err := exec.LookPath("node")

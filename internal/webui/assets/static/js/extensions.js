@@ -876,9 +876,6 @@ function exportSelectedExtensions(names) {
  * A parse failure or a quota error is dropped silently and the panel simply starts
  * empty, which is what it did before. */
 var EXT_ROWS_CACHE_KEY = 'termcp.extensions';
-// True while the rows on screen came from localStorage rather than the server, so
-// loadExtensionsOnce still asks: the cache is a paint, not an answer.
-var _extRowsCached = false;
 // The last string written to the cache, so a repaint of identical rows writes nothing.
 var _extRowsSaved = null;
 
@@ -903,15 +900,44 @@ function cachedExtensionRows() {
 /* The socket frame is the panel's usual painter, but it only carries the key
    when a reconciler is running — a Termcp started without one sends nothing,
    and the column is in the markup whether or not anything answers. This fills
-   that gap once: it runs after the socket connects, paints nothing the frame
-   has not already painted, and a failure still lands as an empty column rather
-   than as an unrendered one. */
+   that gap once: it runs after the socket connects and asks the server for the
+   list, painting nothing a frame has not already painted.
+
+   A READ THAT FAILED IS NOT AN ANSWER. `_extLoaded` says the server has spoken —
+   an empty list included — and only the success path below sets it, so a paint
+   from anywhere else (a socket frame, the cached guess drawn at load) does not
+   spend the one read. It used to be `if (_extRows) return` (and then
+   `_extRows && !_extRowsCached`), and `[]` is truthy in JS: the first failed
+   fetch painted an empty column and the guard then refused every later attempt,
+   so the column stayed blank until an unrelated sessions frame happened to carry
+   `extensions`. Nothing else was wrong with the panel; it had simply been told it
+   was already loaded by its own failure path. */
+var _extLoaded = false;
+
+// One read at a time, so a reconnect that opens the socket twice in a row does not
+// send the same GET twice.
+var _extLoadPending = false;
+
 function loadExtensionsOnce() {
-  if (_extRows && !_extRowsCached) return;
+  if (_extLoaded || _extLoadPending) return;
+  _extLoadPending = true;
   fetch(apiPath('/api/extensions'))
-    .then(function (r) { return r.json(); })
-    .then(function (j) { _extRowsCached = false; renderExtensionGrid(j.extensions || []); })
-    .catch(function () { _extRowsCached = false; renderExtensionGrid([]); });
+    .then(function (r) {
+      if (!r.ok) throw new Error('GET /api/extensions: ' + r.status);
+      return r.json();
+    })
+    .then(function (j) {
+      _extLoadPending = false;
+      _extLoaded = true;
+      renderExtensionGrid(j.extensions || []);
+    })
+    .catch(function () {
+      /* NOT painted and NOT loaded: an empty column here would read as "this
+         instance has no extensions" rather than as a read that did not happen.
+         The next socket open asks again — the socket's own reconnect backoff is
+         what paces the retry, so there is no timer and no polling. */
+      _extLoadPending = false;
+    });
 }
 
 onLangChange(function () {
@@ -2182,7 +2208,6 @@ function closeExtAddMenu() {
 (function () {
   var rows = cachedExtensionRows();
   if (rows && rows.length) {
-    _extRowsCached = true;
     renderExtensionGrid(rows);
   }
 })();
