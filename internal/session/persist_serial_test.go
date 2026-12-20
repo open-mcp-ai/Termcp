@@ -93,3 +93,79 @@ func TestTwoPersistsCannotInterleave(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestDeleteWaitsForAnInFlightPersist pins that a delete is the LAST writer.
+//
+// Delete dropped the session from the registry and removed its directory, while a
+// persistOne that had entered a moment earlier was still writing manifests — and
+// SaveSession/SaveShell call MkdirAll, so the write that lost the race put the
+// directory back. macOS CI reported it as `TempDir RemoveAll cleanup: directory not
+// empty`, preceded by `shell manifest write failed … chmod …/.tmp-…: no such file
+// or directory`: the manifest write landed on the far side of the removal.
+//
+// THE WINDOW IS HELD OPEN WITH THE HOOK, for the same reason the sibling test does
+// it: the real interleaving is a few milliseconds wide and would pass most runs
+// with the token removed.
+func TestDeleteWaitsForAnInFlightPersist(t *testing.T) {
+	store := storage.New(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	mm := message.NewManager(store)
+	srv := sshserver.New()
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	m := NewManager(mm, store, srv)
+	// A shell-less container: this test is about the manifest writes, and a shell
+	// would add an exit watcher whose own persist could land after the delete.
+	sess, err := m.Create(Config{NoShell: true, Name: "brief"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	id := sess.ID
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	var holdOnce sync.Once
+	hook := func() {
+		holdOnce.Do(func() {
+			close(inside)
+			<-release
+		})
+	}
+	m.persistHook.Store(&hook)
+	defer m.persistHook.Store(nil)
+
+	persisted := make(chan struct{})
+	go func() { m.persistOne(id); close(persisted) }()
+	<-inside // the write is in its window: snapshot taken, manifests pending
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- m.Delete(id) }()
+	select {
+	case err := <-deleted:
+		close(release)
+		t.Fatalf("Delete returned (%v) while a persist was still writing. The write creates the "+
+			"directory it was removing, so the session is gone in memory and back on disk", err)
+	case <-time.After(300 * time.Millisecond):
+		// Still blocked, which is the invariant.
+	}
+	close(release)
+	<-persisted
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	// The removal was the last thing to happen: nothing was recreated behind it.
+	shells, err := store.ShellIDs(id)
+	if err != nil {
+		t.Fatalf("ShellIDs: %v", err)
+	}
+	if len(shells) != 0 {
+		t.Fatalf("the deleted session still has shell directories on disk: %v", shells)
+	}
+	if _, err := store.ReadSession(id); err == nil {
+		t.Fatal("the deleted session is still readable on disk: a persist recreated it")
+	}
+}

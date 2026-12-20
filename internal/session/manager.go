@@ -394,7 +394,23 @@ func (m *Manager) Delete(id string) error {
 	if m.store != nil {
 		// Closing a session is a delete, not an archive: remove the session
 		// directory so nothing is left behind.
-		if err := m.store.DeleteSession(id); err != nil {
+		//
+		// UNDER THE SESSION'S PERSIST TOKEN, because a persistOne that entered
+		// before the registry dropped the session is still writing its manifests
+		// — and SaveSession/SaveShell call MkdirAll, so the write that lost the
+		// race recreated the directory this is removing. macOS CI reported it as
+		// `TempDir RemoveAll cleanup: directory not empty` after
+		// `shell manifest write failed … chmod …/.tmp-…: no such file or
+		// directory`: the write landed on the far side of the removal. Waiting
+		// for the token makes the removal the last thing to happen, which is what
+		// "delete" means. A persist that arrives after the registry dropped the
+		// session finds nothing to write (persistOne's m.Get returns nil), so it
+		// cannot recreate what this removes.
+		tok := m.persistToken(id)
+		<-tok
+		err := m.store.DeleteSession(id)
+		tok <- struct{}{}
+		if err != nil {
 			return err
 		}
 	}
