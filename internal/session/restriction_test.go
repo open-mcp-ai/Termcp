@@ -149,3 +149,46 @@ func TestRestrictionZeroValueUnrestricted(t *testing.T) {
 		t.Error("zero value should allow every path")
 	}
 }
+
+// TestRestrictionResolvesBothSpellingsOfOneCapability pins that an allow entry and
+// the check ask the same question whichever spelling either side uses.
+//
+// THE ENTRY IS WHAT HAD TO BE NORMALISED. The check translated the id it was
+// asked about and then compared the allow list against that one translated name,
+// so which legacy tool names worked depended on which name ToolForID picked for
+// the capability — a map order, so a different answer per process (issue #399).
+// `allow = [file_write]` granted nothing on a build that picked file_replace, and
+// `allow = [file_replace]` granted nothing on the other kind.
+func TestRestrictionResolvesBothSpellingsOfOneCapability(t *testing.T) {
+	tests := []struct {
+		name  string
+		allow []string
+		check func(Restriction) bool
+	}{
+		{"a legacy tool name grants its tool", []string{"file_replace"}, func(r Restriction) bool { return r.AllowsTool("file_replace") }},
+		{"a legacy tool name grants the capability id", []string{"file_replace"}, func(r Restriction) bool { return r.Allows("file.write") }},
+		{"the other legacy name of the same capability is granted too", []string{"file_write"}, func(r Restriction) bool { return r.AllowsTool("file_replace") }},
+		{"a capability id grants a legacy tool name", []string{"file.write"}, func(r Restriction) bool { return r.AllowsTool("file_replace") }},
+		{"session_auth is session.start", []string{"session_auth"}, func(r Restriction) bool { return r.AllowsTool("session_start") }},
+		{"shell_archive is shell.close", []string{"shell_archive"}, func(r Restriction) bool { return r.AllowsTool("shell_close") }},
+		// The WebSocket gate holds capability ids, not tool names: reading one as an
+		// unknown tool refused typing and resizing on every restricted session.
+		{"a capability id is accepted by AllowsTool", []string{"shell.input"}, func(r Restriction) bool { return r.AllowsTool("shell.input") }},
+		{"another capability is not granted by it", []string{"shell.input"}, func(r Restriction) bool { return !r.AllowsTool("shell.resize") }},
+		// An entry nothing registered still matches only itself.
+		{"an unknown entry grants only itself", []string{"not_a_tool"}, func(r Restriction) bool { return r.Allows("not_a_tool") && !r.Allows("file.read") }},
+		// allow = [] permits nothing, including a name the table cannot resolve.
+		{"an empty allow list refuses an unknown tool", []string{}, func(r Restriction) bool { return !r.AllowsTool("no_such_tool") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := NewRestriction(tt.allow, nil)
+			if err != nil {
+				t.Fatalf("NewRestriction: %v", err)
+			}
+			if !tt.check(r) {
+				t.Errorf("allow = %v: the check answered false", tt.allow)
+			}
+		})
+	}
+}

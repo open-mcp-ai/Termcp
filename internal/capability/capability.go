@@ -23,7 +23,12 @@
 // session that listed nothing.
 package capability
 
-import "github.com/open-mcp-ai/termcp/internal/approval"
+import (
+	"maps"
+	"slices"
+
+	"github.com/open-mcp-ai/termcp/internal/approval"
+)
 
 // Gate says who has to decide before an operation runs.
 type Gate int
@@ -234,10 +239,11 @@ func ForTool(tool string) (Capability, bool) {
 }
 
 // ToolForID reverses IDForTool: the MCP tool name a capability id belongs to.
-// It exists so a whitelist can compare on either spelling. Two tools can share
-// one capability (the human-notify route and the tool), in which case the first
-// one registered wins — the mapping is only used to match a legacy template's
-// entry, and any tool name in the same capability names the same operation.
+// It exists so a refusal can print the name a caller knows beside the id a
+// template holds. Three capabilities have two tool names each, so the reverse is
+// not a bijection and has to pick one: the alphabetically first, deterministically
+// (issue #399). Any tool name in the same capability names the same operation, so
+// which of the two it picks is a spelling, not a fact.
 func ToolForID(id string) string {
 	if t, ok := toolForID[id]; ok {
 		return t
@@ -387,11 +393,17 @@ var toolIDs = map[string]string{
 
 // toolForID is the reverse index, so a whitelist entry written as a tool name and
 // a check made on a capability id meet in the middle.
+//
+// BUILT IN SORTED ORDER, not by ranging the map. Three ids have two names each
+// (session_auth/session_start, shell_archive/shell_close, file_replace/file_write)
+// and `for tool, id := range toolIDs` picked its winner by map order — a different
+// name in every process for the same build (issue #399). Sorting makes the pick
+// the same everywhere; nothing depends on which name it is.
 var toolForID = func() map[string]string {
 	m := make(map[string]string, len(toolIDs))
-	for tool, id := range toolIDs {
-		if _, seen := m[id]; !seen {
-			m[id] = tool
+	for _, tool := range slices.Sorted(maps.Keys(toolIDs)) {
+		if _, seen := m[toolIDs[tool]]; !seen {
+			m[toolIDs[tool]] = tool
 		}
 	}
 	return m

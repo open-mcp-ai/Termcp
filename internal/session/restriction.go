@@ -92,18 +92,26 @@ func NewRestriction(allow []string, paths []string) (Restriction, error) {
 // switch, which is what is on disk on an upgraded instance) matches the
 // capability that name belongs to. Both spellings resolve to the same operation,
 // so a template grants exactly what it always granted — see NewRestriction.
+//
+// THE ENTRY IS WHAT GETS NORMALISED, not the id being checked. This used to
+// translate the query and then compare the allow list against the two spellings of
+// the query — so which legacy tool names worked depended on which name
+// ToolForID happened to pick, and `allow = [file_write]` granted nothing on a build
+// where it picked file_replace (issue #399). Every entry goes through the same
+// translation the query does, and then both sides are capability ids.
 func (r Restriction) Allows(id string) bool {
 	if r.allow == nil {
 		return true
 	}
-	canonical, toolName := id, id
+	canonical := id
 	if mapped, ok := capability.IDForTool(id); ok {
-		canonical, toolName = mapped, id
-	} else {
-		toolName = capability.ToolForID(id)
+		canonical = mapped
 	}
 	for _, a := range r.allow {
-		if a == canonical || a == toolName {
+		if a == canonical {
+			return true
+		}
+		if mapped, ok := capability.IDForTool(a); ok && mapped == canonical {
 			return true
 		}
 	}
@@ -118,9 +126,17 @@ func (r Restriction) AllowsTool(toolName string) bool {
 	if id, ok := capability.IDForTool(toolName); ok {
 		return r.Allows(id)
 	}
-	// An unknown tool has no capability, so a whitelist cannot name it; only an
-	// unrestricted session lets it through.
-	return len(r.allow) == 0
+	// A CAPABILITY ID IS ACCEPTED TOO: the WebSocket gate hands this method
+	// capability.ShellInput and capability.ShellResize, and reading those as unknown
+	// tools refused typing and resizing on every restricted session whose allow
+	// list carried them. They are the same question with the other spelling.
+	if _, ok := capability.Lookup(toolName); ok {
+		return r.Allows(toolName)
+	}
+	// An unknown name has no capability, so a whitelist cannot name it; only an
+	// unrestricted session lets it through. Nil, not empty: `allow = []` is a
+	// whitelist that permits nothing, and it must not answer true here either.
+	return r.allow == nil
 }
 
 // AllowsPath reports whether a remote path is inside the whitelist. An empty rule
