@@ -1422,6 +1422,14 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	if _, ok := args["name"]; !ok && len(rest) > 0 {
 		args["name"] = rest[0]
 	}
+	if action == "list" {
+		if value, ok := stmt.Flag("tag"); ok {
+			args["tag"] = strings.TrimSpace(value)
+		}
+		if value, ok := stmt.Flag("search"); ok {
+			args["search"] = strings.TrimSpace(value)
+		}
+	}
 	/* THE DOCUMENT AND ITS HOLES, AND NOTHING ELSE.
 	   Every field an extension has is a key in config.toml, and the flags that used to
 	   name them here are gone from the grammar (see the create/edit flag lists). What

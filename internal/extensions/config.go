@@ -14,6 +14,7 @@ package extensions
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,9 @@ type Extension struct {
 	// listed. It does NOT reach the model by itself: nothing about the set of
 	// installed extensions goes into the MCP instructions, because the tool surface
 	// must not grow with what is installed (see docs/clients.md).
-	Description string `toml:"description,omitempty"`
+	Description string   `toml:"description,omitempty"`
+	Tags        []string `toml:"tags,omitempty"`
+	Keywords    []string `toml:"keywords,omitempty"`
 	// Enabled is this installation's answer, and it is READ from config.toml but
 	// never written there: the package's file is replaced wholesale on an upgrade
 	// and committed to a repository, so a local switch kept in it would be lost by
@@ -376,11 +379,25 @@ func (e *Extension) IdleTimeoutDuration() (time.Duration, error) {
 	return d, nil
 }
 
+// normalizeTerms keeps the first spelling of each tag or keyword in author order.
+func normalizeTerms(terms []string) []string {
+	var out []string
+	for _, raw := range terms {
+		term := strings.TrimSpace(raw)
+		if term != "" && !slices.ContainsFunc(out, func(prev string) bool { return strings.EqualFold(prev, term) }) {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
 // Normalize trims whitespace and fills the defaults an author would otherwise
 // have to restate. It is idempotent, so calling it on a loaded extension is
 // safe and keeps hand-edited files tidy after one save.
 func (e *Extension) Normalize() {
 	e.Name = strings.TrimSpace(e.Name)
+	e.Tags = normalizeTerms(e.Tags)
+	e.Keywords = normalizeTerms(e.Keywords)
 	e.IdleTimeout = strings.TrimSpace(e.IdleTimeout)
 	e.Target = strings.TrimSpace(e.Target)
 	e.Mode = strings.TrimSpace(e.Mode)

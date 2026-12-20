@@ -11,4 +11,6 @@
 @import url("theme-controls.css");
 @import url("panels.css");
 @import url("terminal-theme.css");
+@import url("workspace-center.css");
+@import url("workspace-live.css");
 @import url("noglass.css");

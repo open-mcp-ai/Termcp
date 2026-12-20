@@ -783,7 +783,16 @@ func (r *Reconciler) StatusFor(name string, ext *Extension) Status {
 		}
 		return st.snapshot()
 	}
-	return r.statusOf(name, ext)
+	return r.statusOf(name, ext, true)
+}
+
+// SnapshotFor reads cached runtime state without scheduling discovery or repairs.
+// A metadata search can encounter an unobserved template with resident forwards.
+func (r *Reconciler) SnapshotFor(name string, ext *Extension) Status {
+	if ext == nil {
+		return r.state(name).snapshot()
+	}
+	return r.statusOf(name, ext, false)
 }
 
 // statusOf folds the per-host states of one extension into the single row its
@@ -795,7 +804,7 @@ func (r *Reconciler) StatusFor(name string, ext *Extension) Status {
 // names several reports the fold at the top and the per-host truth in `targets`:
 // a row that said "available" because one of three machines answered would be a
 // lie about the other two.
-func (r *Reconciler) statusOf(name string, ext *Extension) Status {
+func (r *Reconciler) statusOf(name string, ext *Extension, reconcile bool) Status {
 	targets := ext.EffectiveTargets()
 	parts := make([]Status, 0, len(targets))
 	for _, t := range targets {
@@ -815,10 +824,12 @@ func (r *Reconciler) statusOf(name string, ext *Extension) Status {
 		// IT REUSES THE STORE'S QUEUE, so the work still happens serialized in the run
 		// loop: a read never reconciles inline, and two readers cannot race into two
 		// passes.
-		if st.askOnce() {
-			r.syncNamed(name)
+		if reconcile {
+			if st.askOnce() {
+				r.syncNamed(name)
+			}
+			r.reapEnded(name, st)
 		}
-		r.reapEnded(name, st)
 		parts = append(parts, st.snapshot())
 	}
 	if len(parts) == 1 {

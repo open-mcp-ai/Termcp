@@ -1322,27 +1322,12 @@ _sessionRegions.forEach(function (region) {
   }
 });
 
-// Collapse/expand each section with localStorage persistence. Only the two
-// columns that ARE sections are listed: the archive is a folded column of its own
-// (archive-column.js owns that state), and the centre plate's header folds its
-// own body — so listing them here would give one region two owners.
-/* `foldTarget`, when given, is the element that carries the folded STATE class.
- *
- *  The centre plate needs one: its batch keys sit on the header bar rather than in
- *  the body, so hiding only the body would leave a bar full of controls acting on
- *  a list that is not on screen. The class goes on the plate, which contains both,
- *  and CSS decides what each part does while folded. The hosts column keeps the
- *  body as its target — its toolbar is inside the body, so hiding the body already
- *  hides the keys. */
-[
-  { key: 'entries', foldTarget: null },
-  { key: 'exts', foldTarget: 'ext-plate' }
-].forEach(function (reg) {
-  var key = reg.key;
+// Only the hosts section restores a fold preference here.
+(function () {
+  var key = 'entries';
   var header = document.getElementById('sec-' + key);
   var body = document.getElementById('sec-' + key + '-body');
   if (!header || !body) return;
-  var target = reg.foldTarget ? document.getElementById(reg.foldTarget) : body;
   var expandAttr = header.getAttribute('aria-expanded');
   var stored = localStorage.getItem('termcp.section.' + key);
   var collapsed = stored
@@ -1350,39 +1335,20 @@ _sessionRegions.forEach(function (region) {
     : expandAttr !== null && expandAttr !== 'true';
   header.setAttribute('aria-expanded', String(!collapsed));
   body.classList.toggle('collapsed', collapsed);
-  if (target && target !== body) target.classList.toggle('is-folded', collapsed);
   var fold = function (e) {
     if (e && e.target && e.target.closest && e.target.closest('.icon-btn')) return;
     var collapsed = header.getAttribute('aria-expanded') === 'false';
     header.setAttribute('aria-expanded', String(collapsed));  // toggle: now expanded
     body.classList.toggle('collapsed', !collapsed);
-    if (target && target !== body) target.classList.toggle('is-folded', !collapsed);
     localStorage.setItem('termcp.section.' + key, collapsed ? 'expanded' : 'collapsed');
   };
   header.addEventListener('click', fold);
-  /* The extensions bar carries more than the trigger now: the filter box and the
-     count tail are siblings of the button inside .ext-head-bar, so clicks in the
-     bar's free space used to fall between handlers and do nothing — the fold had
-     stopped working everywhere except the title word. The bar is the fold surface,
-     exactly as it was while the trigger filled it. Two clicks must not stack on
-     one press: the bar ignores clicks that the trigger or the tail have already
-     handled (both bubble through it), and the filter box and the action keys stop
-     propagation themselves, so typing and batch keys stay out of the toggle. */
-  var bar = header.parentElement;
-  if (bar && bar.classList.contains('ext-head-bar')) {
-    bar.addEventListener('click', function (e) {
-      if (e.target.closest && e.target.closest('#sec-exts, #ext-head-tail')) return;
-      fold(e);
-    });
-  }
-  /* The extension trigger is a real <button>, so Enter and Space already click it;
-     the hosts trigger is a plain element and needs the shim. */
   if (header.tagName !== 'BUTTON') {
     header.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); header.click(); }
     });
   }
-});
+})();
 
 function reasonLabel(r) {
   if (!r) return '';

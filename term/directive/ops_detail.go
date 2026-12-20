@@ -50,6 +50,10 @@ THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
   edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
   apply ext <name>                             re-read it, rebuild only if something changed
 
+Use tags for visible labels and keywords for extra search terms. Find a match
+without starting it:
+  ls ext --tag media --search "scan OCR"
+
 ext <name> IS THE SAVED ONE; ext:<name> IS THE RUNNING ONE. The colon form is a stable
 address, so it survives a restart (the handle ` + "`open ext`" + ` prints does not):
 
@@ -204,9 +208,9 @@ var ops = []Op{
 		// each, and turns are the expensive resource here (a call is milliseconds, a turn is
 		// seconds). This flag answers "what does each of them offer" in one reply, starting
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
-		Flags:     []string{"all", "json", "tools"},
+		Flags:     []string{"all", "json", "tools", "tag", "search"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all] [--tools]   |   ls host   |   ls ext [--json]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext [--tag <tag>] [--search <text>] [--all] [--json] [--tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -1491,6 +1495,18 @@ verb:
   ls ext             lift the ten-row view; the cap is a view, not a limit on what is
                      addressable by name
 
+ls ext --tag media --search "scan OCR"
+  Use either filter or require both. Both ignore case.
+  --tag matches a whole entry in tags, never a keyword.
+  --search looks for literal substrings in the name, description, tags and
+  keywords. A full phrase ranks first; otherwise every whitespace-separated
+  word must match, even if the words occur in different fields.
+  Search ranks matches by relevance before the ten-row limit. Ties keep the
+  usual list order, as does any listing without --search.
+  Filtering reads metadata only: no semantic matching or automatic startup.
+  --all shows every match. --json returns all matching rows without probing
+  tools, even with --tools.
+
 --tools ON ` + "`ls ext`" + ` ANSWERS "WHICH ONE PUBLISHES THE TOOL I WAS TOLD ABOUT", in one call.
 It prints each extension's tool names instead of a placeholder, starting the
 lazy ones to find out — which is the same start the eventual ` + "`call ext:<name>`" + ` would do,
@@ -2124,6 +2140,9 @@ this build, so a key from a newer termcp survives an edit.
   target = "internal"        the connection everything travels through (default internal)
   targets = [{host = "pi"}]  several machines: one row, one status, one set of handles each
   description = "..."        one line, for the list
+  tags = ["media", "OCR"]    optional root labels for the tag bar and exact --tag matches
+  keywords = ["scan"]        optional root array of strings for --search only;
+                             not shown in the tag bar or ordinary listings
   enabled = false            a package's DEFAULT for this key (see below): a fresh
                              install obeys it, and a person turning it on or off
                              afterwards writes ext:<name>/state.toml instead

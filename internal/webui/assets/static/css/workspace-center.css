@@ -1,0 +1,100 @@
+/* The header and its active toolbar can wrap independently of the viewport. */
+html[data-workspace-layout="workspace"] {
+  & :is(.ext-head-title, .ext-head-tail, .ext-capacity-track),
+  &[data-workspace-tab="extensions"] :is(#workspace-archive-actions, #extpanel-body),
+  &[data-workspace-tab="archive"] :is(#ext-head-actions, #sec-exts-body) {
+    display: none;
+  }
+
+  & .ext-head { z-index: var(--z-dropdown); }
+  & .ext-head .ext-head-bar {
+    height: auto; min-height: 50px;
+    flex-wrap: wrap; justify-content: flex-start;
+    gap: 10px; padding: 7px 10px;
+  }
+  & #workspace-tabs {
+    display: flex; max-width: 100%;
+    padding: 3px; gap: 2px; border-radius: 12px;
+    background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  }
+  & #workspace-tabs button {
+    display: flex; align-items: center; justify-content: center;
+    gap: 6px; min-width: 0; min-height: 30px; padding: 0 12px;
+    border: 0; border-radius: 9px; background: transparent;
+    color: var(--text-secondary); cursor: pointer;
+    font: 600 .875rem/1.25 var(--font-sans);
+    letter-spacing: normal; text-transform: none;
+  }
+  & #workspace-tabs button:hover { color: var(--text-primary); background: var(--bg-card-hover); }
+  & #workspace-tabs button:focus-visible { outline: 2px solid var(--accent); }
+  & #workspace-tabs button[aria-selected="true"] {
+    color: var(--text-primary); background: var(--bg-elevated);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 18%), 0 0 0 1px var(--border-subtle);
+  }
+  & #workspace-tabs .workspace-count {
+    padding: 2px 6px; border-radius: 1em;
+    background: var(--accent-surface); color: var(--accent);
+    font: 600 .75rem/1.2 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+  }
+
+  & :is(#ext-head-actions, #workspace-archive-actions) {
+    display: flex; flex: 1 1 340px; min-width: 0;
+    flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+  }
+  & #workspace-archive-actions .archive-keys {
+    flex-wrap: wrap; max-width: 100%;
+    margin: 0; padding: 0; border: 0;
+  }
+  & #ext-plate .ext-head .grid-search {
+    flex: 1 1 110px; min-width: 0; max-width: 170px;
+    margin: 0; padding: 0;
+    border: 1px solid var(--border-subtle); border-radius: 9px;
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  }
+  & #ext-plate .ext-head .archive-search-input {
+    height: 32px; padding: 0 10px;
+    border: 0; border-radius: inherit; background: transparent;
+    color: var(--text-primary); font: 400 .8125rem var(--font-sans);
+  }
+  & #ext-plate .ext-head .grid-search:hover { border-color: var(--border-strong); }
+  & #ext-plate .ext-head .grid-search:focus-within {
+    border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+
+  /* The archive is now a column child. Only the ledger scrolls. */
+  &[data-workspace-tab="archive"] #ext-plate { height: 100%; }
+  & #ext-plate > #extpanel-body {
+    position: static; z-index: auto;
+    flex: 1 1 0; min-height: 0; max-height: none;
+    width: 100%; max-width: none; margin: 0; padding: 0;
+    transform: none; transition: none; visibility: visible; opacity: 1;
+    pointer-events: auto; overflow: hidden;
+    border: 0; border-radius: 0; background: transparent; box-shadow: none;
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  & #extpanel-body .drawer-close { display: none; }
+  & #extpanel-body > #archive-grid {
+    flex: 1 1 0; align-items: stretch; width: 100%;
+    overflow-y: auto; touch-action: pan-y pinch-zoom;
+    padding: 8px 10px;
+  }
+  @media (max-width: 799px) {
+    &[data-workspace-tab="archive"] #ext-plate { height: max(20rem, 100dvh - 8rem); }
+  }
+  @media (min-width: 800px) {
+    & #archive-grid .archive-row { padding-right: 34px; }
+  }
+
+  @container ext-head (max-width: 620px) {
+    & :is(#ext-head-actions, #workspace-archive-actions) { flex-basis: 100%; }
+    & #workspace-tabs { width: 100%; }
+    & #workspace-tabs button { flex: 1; min-height: 34px; padding-inline: 6px; }
+  }
+  @container ext-head (max-width: 360px) {
+    & .ext-head .ext-head-bar { padding: 6px; gap: 6px; }
+    & :is(#ext-head-actions, #workspace-archive-actions) { gap: 4px; }
+    & #workspace-tabs button { font-size: .8125rem; overflow-wrap: anywhere; }
+    & #ext-plate .ext-head .grid-search { flex-basis: 100%; max-width: none; }
+  }
+}

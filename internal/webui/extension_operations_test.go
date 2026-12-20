@@ -262,32 +262,6 @@ func TestTheBatchMenuIsWideEnoughAndDropsTheKeyThatOpensIt(t *testing.T) {
 	if !strings.Contains(bar, "if (!menu && (cfg.alwaysOn || !state.mode)) return;") {
 		t.Error("the batch bar must not swallow Escape when it has nothing to close: an alwaysOn column has no mode to leave, and stopImmediatePropagation kills the key for every other handler on the page")
 	}
-
-	// NARROW: the bar has to fit the plate. Six keys plus a fixed 170px filter did not
-	// (636px of content in a 430px plate, the overflow clipped), and the four wordless
-	// verb glyphs were the largest part of it. The rules below are what makes the rest
-	// fit; each one is here because the bar stops fitting without it.
-	narrow := between(t, css, "/* NARROW: the plate owns the whole row here", "/* PHONE: 375px")
-	for _, want := range []string{
-		".ext-head-actions #ext-batch-delete span",
-		".ext-head-actions #ext-add span { display: none; }",
-		".archive-search.grid-search-inhead { flex: 1 1 60px; width: auto; min-width: 60px; }",
-		".ext-head-actions { flex: 0 1 auto; min-width: 0; }",
-	} {
-		if !strings.Contains(narrow, want) {
-			t.Errorf("the narrow bar is missing %q; without it the keys are clipped off the right edge", want)
-		}
-	}
-	phone := between(t, css, "/* PHONE: 375px", ".archive-search-input {")
-	for _, want := range []string{
-		".ext-head-actions { gap: 6px; }",
-		".ext-head-actions #ext-batch-verbs > span[data-i18n] { display: none; }",
-		".archive-search.grid-search-inhead { min-width: 44px; }",
-	} {
-		if !strings.Contains(phone, want) {
-			t.Errorf("the phone-width bar is missing %q", want)
-		}
-	}
 }
 
 // TestTheEnableSwitchWorksOnATemplateThatDoesNotLoad pins the card a person most

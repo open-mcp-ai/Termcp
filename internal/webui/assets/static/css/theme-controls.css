@@ -1,5 +1,5 @@
 .theme-switch { position: relative; flex-shrink: 0; font-family: var(--font-sans); }
-.theme-btn { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-card); color: var(--text-secondary); cursor: pointer; font-size: .82rem; list-style: none; }
+.theme-btn { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-secondary); cursor: pointer; font-size: .82rem; list-style: none; }
 .theme-btn::-webkit-details-marker { display: none; }
 .theme-btn:hover { background: var(--bg-card-hover); }
 .theme-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -12,9 +12,79 @@
    trigger it drops from, and the cap bounds a pathological name rather than the
    normal case. Order matters: max-content first, then the floor and the ceiling
    — with `min-width: 190px` still present it would win over max-content. */
-.theme-menu { position: absolute; z-index: var(--z-dropdown); top: calc(100% + 6px); right: 0; width: max-content; min-width: 100%; max-width: min(320px, 85vw); padding: 6px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--bg-elevated); box-shadow: 0 8px 28px var(--shadow-dropdown); }
+.theme-menu { position: absolute; z-index: var(--z-dropdown); top: calc(100% + 6px); right: 0; width: max-content; min-width: 100%; max-width: min(320px, 85vw); padding: 6px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-elevated); box-shadow: 0 8px 28px var(--shadow-dropdown); }
 .theme-option { display: block; width: 100%; border: none; border-radius: 5px; background: transparent; color: var(--text-primary); padding: 9px 10px; text-align: left; font: inherit; font-size: .82rem; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .theme-option:hover, .theme-option:focus-visible { background: var(--bg-card-hover); outline: none; }
 .theme-option[aria-pressed="true"] { background: var(--accent-surface); color: var(--accent); font-weight: 600; }
 .theme-status { margin: 0; padding: 0 8px; max-width: 260px; color: var(--text-muted); font-size: .75rem; }
 .theme-status:not(:empty) { padding: 8px; }
+
+/* Shared after the per-theme overrides. Keep tiled panes and resize grips intact. */
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .app-header :is(.theme-menu, .lang-menu),
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .modal,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .shell-window:not(.win-fullscreen, .pane-grid > *) {
+  border-radius: 12px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .modal > .modal-h,
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .shell-window:not(.win-fullscreen, .pane-grid > *) > .shell-window-header {
+  border-radius: 11px 11px 0 0;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .app-header :is(a, button, .theme-btn, .theme-status),
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .modal :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea, pre) {
+  border-radius: 7px;
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .app-header :is(.theme-option, .lang-opt) { border-radius: 6px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .modal input[type="checkbox"] { border-radius: 4px; }
+@media (forced-colors: none) {
+  html:is([data-theme="default-light"], [data-theme="default-dark"]) .modal .conn-field.conn-field-check input[type="checkbox"] {
+    -webkit-appearance: none; appearance: none;
+    box-sizing: border-box; width: 14px; height: 14px;
+    display: inline-grid; place-content: center;
+    border: 1px solid var(--border-strong); border-radius: 4px;
+    background: var(--bg-elevated); color: var(--bg-canvas);
+    transition: background .12s ease, border-color .12s ease;
+
+    &::before {
+      content: '';
+      width: 7px; height: 4px;
+      border: 2px solid currentColor; border-top: 0; border-right: 0;
+      transform: rotate(-45deg) scale(0) translateY(-1px);
+      transition: transform .12s ease;
+    }
+    &:checked { background: var(--accent); border-color: var(--accent); }
+    &:checked::before { transform: rotate(-45deg) scale(1) translateY(-1px); }
+    &:enabled:hover { border-color: var(--accent-border); }
+    &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    &:disabled { cursor: not-allowed; opacity: .65; }
+  }
+}
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .shell-window:not(.win-fullscreen, .pane-grid > *) .shell-split > button:first-child { border-radius: 6px 0 0 6px; }
+html:is([data-theme="default-light"], [data-theme="default-dark"]) .shell-window:not(.win-fullscreen, .pane-grid > *) .shell-split > button:last-child { border-radius: 0 6px 6px 0; }
+
+/* One row, one size: the layout switch, theme, language and API link are peers.
+   Two things about the selector are load-bearing.
+
+   The descendant half: only the layout switch and the API link are DIRECT
+   children of the nav. The theme trigger is the <summary> inside .theme-switch
+   and the language trigger sits inside .lang-switch, so a direct-child-only
+   selector would have sized two of the four controls and left the other two on
+   their own paddings.
+
+   The :where(): this is the DEFAULT row, and the theme forks refine it (matrix
+   squares every corner and doubles the border, cyberpunk zeroes it). Spelled
+   with :is() the rule scores (0,1,1) and (0,2,0), which outranks the plain
+   `.lang-btn` / `.api-nav-link` the themes write — the shared default would then
+   win against the theme that loaded after it. :where() contributes nothing, so
+   the rule scores (0,1,0) and a later theme still has the last word. */
+.app-header-nav > :where(a, button, summary),
+.app-header-nav :where(.theme-btn, .lang-btn) {
+  display: inline-flex; align-items: center; gap: 6px;
+  box-sizing: border-box; height: 32px; padding: 0 10px;
+  border: 1px solid var(--border-subtle); border-radius: 7px;
+  background: var(--bg-card); color: var(--accent);
+  font: 500 .82rem/1 var(--font-sans); white-space: nowrap;
+}
+.app-header-nav > :where(a, button, summary):focus-visible,
+.app-header-nav :where(.theme-btn, .lang-btn):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none;
+}

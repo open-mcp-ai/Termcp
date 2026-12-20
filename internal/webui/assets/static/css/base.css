@@ -115,14 +115,15 @@
   .app-header-nav { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
   .app-header-nav a {
     font-size: 0.82rem; color: var(--accent); text-decoration: none; white-space: nowrap;
-    padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card);
   }
   .app-header-nav a:hover { background: var(--accent-surface); border-color: var(--border-strong); }
   /* The docs link carries a glyph so it is still identifiable once the label is
      dropped on a narrow header (see the media query at the end of the file).
      inline-flex + gap keeps the two centred as a unit; the glyph inherits
      currentColor, so it follows the link's hover colour for free. */
-  .api-nav-link { display: inline-flex; align-items: center; gap: 6px; }
+  .api-nav-link { display: inline-flex; align-items: center; gap: 6px;
+    box-sizing: border-box; height: 32px; padding: 0 10px;
+    border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-card); }
   .api-nav-icon { display: block; flex-shrink: 0; }
   .api-nav-label { white-space: nowrap; }
 
@@ -133,7 +134,7 @@
   .lang-switch { position: relative; display: inline-flex; flex-shrink: 0; }
   .lang-btn {
     display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 0.82rem;
-    color: var(--accent); padding: 6px 8px; border: 1px solid var(--border-subtle);
+    color: var(--accent); border: 1px solid var(--border-subtle);
     background: var(--bg-card); cursor: pointer;
   }
   .lang-btn:hover { background: var(--accent-surface); border-color: var(--border-strong); }
@@ -149,7 +150,7 @@
      the trigger (and its match with the API link) does not move, and the ink is
      centred, so the 0.36px of empty padding it clips top and bottom is nothing. */
   .lang-icon {
-    display: inline-block; width: 23.4px; height: 18px; flex-shrink: 0;
+    display: inline-block; width: 23.4px; height: 16px; flex-shrink: 0;
     background-color: currentColor;
     -webkit-mask: url(../../icons/language.svg) center / auto 18.72px no-repeat;
             mask: url(../../icons/language.svg) center / auto 18.72px no-repeat;
@@ -162,7 +163,7 @@
   .lang-menu {
     position: absolute; top: calc(100% + 4px); right: 0; z-index: var(--z-dropdown);
     display: flex; flex-direction: column; min-width: 100%; padding: 3px;
-    border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-card);
+    border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card);
     box-shadow: 0 8px 24px var(--shadow-dropdown);
   }
   .lang-menu.hidden { display: none; }
@@ -312,7 +313,7 @@
   }
   .conn-tile.sess-tile .sess-review[hidden] { display: none; }
   /* Sessions toolbar: always-visible select-all / delete-selected / clear-dead */
-  .icon-btn-sm { width: 28px; height: 28px; border-radius: 6px; }
+  .icon-btn-sm { width: 28px; height: 28px; border-radius: 7px; }
   .icon-btn-sm svg { width: 16px; height: 16px; }
   .icon-btn:disabled { opacity: .45; cursor: not-allowed; }
   .icon-btn .ic-checked { display: none; }
@@ -381,7 +382,7 @@
     flex-direction: column;
     justify-content: center;
   }
-  .conn-tile.entry-card:active {
+  .conn-tile.ext-card:active {
     transform: translateY(-1px) scale(0.985);
     box-shadow: 0 4px 14px var(--shadow-card);
     transition-duration: 0.08s;
@@ -674,7 +675,7 @@
     50% { box-shadow: inset 0 0 0 2px var(--accent); }
   }
   .conn-tile .conn-tile-stack .sess-x {
-    position: absolute; right: -3px; top: 2px; z-index: var(--z-tile-corner); width: 25px; height: 25px; padding: 0; border: 1px solid var(--border-subtle); border-radius: 4px;
+    position: absolute; right: -3px; top: 2px; z-index: var(--z-tile-corner); width: 22px; height: 22px; padding: 0; border: 1px solid var(--border-subtle); border-radius: 4px;
     background: var(--bg-elevated); color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; justify-content: center;
     box-shadow: 0 1px 3px var(--shadow-soft); opacity: .95; transition: background .12s, color .12s, border-color .12s, opacity .12s;
   }

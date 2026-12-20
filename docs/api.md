@@ -2376,6 +2376,8 @@ lands in.
 ```toml
 # config.toml — the package's side
 description = "debug the cluster"
+tags = ["infra", "Kubernetes"]
+keywords = ["k8s", "pod logs"]
 mode = "pipe"
 command = "{{command}}"
 targets = "{{targets}}"
@@ -2525,13 +2527,35 @@ connection is not a caller's to close.
 
 ### `GET /api/extensions`
 
-Lists every extension with its reconciler status.
+Lists every extension with its reconciler status. `tags` and `keywords` are
+optional string arrays at the root of `config.toml`. Termcp trims each entry,
+drops blanks and keeps the first spelling of each case-insensitive match within
+its array. Both arrays are available as metadata, but `keywords` are for search
+only: they appear neither in the tag bar nor in ordinary list views.
+
+In `term`, `ls ext --tag infra --search "cluster logs"` requires both filters.
+Either works alone, and both ignore case:
+
+- `--tag` matches an entire entry in `tags`, never a keyword.
+- `--search` matches literal substrings in the name, description, tags and
+  keywords. A full phrase ranks ahead of matches where all whitespace-separated
+  words occur separately. The words can span fields: the template above has
+  `cluster` in its description and `logs` in a keyword.
+
+Search sorts by relevance before the ten-row limit, preserving the original
+order for ties. Without `--search`, the usual list order is unchanged. The
+filters read metadata only: no semantic matching or automatic startup. `--all`
+shows every match. Only explicit `--tools` discovery can start lazy extensions;
+`--json` returns all matching rows without probing tools, even with `--tools`.
+Unlike `GET /api/extensions`, `ls ext` omits `keywords` even in JSON. Use
+`get ext <name>` to inspect them.
 
 ```
 Response 200:
 {
   "extensions": [
     { "name": "docs", "target": "internal", "description": "docs tree",
+      "tags": ["reference", "text"], "keywords": ["manual", "handbook"],
       "enabled": true, "status": "available", "session_id": "8f2c1b", "shell_id": "3a91d0" }
   ]
 }
@@ -2737,6 +2761,8 @@ still exports what remains.
 [[extensions]]
 name = "k8s"
 description = "debug the cluster"
+tags = ["infra", "Kubernetes"]
+keywords = ["k8s", "pod logs"]
 mode = "pipe"
 command = "{{command}}"
 
