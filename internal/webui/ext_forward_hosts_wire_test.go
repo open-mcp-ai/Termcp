@@ -70,6 +70,7 @@ const sandbox = {
   createBatchBar() { return {}; },
   apiPath: p => p,
   escapeHtml: s => s,
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
   fetch(url) {
     fetched.push(url);
     return Promise.resolve({ ok: true, json: () => ({ connections: connections }) });

@@ -263,6 +263,7 @@ function ensureExtBatchVerbKeys() {
 
 function renderExtensionGrid(rows) {
   _extRows = rows || [];
+  saveExtensionRows(_extRows);
   ensureExtBatchVerbKeys();
   var grid = document.getElementById('ext-grid');
   if (!grid) return;
@@ -858,18 +859,59 @@ function exportSelectedExtensions(names) {
   });
 }
 
+/* ---- The first paint is the last one we saw --------------------------------
+ *
+ * A page load used to show an EMPTY extension column until the socket opened and
+ * its first frame arrived — 135ms measured on a loopback socket, ~210ms over REST,
+ * and longer on a loaded instance. Nothing was re-fetching on a tab switch: the
+ * column was simply empty between the load and the first frame, and every reload
+ * paid it again.
+ *
+ * So the rows are remembered in localStorage and painted at script load, before the
+ * socket exists. The frame then arrives and repaints from the truth, which is what
+ * makes the cache safe to be slightly stale: it is a guess held for ~150ms, never a
+ * second source of truth. The paint happens at the BOTTOM of this file, where every
+ * helper the renderer calls is already defined.
+ *
+ * A parse failure or a quota error is dropped silently and the panel simply starts
+ * empty, which is what it did before. */
+var EXT_ROWS_CACHE_KEY = 'termcp.extensions';
+// True while the rows on screen came from localStorage rather than the server, so
+// loadExtensionsOnce still asks: the cache is a paint, not an answer.
+var _extRowsCached = false;
+// The last string written to the cache, so a repaint of identical rows writes nothing.
+var _extRowsSaved = null;
+
+function saveExtensionRows(rows) {
+  try {
+    var s = JSON.stringify(rows || []);
+    /* A socket frame repaints on every status transition, and the layout probe repaints
+       in a loop; the write is what costs, and the same rows twice write the same bytes. */
+    if (s === _extRowsSaved) return;
+    _extRowsSaved = s;
+    localStorage.setItem(EXT_ROWS_CACHE_KEY, s);
+  } catch (e) {}
+}
+
+function cachedExtensionRows() {
+  try {
+    var rows = JSON.parse(localStorage.getItem(EXT_ROWS_CACHE_KEY) || 'null');
+    return Array.isArray(rows) ? rows : null;
+  } catch (e) { return null; }
+}
+
 /* The socket frame is the panel's usual painter, but it only carries the key
    when a reconciler is running — a Termcp started without one sends nothing,
    and the column is in the markup whether or not anything answers. This fills
    that gap once: it runs after the socket connects, paints nothing the frame
-   has not already painted (_extRows stays null until someone does), and a
-   failure still lands as an empty column rather than as an unrendered one. */
+   has not already painted, and a failure still lands as an empty column rather
+   than as an unrendered one. */
 function loadExtensionsOnce() {
-  if (_extRows) return;
+  if (_extRows && !_extRowsCached) return;
   fetch(apiPath('/api/extensions'))
     .then(function (r) { return r.json(); })
-    .then(function (j) { renderExtensionGrid(j.extensions || []); })
-    .catch(function () { renderExtensionGrid([]); });
+    .then(function (j) { _extRowsCached = false; renderExtensionGrid(j.extensions || []); })
+    .catch(function () { _extRowsCached = false; renderExtensionGrid([]); });
 }
 
 onLangChange(function () {
@@ -2132,4 +2174,15 @@ function closeExtAddMenu() {
       closeExtensionDialog();
     }
   }, true);
+})();
+
+/* THE LAST PAINT FROM BEFORE THIS LOAD, kept so the column is not empty between the
+   page arriving and the first socket frame. Placed at the end of the file on purpose:
+   everything renderExtensionGrid calls is defined above it. */
+(function () {
+  var rows = cachedExtensionRows();
+  if (rows && rows.length) {
+    _extRowsCached = true;
+    renderExtensionGrid(rows);
+  }
 })();
