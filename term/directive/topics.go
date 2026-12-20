@@ -136,7 +136,7 @@ TWO THINGS THE TABLE IMPLIES.
 YOU DO NOT NEED TO SEE THEIR PAGE. Every label above is checked against this instance's own
 assets when the tests run, so the words are already verified — that is the whole point of
 the check. If you must read a DOM anyway, read the one you can make: start a browser
-yourself (open use:internal cdp http://127.0.0.1:9222, then call … Page.navigate to this
+yourself (open <session> cdp http://127.0.0.1:9222, then call … Page.navigate to this
 instance's own URL) and query that. Never point a browser at theirs, and never ask them for
 a debug port. The shapes for the browser you start are in help cdp.`
 

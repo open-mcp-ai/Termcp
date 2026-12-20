@@ -142,7 +142,7 @@ func (s *Server) revivePeer(ctx context.Context, stmt directive.Statement, sessi
 	if spec.url == "" {
 		return nil, nil
 	}
-	dial, bad := s.dialerForSession(sessionID)
+	dial, bad := s.dialerForSession(ctx, sessionID)
 	if bad != nil {
 		if f := failureFromResult(bad); f != nil {
 			slot := s.slotFromFailure(ctx, stmt, f)
