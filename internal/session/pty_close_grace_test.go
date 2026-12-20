@@ -46,11 +46,18 @@ func TestWindowsInternalPtyCloseSkipsTheGraceWait(t *testing.T) {
 		t.Fatalf("this test needs the internal endpoint, got %q", sess.SSHEndpoint)
 	}
 
+	const grace = 5 * time.Second
 	began := time.Now()
-	sess.Terminate(false, 5*time.Second)
+	sess.Terminate(false, grace)
 	elapsed := time.Since(began)
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("an internal Windows pty close waited %v for a SIGTERM ConPTY cannot deliver", elapsed)
+	// THE BOUND IS THE GRACE PERIOD'S OWN SCALE, NOT A STOPWATCH.
+	//
+	// It used to be a flat 200ms, and a loaded runner measured 221ms: nothing was
+	// wrong with the code, the assertion just called the machine's speed a bug. What
+	// this test is about is one order of magnitude — the wait it removes is `grace`,
+	// so anything under a fifth of it proves the signal was skipped.
+	if elapsed > grace/5 {
+		t.Fatalf("an internal Windows pty close waited %v for a SIGTERM ConPTY cannot deliver (grace %v)", elapsed, grace)
 	}
 	if status := sess.Info().Status; status != api.SessionExited {
 		t.Fatalf("session status is %v, want exited", status)

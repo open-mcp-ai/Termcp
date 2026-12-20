@@ -3,7 +3,9 @@ package term
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // recorder is a Handler that answers what a test tells it, and remembers the
@@ -111,26 +113,44 @@ func TestExecuteOrRunsOnlyAfterFailure(t *testing.T) {
 // depending on scheduling.
 func TestExecuteRunsABackgroundGroupButKeepsOrder(t *testing.T) {
 	const n = 8
-	var inFlight, peak int
+	var inFlight, peak, arrived int
 	var mu chan struct{} = make(chan struct{}, 1)
 	mu <- struct{}{}
 	r := newRecorder(nil)
+	// THE GATE IS WHAT MAKES THE MEASUREMENT DECIDABLE. Spinning a thousand times
+	// and hoping the siblings arrive is a bet on the scheduler: the member that is
+	// scheduled first may finish before any other starts, and the peak then reads 1
+	// however parallel `&` really was. So each member waits until all n have arrived
+	// (or the window closes, which only happens if the group is serialised).
+	//
+	// ponytail: the window is a hang detector, not a budget — a parallel run leaves it
+	// in one iteration, a serialised one pays it once and then fails.
+	gate := make(chan struct{})
+	deadline := time.Now().Add(5 * time.Second)
+	var timedOut atomic.Bool
 	r.answer = func(Statement) int {
 		<-mu
 		inFlight++
 		if inFlight > peak {
 			peak = inFlight
 		}
-		mu <- struct{}{}
-		// Hold long enough for the others to arrive, then release.
-		defer func() {
-			<-mu
-			inFlight--
-			mu <- struct{}{}
-		}()
-		for i := 0; i < 1000; i++ {
-			_ = i
+		arrived++
+		if arrived == n {
+			close(gate)
 		}
+		mu <- struct{}{}
+		// A serialised group waits out the deadline on its first member and then
+		// fails fast: the flag keeps the remaining members from paying it again.
+		if !timedOut.Load() {
+			select {
+			case <-gate:
+			case <-time.After(time.Until(deadline)):
+				timedOut.Store(true)
+			}
+		}
+		<-mu
+		inFlight--
+		mu <- struct{}{}
 		return 200
 	}
 
@@ -155,6 +175,12 @@ func TestExecuteRunsABackgroundGroupButKeepsOrder(t *testing.T) {
 		if got := reply.Slots[i].Headers["Path"]; got != st.Path {
 			t.Fatalf("slot %d carries Path %q, want %q", i, got, st.Path)
 		}
+	}
+	// AND THEY REALLY RAN TOGETHER, which nothing asserted before: `peak` was
+	// measured and then ignored, so a regression that serialised the group would
+	// still have passed every test in this file.
+	if peak != n {
+		t.Fatalf("%d of %d statements were in flight at once: `&` did not run them together", peak, n)
 	}
 }
 
