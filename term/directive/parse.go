@@ -158,6 +158,13 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 				if derr, ok := err.(*Error); ok {
 					derr.Parsed = len(out.Statements)
 					derr.AfterPayload, derr.TrailingSep = trailingPayloadInfo(out.Statements, part.cond, g)
+					// THE SAME `Path` A PARSED STATEMENT CARRIES, so a refusal and a
+					// success answer with the same header (`help reply`). Filled here
+					// rather than at each return, because a parse failure has exactly
+					// one way out and this is it.
+					if derr.Path == "" {
+						derr.Path = statementPath(src, part.stmt)
+					}
 				}
 				return nil, err
 			}
@@ -174,6 +181,9 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 				if err := checkPayloadType(parsed, sentinels, op); err != nil {
 					if derr, ok := err.(*Error); ok {
 						derr.Parsed = len(out.Statements)
+						if derr.Path == "" {
+							derr.Path = parsed.Path
+						}
 					}
 					return nil, err
 				}
@@ -191,6 +201,9 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 				if err := checkParamDomains(filled, op); err != nil {
 					if derr, ok := err.(*Error); ok {
 						derr.Parsed = len(out.Statements)
+						if derr.Path == "" {
+							derr.Path = filled.Path
+						}
 					}
 					return nil, err
 				}
@@ -198,6 +211,9 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 			if err := checkTargetKindAfterSubst(filled, g); err != nil {
 				if derr, ok := err.(*Error); ok {
 					derr.Parsed = len(out.Statements)
+					if derr.Path == "" {
+						derr.Path = filled.Path
+					}
 				}
 				return nil, err
 			}
@@ -725,6 +741,14 @@ func commandEnd(stmt *syntax.Stmt) int {
 	return int(stmt.End().Offset())
 }
 
+// statementPath is the statement's own text, exactly what a parsed Statement.Path
+// carries. Factored out so a REFUSAL can answer the same `Path` header a success does:
+// the parse loop is the one place that still holds the caller's source when a failure
+// comes back, and duplicating the slice there is how the two would drift.
+func statementPath(src string, stmt *syntax.Stmt) string {
+	return strings.TrimSpace(src[stmt.Pos().Offset():commandEnd(stmt)])
+}
+
 // checkValueWasNotCutOff refuses the two shapes where a flag's value silently ENDS.
 //
 // THIS IS THE SAME DEFECT THE PAYLOAD RULE FIXES, one layer down, and it is why this
@@ -741,7 +765,38 @@ func commandEnd(stmt *syntax.Stmt) int {
 // The fix is not to interpret those bytes — that is the shell's job, and this parser
 // does not run commands. It is to REFUSE them and say which value to pass instead. A
 // value the grammar cannot cut is the only kind that means what it says.
-func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, holes *sentinelTable) error {
+// FilePathIsSingular is the refusal for a file statement that carries a second path
+// word, and for one whose path landed after a flag where nothing reads it.
+//
+// It lives in the parser's package because BOTH ends refuse this mistake: `read`,
+// `rm` and `ls` are refused here (NoPositional) and `write`, `get` and `create` in
+// the file handler. One function, so the four verbs cannot drift into three
+// different explanations of one error — which is what the dogfood pass found.
+func FilePathIsSingular(op, key, extra string) string {
+	if key == "" {
+		// `get s file --full /tmp/a` never named a path at all, so a message about
+		// "the call would answer about `` alone" would describe a statement nobody wrote.
+		return "`" + op + " <session> file <path>` takes the path as the word right after `file`, " +
+			"before any flag — so nothing here named a path and \"" + extra + "\" was read as nothing.\n" +
+			"Put it where the path goes:  " + op + " <session> file " + extra + " <flags>"
+	}
+	return "`" + op + " <session> file <path>` names ONE path, so \"" + extra + "\" would be read " +
+		"by nobody — the call would answer about `" + key + "` alone.\n" +
+		"ONE CALL STILL TAKES SEVERAL FILES, one statement each:\n" +
+		"  " + op + " <session> file " + key + "; " + op + " <session> file " + extra + "\n"
+}
+
+// flagHasDomain reports whether a flag's DECLARED value cannot hold a space: the
+// declaration gives it a domain (number, enum, geometry, json) and no value in that
+// domain contains one. It is the line between two refusals that used to be one:
+// `--data a b` has a free-text value, so quoting IS the fix; `--tail 5 extra` does not,
+// so the stray word was never part of a value and the quote advice is unfollowable.
+func flagHasDomain(op Op, flag string) bool {
+	_, domain, ok := flagDomain(op, flag)
+	return ok && domain != ""
+}
+
+func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, holes *sentinelTable, kind, key string) error {
 	// A WORD RIGHT AFTER THE VALUE IS A WORD THAT WAS CUT OFF. This is checked at the
 	// one place that knows a value flag just took a word, rather than by guessing from
 	// arity: `key s:1 enter` and `help read` take bare words legitimately, and a rule
@@ -761,11 +816,40 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 		return nil
 	}
 	if at+1 < len(rest) && !strings.HasPrefix(rest[at+1].text, "--") {
+		// A FILE STATEMENT THAT HAS NOT NAMED ITS PATH YET IS NOT A CUT-OFF VALUE.
+		//
+		// `read s file --mode hex /a` put the path after a flag, where nothing reads it,
+		// and this check fired first: it blamed the flag's VALUE ("--mode took \"hex\" …
+		// Quote a value that contains a space") — advice that cannot fix the line, so the
+		// caller quotes the value and retries the same wrong statement forever. The
+		// diagnosis belongs to the mistake that was actually made: the path goes right
+		// after `file`. Same function the valueless spelling and the handler use, so one
+		// mistake cannot get three explanations.
+		if kind == "file" && key == "" {
+			return &Error{Op: op.Name, Msg: FilePathIsSingular(op.Name, "", holes.spell(rest[at+1].text)), Usage: op.Usage}
+		}
+		// THE FIRST SENTENCE IS TRUE EITHER WAY; THE ADVICE UNDER IT IS NOT.
+		//
+		// "Quote a value that contains a space (--flag \"a b\")" is the fix for a
+		// free-text value, and for `--data a b` it is right. It is UNFOLLOWABLE for a
+		// flag whose declared domain cannot hold a space: `read s file /x --tail 5 extra`
+		// was told to quote --tail, which no statement can do — the caller quotes,
+		// retries, and is refused again (dogfood round two). What is left is a word
+		// nothing reads, so the advice names what to do with THAT word.
+		advice := "Quote a value that contains a space (--" + flag + " \"a b\"), or pass it as args."
+		if flagHasDomain(op, flag) {
+			if kind == "file" && key != "" {
+				// A file statement already names its path, so the stray word is a second
+				// path: the one-path refusal, in the words the rest of this mistake uses.
+				advice = FilePathIsSingular(op.Name, key, holes.spell(rest[at+1].text))
+			} else {
+				advice = "--" + flag + " takes a value with no space in it, so nothing can be quoted into it: drop the word, or pass it where it belongs."
+			}
+		}
 		return &Error{
 			Op: op.Name,
 			Msg: "--" + flag + " took " + strconv.Quote(holes.spell(value)) + " as its value, and " + strconv.Quote(holes.spell(rest[at+1].text)) +
-				" is a separate word after it — so it is not part of the value and nothing would use it.\n" +
-				"Quote a value that contains a space (--" + flag + " \"a b\"), or pass it as args.",
+				" is a separate word after it — so it is not part of the value and nothing would use it.\n" + advice,
 			Usage: op.Usage,
 		}
 	}
@@ -1459,7 +1543,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			if !op.TargetOptional {
 				return Statement{}, false, &Error{
 					Op:    name,
-					Msg:   "flags come after the target, not before it: " + name + " " + rest[0].text,
+					Msg:   "flags come after the target, not before it: " + name + " <target> " + rest[0].text,
 					Usage: op.Usage,
 				}
 			}
@@ -1645,7 +1729,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			// THE VALUE ENDED HERE, AND THIS IS THE ONLY PLACE THAT KNOWS IT. Both
 			// spellings are covered because the check is about what FOLLOWS the value:
 			// `--data a b` and `--data=a b` are the same truncation.
-			if err := checkValueWasNotCutOff(op, key, val, rest, i, holes); err != nil {
+			if err := checkValueWasNotCutOff(op, key, val, rest, i, holes, out.Kind, out.Key); err != nil {
 				return Statement{}, false, err
 			}
 			i++
@@ -1767,7 +1851,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			} else {
 				storeFlag(out.Flags, key, val)
 			}
-			if err := checkValueWasNotCutOff(op, key, val, rest, i, holes); err != nil {
+			if err := checkValueWasNotCutOff(op, key, val, rest, i, holes, out.Kind, out.Key); err != nil {
 				return Statement{}, false, err
 			}
 		}
@@ -1805,16 +1889,23 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	}
 
 	if op.NoPositional && len(out.Args) > 0 {
-		return Statement{}, false, &Error{
-			Op: name,
-			Msg: name + " takes no positional words — its object is the TARGET and its detail " +
-				"is a KIND and that kind's key, so the rest of the line (" + strings.Join(out.Args, " ") + ") " +
-				"would be read by nobody.\n" +
-				"It is refused rather than ignored because a word that goes unread can change what the " +
-				"command acts on: `close <session> 99` closed the whole session that way, not channel 99.\n" +
-				"If the word was meant to be an index, it belongs in the address: `" + name + " <session>:99`.",
-			Usage: op.Usage,
+		extra := strings.Join(out.Args, " ")
+		msg := name + " takes no positional words — its object is the TARGET and its detail " +
+			"is a KIND and that kind's key, so the rest of the line (" + extra + ") " +
+			"would be read by nobody.\n" +
+			"It is refused rather than ignored because a word that goes unread can change what the " +
+			"command acts on: `close <session> 99` closed the whole session that way, not channel 99.\n" +
+			"If the word was meant to be an index, it belongs in the address: `" + name + " <session>:99`."
+		// A FILE STATEMENT IS REFUSED IN ITS OWN WORDS. The generic sentence above
+		// sends the caller to `<session>:99`, advice about channels — on `rm s file /a /b`
+		// the stray word is a second PATH, and the fix is `;` or `--recursive`, neither of
+		// which the generic text names. `read` and `rm` are refused here while `write`,
+		// `get` and `create` are refused in the file handler, so both call the one
+		// function: two wordings for one mistake is how a page and a refusal disagree.
+		if out.Kind == "file" {
+			msg = FilePathIsSingular(name, out.Key, extra)
 		}
+		return Statement{}, false, &Error{Op: name, Msg: msg, Usage: op.Usage}
 	}
 
 	if op.Kind == KindFlags && op.MaxArgs > 0 && len(out.Args) > op.MaxArgs {

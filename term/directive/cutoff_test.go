@@ -37,6 +37,37 @@ func TestAValueThatWasCutOffIsRefused(t *testing.T) {
 	}
 }
 
+// TestADomainFlagIsNotToldToQuoteItsValue pins the advice, not the diagnosis.
+//
+// The first sentence of a cut-off refusal is true either way; the fix under it is not.
+// "Quote a value that contains a space" works for `--data a b` and cannot be followed
+// for a flag whose declared domain has no space in it: `read s file /x --tail 5 extra`
+// was told to quote --tail, so the caller quotes, retries, and is refused again
+// (dogfood round two). A file statement already names its path, so the stray word is a
+// second path and the advice is the one-path refusal.
+func TestADomainFlagIsNotToldToQuoteItsValue(t *testing.T) {
+	_, err := Parse(`read s file /x --tail 5 extra`)
+	if err == nil {
+		t.Fatal("a stray word after --tail was accepted")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "Quote a value that contains a space") {
+		t.Errorf("advice the caller cannot follow: --tail takes a number:\n%s", msg)
+	}
+	if !strings.Contains(msg, "names ONE path") || !strings.Contains(msg, "one statement each") {
+		t.Errorf("the stray word is a second path and must be refused as one:\n%s", msg)
+	}
+
+	// The free-text flag keeps the quoting advice, because for it the advice is right.
+	_, err = Parse(`write s file /x --data a b`)
+	if err == nil {
+		t.Fatal("`--data a b` was accepted and `b` dropped")
+	}
+	if !strings.Contains(err.Error(), "Quote a value that contains a space") {
+		t.Errorf("a free-text value can hold a space; the refusal must say so:\n%v", err)
+	}
+}
+
 // TestTheLegalSpellingsStillParse is the other half: a rule that refuses a cut-off value
 // must not refuse the ways of writing a value that is not cut off.
 func TestTheLegalSpellingsStillParse(t *testing.T) {

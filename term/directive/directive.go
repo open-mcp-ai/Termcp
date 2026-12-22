@@ -527,6 +527,14 @@ type Error struct {
 	// naming the directive table — the caller needs to know which `;` was the wrong
 	// one, and that is what this field lets the reply say.
 	AfterPayload string
+	// Path is the failing statement's own text, the same string a parsed statement
+	// carries, so a refusal answers the same `Path` head a success does.
+	//
+	// `help reply` promises `Path` on EVERY reply or refusal; a parse failure had
+	// none, so a harness keying on it lost the slot for exactly the verbs that refuse
+	// in the parser (`read`, `rm`) and kept it for the ones that refuse in the handler
+	// (`get`, `write`, `create`) — one mistake, two header shapes.
+	Path string
 	// Parsed is how many statements parsed successfully BEFORE this failure.
 	//
 	// A cmd is parsed in full before any statement runs, so a failure means none

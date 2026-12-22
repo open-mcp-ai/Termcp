@@ -514,6 +514,14 @@ func (s *Server) parseErrorSlot(err error) envelope.Slot {
 		return badRequestNoPath(err.Error())
 	}
 	headers := map[string]string{"Error-Code": errorCodeFor(derr)}
+	// THE SAME `Path` EVERY OTHER REPLY AND REFUSAL CARRIES (`help reply`). A parse
+	// failure has none of its own — no Statement was built — so the parser hands back
+	// the text of the statement that failed. Without it a harness keying on the header
+	// lost the slot for `read`/`rm` (refused in the parser) and kept it for `get`,
+	// `write` and `create` (refused in the handler): one mistake, two header shapes.
+	if derr.Path != "" {
+		headers["Path"] = derr.Path
+	}
 	if derr.Usage != "" && !derr.NoUsage {
 		headers["Usage"] = derr.Usage
 	}

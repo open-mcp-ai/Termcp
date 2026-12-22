@@ -986,6 +986,19 @@ func forwardCapability(action string) string {
 
 func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
 	action, _ := stmt.Flag("action")
+	// A FILE STATEMENT NAMES ONE PATH, and a second word used to be dropped in
+	// silence: `write s file /a /b --data hi` answered 200 having written /a alone,
+	// which is the one shape the caller cannot detect. `read`, `rm` and `ls` are
+	// refused in the parser (NoPositional), so the wording comes from there — one
+	// function for both so the four verbs cannot describe one mistake differently.
+	if len(stmt.Args) > 0 {
+		extra := strings.Join(stmt.Args, " ")
+		body := directive.FilePathIsSingular(stmt.Op, stmt.Key, extra)
+		if stmt.Key != "" && (action == "write" || action == "replace") {
+			body += "or one batch payload — `write <session> file <dir> --recursive --data '{\"a.txt\":\"hi\",\"sub/b.txt\":\"yo\"}'`"
+		}
+		return badRequest(stmt, body)
+	}
 	tool, capID, ok := fileToolForAction(action)
 	if !ok {
 		return badRequest(stmt, "file needs --action read|write|replace|stat|delete|rename|mkdir|urls|perm|link|fs|getwd, got "+quoteOrDash(action))
