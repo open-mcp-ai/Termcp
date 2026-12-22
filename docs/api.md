@@ -1,6 +1,10 @@
 # Termcp HTTP API
 
-Base URL: `http://localhost:18765`
+Base URL: `http://localhost:18765` — the port an instance serves on by default. It is
+NOT a constant: the address THIS instance answers on is the one published to agents
+(§1, the `term` tool description, which names the origin the request arrived on). Read
+the examples below as shapes rather than as a host — an instance on another port, a
+proxy name or a tunnel host is answering at its own address, not this one.
 
 **Read this only if you are building on the transport.** If you are an agent
 driving Termcp, you need one endpoint — `POST /api/term` (§15) — or the MCP
