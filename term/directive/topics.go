@@ -106,10 +106,14 @@ review / approvals the queue of agent actions waiting for a person,  a gated cal
                                                                      reaches the person, but it does
                                                                      not wait and has no ack
 keychain (config-storage-open)  add a key, write down its 24 words, insert/       NOTHING. Human-only by design
-config at rest     remove it, lock or unlock selected profiles,      (a request that says it is an agent is
-                   activate or deactivate them, export a public key  refused with 403; a locked
-                                                                     host answers 409 host_locked,
-                                                                     and notify is the move)
+config at rest     remove it, lock or unlock selected profiles,      (a request carrying ` + "`X-Termcp-Role: agent`" + ` is
+                   activate or deactivate them, export a public key  refused with 403 on the routes that
+                                                                     CHANGE a key or a host — the
+                                                                     route refuses, not the header,
+                                                                     and the key list still answers
+                                                                     200 to it. A locked host
+                                                                     answers 409 host_locked, and
+                                                                     notify is the move)
 share              seal one profile to the recipient's public key    nothing — same road as keychain
                    and paste the text; import what was sealed for you
 activity           what ran, when, across every session — derived   your calls are what it records; nothing

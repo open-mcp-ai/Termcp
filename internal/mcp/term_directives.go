@@ -415,7 +415,18 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		case stmt.Kind == "file":
 			if boolFlag(stmt, "dry-run") {
 				return []envelope.Slot{badRequest(stmt,
-					"`--dry-run` previews session deletion only (`rm <session> --dry-run`). File removal is permanent; inspect it first with `get <host> file <path>`, then omit `--dry-run` to remove it.")}
+					"`--dry-run` previews session deletion only (`rm <session> --dry-run`). File removal is permanent; inspect it first with `get <host> file <path>`, then omit `--dry-run` to remove it.\n"+
+						"(The `term` tool's `dry_run: true` argument is a DIFFERENT thing: it checks the line's syntax and runs nothing, so it answers `Verdict: valid-syntax` for this very line — it is not a preview of what would be erased.)")}
+			}
+			// THE SAME FLAG, THE SAME ANSWER, ON THE FOURTH KIND TOO. `--force` guards
+			// `rm <session>`, where erasing a live transcript would otherwise go
+			// unmentioned; a file has none, so the flag was accepted and did nothing —
+			// the silent success this guard exists to refuse. The three other kinds
+			// above already say so; leaving `file` out made `help rm`'s promise ("IT IS
+			// A SESSION'S FLAG") false for the one kind most often removed.
+			if boolFlag(stmt, "force") {
+				return []envelope.Slot{badRequest(stmt,
+					"`--force` guards `rm <session>`, where erasing a live transcript would otherwise go unmentioned. `rm <session> file <path>` has nothing to guard — it IS the request — so the flag is refused rather than silently ignored.")}
 			}
 			return []envelope.Slot{s.directiveFile(ctx, withFlags(stmt, map[string]string{
 				"action":      "delete",

@@ -257,7 +257,7 @@ var ops = []Op{
 		Flags:     []string{"force", "dry-run", "dead"},
 		Valueless: []string{"force", "dry-run", "dead"},
 		Usage: "rm <session>[,<session>…]   |   rm --dead [--dry-run]   |   " +
-			"rm <session> file <path>   |   rm host|ext|alias <name>",
+			"rm <session|host> file <path>   |   rm host|ext|alias <name>",
 		Detail: rmDetail},
 
 	// --- inside a channel ---
@@ -316,8 +316,7 @@ var ops = []Op{
 		Valueless: []string{"raw", "lines", "frame", "screen", "wait"},
 		Usage: "read <session> <index> [--tail N|--from-line N|--cursor N|--reader ID] [--grep RE] [--until RE|exit|prompt]   |   " +
 			"read <session> file <path> [--grep RE [--glob G] [--context N]|--name G]   |   read <session> file <path> --mode file --local-path <local>   |   read <session> cdp|mcp|jrpc[:N][@target] [--since N] [--grep RE]   |   " +
-			"read <session> cdp:N --at FRAME [--offset BYTES] [--bytes N]   |   " +
-			"read <session> <index> [--tail N]",
+			"read <session> cdp:N --at FRAME [--offset BYTES] [--bytes N]",
 		Detail: readDetail},
 	// NO TargetKind: `write <session> file <path>` names a container and
 	// `write <handle> <frame>` names a channel, so a shape check would refuse one of
@@ -2436,9 +2435,14 @@ CALLING TOOLS (preferred):
   call <session> mcp:<n> --json <tool>         the same, keeping the raw JSON reply
 
 WHERE A FLAG SITS: after the target, before the payload. 'call <peer> --json <tool>'
-is legal; 'call <peer> <tool> --json' is refused (flags before the payload) and
-'call --json <peer> <tool>' is refused (flags after the target). That one order covers
-every verb: <verb> <target> [flags] [payload].
+is legal; 'call <peer> <tool> --json' is refused with "flags come before the payload,
+not after it: call --json <payload>" and 'call --json <peer> <tool>' with "flags come
+after the target, not before it: call <target> --json" — each names where the flag
+does belong, with the rest of the line still in place, so neither refusal reads as a
+description of where the flag sits in the example it is answering. That one order covers
+every verb: <verb> <target> [flags] [payload] — and a verb whose target carries a KIND
+and a KEY puts them BEFORE the flags, because they are part of the address:
+'read <session> file <path> --grep RE', never 'read <session> file --grep RE <path>'.
 
 <n> is the connection number from "ls <session> mcp" (or the "mcp:N" address "ls ext"
 prints for a mounted extension). Leaving it out is accepted while the session has

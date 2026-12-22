@@ -145,6 +145,26 @@ func TestSummaryQuotesTheRealPageSize(t *testing.T) {
 	}
 }
 
+// A VERB WITH NO FLAGS HAS NO TABLE, and the empty render must not be mistaken for one.
+//
+// `apply` declares no flags at all but IS marked migrated, so `flagTable` returned "\n"
+// for it — non-empty, so the summary branch took over and skipped the detail: `help
+// apply` was a blank page whose only way out was `--all` (dogfood round two).
+func TestHelpOfAFlaglessVerbShowsItsPage(t *testing.T) {
+	s := newTestServer(t)
+	got := termText(t, s, map[string]any{"cmd": "help apply", "bytes_limit": 32768, "lines_limit": 100000})
+	op, ok := directive.Lookup("apply")
+	if !ok {
+		t.Fatal("apply is not declared")
+	}
+	if !strings.Contains(got, op.Detail) {
+		t.Errorf("help apply did not show its own page:\n%s", firstLines(got, 12))
+	}
+	if strings.Contains(got, "The full page is") {
+		t.Errorf("help apply quoted a price for a page it already returned:\n%s", firstLines(got, 12))
+	}
+}
+
 // TestNoSurfaceRendersADeclaration pins the boundary between the table and the caller.
 //
 // A flag's value domain is written into the flag's own entry (`offset:number`), which is

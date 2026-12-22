@@ -35,6 +35,11 @@ WHAT "dev" MEANS: the binary carries no version information — built from a sou
 no release tag, or with -buildvcs=false. It is not a claim that this is a development
 checkout, and it will not match any changelog entry.
 
+ANY OTHER STRING IS THE BUILDER'S OWN LABEL: ` + "`-ldflags -X main.version=…`" + ` sets it, so a
+name like ` + "`dogfood`" + ` is whatever the person who built this binary chose to call it. It
+identifies the build to them, not a release to you — only a ` + "`vX.Y.Z`" + ` (or ` + "`vX.Y.Z-rc.N`" + `)
+matching a changelog section names a published build.
+
 The Web UI shows the same value in its header, and the daemon's own start line prints it.
 `)
 	return strings.TrimRight(b.String(), "\n")

@@ -565,6 +565,14 @@ func flagTable(op directive.Op) string {
 		line, _ := directive.FlagSummary(op.Name, f)
 		w = append(w, fmt.Sprintf("  %-*s  %s", width, spellingOf(f), line))
 	}
+	// A VERB WITH NO FLAGS HAS NO TABLE, and "\n" is not a table. `apply` declares no
+	// flags at all, so this returned the bare newline the summary branch treats as
+	// content: `help apply` printed the template, the empty "table", the example and a
+	// price for a page it never showed — a blank page whose only way out was `--all`.
+	// An empty render is no render, which is what puts `apply` back on its own page.
+	if len(w) == 0 {
+		return ""
+	}
 	sort.Strings(w)
 	return strings.Join(w, "\n") + "\n"
 }

@@ -85,7 +85,10 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
 
 HEADERS ON EVERY REPLY OR EVERY REFUSAL
   Path                   the statement this slot belongs to, as EXPANDED (an alias or a
-                         variable is shown filled in, which is what actually ran).
+                         variable is shown filled in, which is what actually ran). A
+                         refusal about the WHOLE cmd — a $value cmd never references, a
+                         cmd the shell parser will not read — has no statement to name
+                         and carries none.
   Dry-Run: true          the call was validated and not executed (Verdict: valid-syntax
                          or invalid, Usage/Example beside it on a refusal).
   Target                 the object the call resolved to, when it differs from what was

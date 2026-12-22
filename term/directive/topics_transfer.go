@@ -34,6 +34,13 @@ THE FOUR SHAPES, and which one the situation calls for:
                                               the shortest path and the only one that is
                                               exact for a binary.
 
+  get <s> file <path>                         NOT A READ: its STAT — size, mode, mtime,
+                                              uid/gid, is_dir. It never returns the bytes,
+                                              whatever flag you add; ` + "`read`" + ` is the verb
+                                              that does. Use it to check whether the file is
+                                              there and how big it is before spending a
+                                              window on it.
+
 'COPY THIS FILE TO THAT MACHINE' — read it as a choice:
 
   the same machine you already have a session on   run <s> $1 with cp/mv
