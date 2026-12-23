@@ -3,8 +3,10 @@ package mcpbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -699,5 +701,106 @@ func TestWriteOutDoesNotQueueBehindAStalledClient(t *testing.T) {
 	case <-done:
 	case <-time.After(writeOutWait + 3*time.Second):
 		t.Fatal("a second write waited past writeOutWait for a stalled client")
+	}
+}
+
+// THE INSTANCE BEHIND THE ENDPOINT WENT AWAY AND THE BRIDGE BROUGHT IT BACK. A
+// launcher-owned instance exits on its idle countdown (or is killed); the client's
+// pipe never closed, so it will not send initialize again. The bridge notices the
+// endpoint is gone — refused, or 404 unknown session, which is the protocol's "start
+// over" — asks to have the instance brought back, replays the client's own
+// initialize, and retries the message that failed. What reaches the client is only
+// its own reply: the replayed initialize's answer belongs to the bridge.
+func TestARevivedInstanceCarriesTheMessageTheClientSent(t *testing.T) {
+	srv := newEchoServer(t)
+	stream := mcp.NewStreamableHTTPServer(srv)
+	var forgot, unreachable atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
+		if forgot.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"unknown session"}`))
+			return
+		}
+		stream.ServeHTTP(w, r)
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	var revives atomic.Int64
+	h := startBridge(t, Config{
+		URL: ts.URL + "/stream",
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if unreachable.Load() {
+				return nil, errors.New("dial tcp " + addr + ": connect: connection refused")
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+		Revive: func(context.Context) error {
+			revives.Add(1)
+			forgot.Store(false)
+			unreachable.Store(false)
+			return nil
+		},
+	})
+
+	h.send(initMessage)
+	if resp := h.waitFor(5*time.Second, hasID(1)); resp["error"] != nil {
+		t.Fatalf("initialize failed: %v", resp)
+	}
+
+	// 1. THE INSTANCE CAME BACK WITH NO MEMORY OF THE SESSION (404 unknown session).
+	forgot.Store(true)
+	h.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	if resp := h.waitFor(5*time.Second, hasID(2)); resp["error"] != nil {
+		t.Fatalf("the message was not carried on the re-established session: %v", resp)
+	}
+	if n := revives.Load(); n != 1 {
+		t.Fatalf("Revive called %d times after a forgotten session, want 1", n)
+	}
+
+	// 2. THE INSTANCE IS NOT THERE AT ALL (connection refused).
+	unreachable.Store(true)
+	ts.CloseClientConnections() // a gone instance takes the pooled connection with it
+	h.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"again"}}}`)
+	resp := h.waitFor(5*time.Second, hasID(3))
+	if resp["error"] != nil {
+		t.Fatalf("the message was not carried after the instance was brought back: %v", resp)
+	}
+	if text := fmt.Sprint(resp["result"]); !strings.Contains(text, "echo:again") {
+		t.Errorf("the retried call answered %v", resp["result"])
+	}
+	if n := revives.Load(); n != 2 {
+		t.Fatalf("Revive called %d times after the instance went unreachable, want 2", n)
+	}
+
+	// NOTHING THE BRIDGE DID ON ITS OWN REACHED THE CLIENT: one initialize reply
+	// (the client's), and the relay is still alive.
+	if n := strings.Count(h.out.String(), `"id":1`); n != 1 {
+		t.Errorf("the client saw %d initialize replies, want 1: %q", n, h.out.String())
+	}
+	if stderr := h.errOut.String(); !strings.Contains(stderr, "re-established") {
+		t.Errorf("stderr does not say the session was re-established: %q", stderr)
+	}
+}
+
+// THE LAUNCHER REFUSING TO BRING IT BACK IS TERMINAL, exactly as before Revive
+// existed: a bridge that kept retrying an endpoint nothing will repair would hang a
+// client that is owed an answer.
+func TestAFailedReviveIsTerminal(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	baseURL := ts.URL
+	ts.Close()
+
+	h := startBridge(t, Config{
+		URL:    baseURL + "/stream",
+		Revive: func(context.Context) error { return errors.New("no instance to bring back") },
+	})
+	h.send(initMessage)
+	if resp := h.waitFor(5*time.Second, hasID(1)); resp["error"] == nil {
+		t.Fatalf("no JSON-RPC error for the failed request: %v", resp)
+	}
+	if err := h.waitDead(5 * time.Second); err == nil {
+		t.Fatal("Run returned nil although the revive failed")
 	}
 }

@@ -475,7 +475,11 @@ func (s *Server) Start() error {
 		// probe itself: the probe falls back to the public /api.md fingerprint when
 		// /api/daemon is rejected, and that fallback must be exempt too.
 		watcher := daemon.NewIdleWatcher(timeout, func() { s.Close("idle timeout") })
-		watcher.Exempt = daemon.IsProbe
+		watcher.SetExempt(daemon.IsProbe)
+		// A REGISTERED MCP CLIENT IS PRESENCE: an idle countdown that only counts
+		// in-flight requests exits under a client that is between two calls (a
+		// streamable client with no GET stream open looks exactly like nobody).
+		watcher.SetBusy(func() bool { return len(s.mcp.Connections()) > 0 })
 		s.httpSrv.Handler = watcher.Track(s.httpSrv.Handler)
 		slog.Info("daemon instance active", "pid", os.Getpid(), "idle_timeout", timeout)
 	}

@@ -27,7 +27,22 @@ type IdleWatcher struct {
 	// the instance alive. The predicate is daemon.IsProbe, which matches the
 	// probe's whole request set — the daemon route and the /api.md fingerprint
 	// it falls back to — not just a path.
-	Exempt func(*http.Request) bool
+	//
+	// SET WITH SetExempt, NOT BY ASSIGNMENT: the countdown is already running when
+	// the caller sets it, so a plain field is a write the timer goroutine never
+	// sees. Exempt and Busy were both plain fields, and TestIdleWatcherHolds-
+	// WhileABusyClientIsAttached was the first to set one while the timer was
+	// firing — reported as a data race on the field, not on the behaviour.
+	exempt atomic.Pointer[func(*http.Request) bool]
+
+	// Busy, when set, is the second kind of presence: attached but between
+	// requests. The in-flight count only sees requests in progress, so a client
+	// that holds a session and no open stream — a streamable MCP client between
+	// two calls — looked idle, and the instance exited under it. Asked when the
+	// countdown expires; a true answer re-arms the timer instead of firing. It
+	// is asked outside the state swap (the caller reads another package's
+	// registry), so it must be quick and non-blocking.
+	busy atomic.Pointer[func() bool]
 
 	// THE FOUR FIELDS ARE ONE VALUE, published atomically. inFlight, the timer, the
 	// generation and fired only ever change together — arming is "stop the old timer,
@@ -108,12 +123,45 @@ func NewIdleWatcher(timeout time.Duration, fire func()) *IdleWatcher {
 	return w
 }
 
+// SetExempt installs the predicate that marks requests served without counting as
+// activity. Safe to call at any time: the countdown may already be running.
+func (w *IdleWatcher) SetExempt(fn func(*http.Request) bool) {
+	if fn == nil {
+		w.exempt.Store(nil)
+		return
+	}
+	w.exempt.Store(&fn)
+}
+
+// SetBusy installs the presence predicate asked when the countdown expires.
+func (w *IdleWatcher) SetBusy(fn func() bool) {
+	if fn == nil {
+		w.busy.Store(nil)
+		return
+	}
+	w.busy.Store(&fn)
+}
+
+func (w *IdleWatcher) exempts(r *http.Request) bool {
+	if p := w.exempt.Load(); p != nil {
+		return (*p)(r)
+	}
+	return false
+}
+
+func (w *IdleWatcher) isBusy() bool {
+	if p := w.busy.Load(); p != nil {
+		return (*p)()
+	}
+	return false
+}
+
 // Track wraps next with the in-flight count. Wrap the outermost handler so no
 // request path bypasses the count; requests the Exempt predicate claims are
 // passed through uncounted.
 func (w *IdleWatcher) Track(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if w.Exempt != nil && w.Exempt(r) {
+		if w.exempts(r) {
 			next.ServeHTTP(rw, r)
 			return
 		}
@@ -148,12 +196,22 @@ func (w *IdleWatcher) leave() {
 }
 
 func (w *IdleWatcher) expire(gen uint64) {
+	// ASKED BEFORE THE SWAP: Busy reads another package's registry, and the swap is
+	// a compare-and-swap retry loop that must hold memory operations only.
+	busy := w.isBusy()
 	st := w.swap(func(st *idleState) *time.Timer {
 		// A SPENT TIMER IS RECOGNISED, NOT ASSERTED: the generation it was created
 		// with no longer matches, or activity arrived, or it already fired. Reporting
 		// that by leaving the state untouched is what makes the retry loop safe.
 		if st.fired || st.inFlight != 0 || gen != st.gen {
 			return nil
+		}
+		if busy {
+			// ATTACHED BUT QUIET IS NOT IDLE: the window starts over.
+			st.gen++
+			t := time.AfterFunc(w.timeout, func() { w.expire(st.gen) })
+			st.timer = t
+			return t
 		}
 		st.timer = nil
 		st.fired = true

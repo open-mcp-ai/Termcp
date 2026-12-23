@@ -30,19 +30,20 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if ensureDaemon {
-		// The two launcher actions differ in lifecycle: the stdio action's
-		// instance belongs to the bridge session and gets the default countdown
-		// (the bridge keeps it alive while attached), while a `daemon start`
-		// instance is meant to run until stopped — or until an explicit
-		// --idle-timeout says otherwise.
-		spawnIdle := idleTimeoutArg
-		if spawnIdle == "" {
-			spawnIdle = "0"
-			if stdio {
-				spawnIdle = daemon.DefaultIdleTimeout.String()
-			}
+	// The two launcher actions differ in lifecycle: the stdio action's instance
+	// belongs to the bridge session and gets the default countdown (the bridge keeps
+	// it alive while attached), while a `daemon start` instance is meant to run until
+	// stopped — or until an explicit --idle-timeout says otherwise. Computed once: a
+	// revival gives the replacement the same life as the instance it replaces.
+	spawnIdle := idleTimeoutArg
+	if spawnIdle == "" {
+		spawnIdle = "0"
+		if stdio {
+			spawnIdle = daemon.DefaultIdleTimeout.String()
 		}
+	}
+
+	if ensureDaemon {
 		res, err := daemon.Ensure(ctx, cfg, spawnIdle)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -106,7 +107,7 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 				keepAlive = keepAliveFor(rep.Info.IdleTimeout())
 			}
 		}
-		if err := stdioBridge(ctx, cfg, target, keepAlive, namespace); err != nil && !errors.Is(err, context.Canceled) {
+		if err := stdioBridge(ctx, cfg, target, keepAlive, namespace, ensureRevive(cfg, ensureDaemon, target, spawnIdle)); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(os.Stderr, "stdio bridge: %v\n", err)
 			os.Exit(1)
 		}
@@ -122,7 +123,27 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 // than two callers of the same global view. An invalid name is refused here, at
 // startup, rather than left for the instance to reject one request at a time — a
 // bridge that fails on its first call is much harder to diagnose than a flag.
-func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, keepAlive time.Duration, namespace string) error {
+// ensureRevive is the bridge's way back to an instance this process owns: nil when
+// this invocation started nothing (a standalone `termcp stdio` bridges an endpoint
+// somebody else runs, and respawning it would be a second instance or a surprise),
+// otherwise the Ensure that brings the same instance back with the same countdown.
+func ensureRevive(cfg *config.Config, ensureDaemon bool, target bridgeTarget, spawnIdle string) func(context.Context) error {
+	if !ensureDaemon || !targetOnLocalInstance(cfg, target.URL) {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		res, err := daemon.Ensure(ctx, cfg, spawnIdle)
+		if err != nil {
+			return err
+		}
+		if res.Spawned {
+			fmt.Fprintf(os.Stderr, "daemon: instance was gone; started a new one (pid %d)\n", res.Info.PID)
+		}
+		return nil
+	}
+}
+
+func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, keepAlive time.Duration, namespace string, revive func(context.Context) error) error {
 	nsName := strings.TrimSpace(namespace)
 	if err := ns.ValidCallerName(nsName); err != nil {
 		return fmt.Errorf("--namespace: %w", err)
@@ -137,6 +158,7 @@ func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, k
 		Token:     daemon.Credential(cfg),
 		Headers:   headers,
 		KeepAlive: keepAlive,
+		Revive:    revive,
 		In:        os.Stdin,
 		Out:       os.Stdout,
 		Err:       os.Stderr,

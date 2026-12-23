@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -176,7 +177,7 @@ func TestIdleWatcherConstructionArmsUnderLock(t *testing.T) {
 func TestIdleWatcherExemptRequestsDoNotFeedCountdown(t *testing.T) {
 	fired := make(chan struct{})
 	w := NewIdleWatcher(200*time.Millisecond, func() { close(fired) })
-	w.Exempt = func(r *http.Request) bool { return r.URL.Path == "/api/daemon" }
+	w.SetExempt(func(r *http.Request) bool { return r.URL.Path == "/api/daemon" })
 	ts := httptest.NewServer(w.Track(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {})))
 	t.Cleanup(ts.Close)
 
@@ -203,7 +204,7 @@ func TestIdleWatcherExemptRequestsDoNotFeedCountdown(t *testing.T) {
 func TestIdleWatcherProbeRequestsDoNotFeedCountdown(t *testing.T) {
 	fired := make(chan struct{})
 	w := NewIdleWatcher(200*time.Millisecond, func() { close(fired) })
-	w.Exempt = func(r *http.Request) bool { return IsProbe(r, "/status") }
+	w.SetExempt(func(r *http.Request) bool { return IsProbe(r, "/status") })
 	ts := httptest.NewServer(w.Track(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" && r.Header.Get("Authorization") == "" {
 			rw.WriteHeader(http.StatusUnauthorized) // what a guarded instance answers
@@ -272,5 +273,52 @@ func TestIdleWatcherStillFiresAfterOverlappingRequests(t *testing.T) {
 			t.Fatalf("round %d: watcher never fired after traffic stopped - countdown left disarmed",
 				round)
 		}
+	}
+}
+
+// A CLIENT THAT IS ATTACHED BUT QUIET IS PRESENCE. The in-flight count alone saw a
+// streamable MCP client between calls as silence — its GET stream is not always
+// open — and the instance exited under it (the idle-timeout shutdown that left the
+// stdio bridge relaying into a closed connection). Busy is asked when the countdown
+// expires; true means re-arm, not fire.
+func TestIdleWatcherHoldsWhileABusyClientIsAttached(t *testing.T) {
+	fired := make(chan struct{})
+	w := NewIdleWatcher(30*time.Millisecond, func() { close(fired) })
+	var busy atomic.Bool
+	busy.Store(true)
+	w.SetBusy(busy.Load)
+	ts := httptest.NewServer(w.Track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+	t.Cleanup(ts.Close)
+
+	// THE RE-ARM IS THE STATE, not a sleep: gen moves only when expire() ran and
+	// declined to fire.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st := w.state.Load()
+		if st != nil && st.gen > 1 {
+			if st.fired {
+				t.Fatal("countdown fired while a client was attached")
+			}
+			if st.timer == nil {
+				t.Fatal("the countdown re-armed nothing after declining to fire")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the countdown never expired once, so Busy was never asked")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-fired:
+		t.Fatal("countdown fired while a client was attached")
+	default:
+	}
+
+	busy.Store(false)
+	select {
+	case <-fired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("countdown never fired after the client detached")
 	}
 }
