@@ -72,9 +72,18 @@ const (
 	CodeFileNotFound      = "file_not_found"
 	CodeSSHConfigNotFound = "ssh_config_not_found"
 	CodeRuleNotFound      = "rule_not_found"
-	CodeConflict          = "conflict"
-	CodeNotConfigured     = "not_configured"
-	CodeConnectionFailed  = "connection_failed"
+	// CodeExtensionNotFound is a stored extension name that has no document. It used to
+	// answer rule_not_found, which names a capability rule and told a caller branching on
+	// Error-Code nothing about which collection was searched; the Web UI has always
+	// spelled this one extension_not_found (dogfood round 19).
+	CodeExtensionNotFound = "extension_not_found"
+	// CodeTaskNotFound is a task id with no receipt. It answered invalid_argument,
+	// which is a 400 code on a 404 and named nothing about which collection was
+	// searched (dogfood round 20).
+	CodeTaskNotFound     = "task_not_found"
+	CodeConflict         = "conflict"
+	CodeNotConfigured    = "not_configured"
+	CodeConnectionFailed = "connection_failed"
 	// CodeHostLocked is a saved profile that exists and cannot be opened until a person
 	// activates its key. It is not operation_failed (nothing broke, and a retry is the
 	// wrong move) and not forbidden (the caller's template may allow everything): it is

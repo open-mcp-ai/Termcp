@@ -134,7 +134,7 @@ func (s *Server) extStdioToolCall(ctx context.Context, stmt directive.Statement,
 		// content items, the isError flag and any structuredContent are still there.
 		return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: reply}
 	}
-	return extToolReply(stmt, reply, win, handle)
+	return s.extToolReply(ctx, stmt, reply, win, handle, s.channelStateKey(cs.ID))
 }
 
 // extStdioToolList answers `get <extension stdio channel> tools [<name>]`.
@@ -269,7 +269,7 @@ func (s *Server) extStdioHandshake(ctx context.Context, shellID string) error {
 // THE ENVELOPE IS NOISE HERE, the same way it is for an HTTP peer: a caller that asked
 // for a tool's text should not have to walk {"result":{"content":[…],"isError":false}}
 // itself, in a shell, with no JSON parser.
-func extToolReply(stmt directive.Statement, reply string, win termArgs, handle string) envelope.Slot {
+func (s *Server) extToolReply(ctx context.Context, stmt directive.Statement, reply string, win termArgs, handle, key string) envelope.Slot {
 	body, media, isError, ok := unpackToolResult(reply, "the channel: `read "+handle+" --frame`")
 	if !ok {
 		// A SHAPE THIS DOES NOT RECOGNISE IS SHOWN AS IT ARRIVED. That covers the peer's
@@ -297,12 +297,17 @@ func extToolReply(stmt directive.Statement, reply string, win termArgs, handle s
 		inlineLimit = defaultBytesLimit
 	}
 	if len(body) > inlineLimit {
-		// The frame is still in the channel, so the pointer is the channel itself rather
-		// than a frame number this surface does not keep.
+		// THE FRAME THE RECEIPT POINTS AT IS PARKED BEFORE IT IS PROMISED (issue #407).
+		// The wait that produced this reply consumed the frame — its cursor has moved
+		// past it — so `read <handle> --frame` used to answer with somebody else's frame
+		// and then 204: the receipt named a reader that could never find these bytes.
+		// Parking it on the channel's queue is what makes the sentence true.
+		s.parkFrame(ctx, key, envelope.Slot{Code: 200,
+			Headers: map[string]string{"Path": stmt.Path}, Body: reply})
 		return envelope.Slot{Code: 200, Headers: map[string]string{
 			"Path": stmt.Path, "Decoded-Bytes": fmt.Sprint(len(body)),
 		}, Body: fmt.Sprintf("the tool's text is %d bytes, over the %d-byte window this reply may carry.\n"+
-			"The frame is on the channel: `read %s --frame` hands it out whole, and `--json` returns the envelope.",
+			"The frame is parked on the channel: `read %s --frame` hands it out whole, and `--json` returns the envelope.",
 			len(body), inlineLimit, handle)}
 	}
 	return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: body, Media: media}

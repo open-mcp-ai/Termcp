@@ -39,7 +39,7 @@ var flagSummaries = map[string]map[string]string{
 		"dynamic":     "create a local SOCKS5 listener on loopback",
 		"target":      "CDP: attach to the tab with this target ID on the named connection",
 		"channel":     "open ext: start this declared channel of the template instead of the default one",
-		"all":         "open ext: return the full template instead of the short description",
+		"all":         "open ext: return the whole reference instead of the short description — after the extension name (`open ext <name> --all`); not the template: that is get ext <name> --template",
 	},
 	"read": {
 		"from-line":  "start at a complete line; returned lines keep their real numbers",
@@ -48,21 +48,21 @@ var flagSummaries = map[string]map[string]string{
 		"grep":       "filter BEFORE the window; each match keeps its real line number",
 		"grep-limit": "cap matches (default 200, range 1-5000 for file searches)",
 		"until": "wait for this regex or preset instead of returning at once. " +
-			"`exit` reads the shell's own OSC 133 marker (bash/zsh/fish with shell integration; PowerShell does not send it). " +
+			"`exit` reads the shell's own OSC 133 completion marker, which a shell emits only with integration — `help run` lists the emitters and what a shell without one does. " +
 			"`prompt` is a guess about a shape — line endings on $ # > % ❯ ➜ λ, powerline separators or box drawing, " +
 			"optional colour reset — so a theme outside that set never matches and the call spends its whole window: " +
 			"pass your own regex when the preset misses",
 		"screen":   "the screen, not the log: rows as displayed, plus Cursor and Alt-Screen (valueless)",
 		"top":      "with --screen: the first row of the page, in the model's row numbering",
 		"rows":     "with --screen --top: how many rows the page holds (default: the screen height)",
-		"stream":   "o = stdout only, e = stderr only; default is both, and the other is reported as omitted",
+		"stream":   "which bytes: o = stdout only, e = stderr only, all = both (the default), and the other is reported as omitted",
 		"encoding": "the charset of these bytes; without it a non-UTF-8 window is refused rather than guessed",
 		"raw":      "the bytes as they arrived: no ANSI stripping on a window, no escape-decoding on --at, no \\n escaping on a file read (valueless)",
 		"lines":    "on a file read: number each line from the file's own first line (valueless)",
 		"frame":    "read one JSON-RPC frame; advances only when the frame was complete (valueless)",
 		"since":    "on a peer: the frame history after N — does not consume",
 		"at":       "page inside one frame, named by its number",
-		"offset":   "where to start: a file read's bytes, or the frame named by --at",
+		"offset":   "where to start: a channel's byte position (the same as --cursor), a file read's bytes, or the frame named by --at",
 		"bytes":    "how many bytes this call reads: the frame paged by --at (4 KB default), a file read, or a pipe source",
 		"reader":   "registered reader id to consume from; keeps its own cursor independent of the default reader",
 		"mode":     "on a file read: text (default), hex for bytes, or file to download to --local-path",
@@ -94,9 +94,10 @@ var flagSummaries = map[string]map[string]string{
 	// with their `read` and `create` meanings ("pipe (a program), pty (a terminal)" and
 	// "`create <session> file`: link"), describing a verb this one is not.
 	"write": {
-		"verify":    "read the bytes back and compare their sha256 to what was written",
-		"data":      "the bytes to write; escaped, or @<local file> to read them from disk",
-		"mode":      "how --data is decoded: text (default), hex, or base64",
+		"verify": "read the bytes back and compare their sha256 to what was written",
+		"data":   "the bytes to write; escapes decode by --mode, and a pipeline supplies them too",
+		"mode": "how --data is decoded: text (default), hex (hex pairs, an optional hex: prefix " +
+			"trimmed), or raw",
 		"offset":    "where in the file to start writing",
 		"length":    "how many bytes to write from --data",
 		"size":      "with --op truncate: the size to cut the file to",
@@ -107,8 +108,10 @@ var flagSummaries = map[string]map[string]string{
 		"op":        "what to do instead of writing bytes: chmod, chown, chtimes, truncate, statvfs or replace",
 		"old-text":  "with --op replace: the text to find; must match EXACTLY once, or nothing is written",
 		"new-text":  "with --op replace: what --old-text becomes; an empty value deletes the match",
-		"recursive": "with --data @dir: write a whole directory tree, up to the declared caps",
-		"dry-run":   "answer what the call would do, and do nothing (valueless)",
+		"recursive": "with --data holding a JSON object of path to content: write a whole directory tree, up to the declared caps",
+		"dry-run": "with --recursive: answer what the batch would write and write nothing. " +
+			"A single-file write refuses it, since it has nothing to preview — the `term` tool's " +
+			"`dry_run: true` argument checks the line instead",
 		"local-path": "REFUSED here by name: bytes going IN come from --data or a pipeline. " +
 			"It is `read --mode file`'s flag, and calling it an unknown flag would send a " +
 			"caller looking for a typo instead of at the rule",
@@ -178,7 +181,7 @@ var sharedFlagSummaries = map[string]string{
 	"new-text": "edit ext: what --old-text becomes; an empty value deletes the match",
 	// the file shapes
 	"op":        "`create <session> file`: link, and nothing else (mkdir is the default action)",
-	"link-path": "create <session> file --op link: the link being made",
+	"link-path": "declared and REFUSED: the path you type IS the link (`--target` is what it points at)",
 }
 
 // HasSummaries reports whether a verb has a summary table at all, which is the
@@ -203,7 +206,7 @@ var summaryExamples = map[string]string{
 	"open":    "open a1f3 --pty --argv bash                   # a second channel on a session",
 	"connect": "connect internal --name build                 # a session, then `ls` shows it",
 	"close":   "close a1f3:1                                  # one channel; the session stays",
-	"write":   `write a1f3:1 file app.log --data "line\n"     # append bytes to a file`,
+	"write":   `write a1f3:1 file app.log --data "line\n"     # overwrite the file from byte 0`,
 	"get":     "get a1f3:1 file app.log                          # its stat, not its bytes; `read` is the windowed one",
 	"ls":      "ls                                           # everything this instance holds",
 	// THE REST OF THE VOCABULARY, because an error is exactly where a caller who does not

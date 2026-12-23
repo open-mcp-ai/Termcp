@@ -81,7 +81,7 @@ func MediaBytes(media []Media) int {
 func InvalidArgument(body string) Slot {
 	return Slot{
 		Code:    400,
-		Headers: map[string]string{"Error-Code": "invalid_argument"},
+		Headers: map[string]string{"Error-Code": "invalid_argument", "Idempotent": "no"},
 		Body:    body,
 	}
 }

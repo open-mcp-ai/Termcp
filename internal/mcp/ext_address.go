@@ -70,7 +70,7 @@ func (s *Server) resolveExtAddress(ctx context.Context, stmt directive.Statement
 	ext, err := s.extensions.Store().Load(name)
 	if err != nil {
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": CodeRuleNotFound,
+			"Path": stmt.Path, "Error-Code": CodeExtensionNotFound,
 		}, Body: "no extension named " + name + ". `ls ext` lists the ones this instance has " +
 			"(including the disabled ones, which say so); `ls ext --all` adds the details."}
 		return stmt, &slot

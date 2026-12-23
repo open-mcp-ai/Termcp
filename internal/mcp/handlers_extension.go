@@ -20,9 +20,10 @@ import (
 // surface is a decision about what an agent may do, not about what the
 // reconciler can do.
 //
-// restart is retry's other name, and the one a caller looks for: the action rebuilds
-// a session, which is what "restart" means and what "retry" only implies. Both are
-// accepted so neither entrance has to know which word the other one chose.
+// restart is NOT retry, and the difference is the channel (issue #406). A retry probes
+// and reuses a channel that still answers (#322), which is right for "is it up" and
+// useless for "it answers, and what it answers is wrong". restart takes the channel
+// away first and builds the process again from the document.
 var extensionActions = []string{"list", "get", "use", "release", "create", "update", "set", "delete", "retry", "restart", "apply"}
 
 // handleExtensionOps is the whole extension surface in one tool, after the
@@ -53,8 +54,10 @@ func (s *Server) handleExtensionOps(ctx context.Context, request mcp.CallToolReq
 		return s.handleExtensionSet(ctx, request)
 	case "delete":
 		return s.handleExtensionDelete(ctx, request)
-	case "retry", "restart":
+	case "retry":
 		return s.handleExtensionRetry(ctx, request)
+	case "restart":
+		return s.handleExtensionRestart(ctx, request)
 	case "apply":
 		return s.handleExtensionApply(ctx, request)
 	default:
@@ -130,7 +133,7 @@ func (s *Server) handleExtensionGet(ctx context.Context, request mcp.CallToolReq
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, extensions.ErrNotFound) {
 			return toolError(CodeInvalidArgument, "extension %q exists but does not load: %s", name, err), nil
 		}
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	// THE DOCUMENT ITSELF, WHEN ASKED FOR. config.toml is not a dump of the struct: it
 	// carries comments and keys this build does not model, and an author who keeps
@@ -238,7 +241,7 @@ func (s *Server) handleExtensionUpdate(ctx context.Context, request mcp.CallTool
 				"extension %q is installed but still needs %s: send action=set with values, or action=update with a template",
 				name, strings.Join(missing, ", ")), nil
 		}
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	before := extensions.DocMap(ext)
 	if err := extensions.ApplyArgs(ext, args, true); err != nil {
@@ -400,7 +403,7 @@ func (s *Server) handleExtensionDelete(ctx context.Context, request mcp.CallTool
 		return toolError(CodeInvalidArgument, "%s", "name is required"), nil
 	}
 	if _, err := s.extensions.Store().Load(name); err != nil {
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	if err := s.extensions.Store().Delete(name); err != nil {
 		return toolError(CodeOperationFailed, "deleting extension %q: %s", name, err), nil
@@ -424,7 +427,7 @@ func (s *Server) handleExtensionUse(ctx context.Context, request mcp.CallToolReq
 	}
 	ext, err := s.extensions.Store().Load(name)
 	if err != nil {
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	// The wait is a bound on the caller's patience, not on the dial: a host that is
 	// slow to answer returns `probing` with what the caller should poll, rather
@@ -489,9 +492,26 @@ func (s *Server) handleExtensionRelease(ctx context.Context, request mcp.CallToo
 	shellID := strings.TrimSpace(getString(args, "shell_id", ""))
 	released, err := s.extensions.ReleaseTarget(name, target, shellID)
 	if err != nil {
-		return toolError(CodeRuleNotFound, "releasing extension %q: %s", name, err), nil
+		// A NAME THE STORE DOES NOT HAVE ANSWERS LIKE EVERY OTHER DOOR: the bare
+		// "extension \"x\" not found". Wrapping it in "releasing extension \"x\":"
+		// printed the word twice — "releasing extension \"x\": extension \"x\" extension
+		// not found" — which is the sentence a dogfood reader read back (#406).
+		if errors.Is(err, extensions.ErrNotFound) {
+			return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
+		}
+		return toolError(CodeExtensionNotFound, "releasing extension %q: %s", name, err), nil
 	}
 	if released == 0 {
+		// A RESIDENT EXTENSION HAS NO INSTANCE A CALLER HOLDS, and "has no instance to
+		// release" was the sentence that hid it (#406): the row said available and named
+		// a handle this verb could not touch. Naming the verb that DOES drop it turns a
+		// dead end into a next step.
+		if st, ok := s.extensions.Status(name); ok && st.ShellID != "" && !st.Lazy {
+			return toolError(CodeConflict,
+				"extension %q has no instance to release: %s is the channel the reconciler runs it on, "+
+					"not one a caller holds. `restart ext %s` drops it and builds the process again.",
+				name, st.ShellID, name), nil
+		}
 		return toolError(CodeConflict,
 			"extension %q has no instance to release%s", name,
 			" (it was already idle, or another caller's silence closed it)"), nil
@@ -518,7 +538,7 @@ func (s *Server) handleExtensionRetry(ctx context.Context, request mcp.CallToolR
 		return toolError(CodeInvalidArgument, "%s", "name is required"), nil
 	}
 	if _, err := s.extensions.Store().Load(name); err != nil {
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	// A DOCUMENT THAT MOVED WITHOUT THE STORE IS RE-READ HERE, because this is the only
 	// door a file-write caller has. `write <session> file ext:<name>/config.toml`, an
@@ -537,6 +557,55 @@ func (s *Server) handleExtensionRetry(ctx context.Context, request mcp.CallToolR
 		return toolError(CodeOperationFailed, "retrying extension %q: %s", name, err), nil
 	}
 	return successResult(), nil
+}
+
+// handleExtensionRestart drops what an extension is running and builds it again
+// from the document (issue #406).
+//
+// THE ANSWER IS THE EXTENSION AS IT IS NOW, not a bare success: the old handle went
+// with the channel it named, so the new one has to be in the reply. "Restarted"
+// without a handle leaves the caller reaching for the one that is gone.
+func (s *Server) handleExtensionRestart(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := request.GetArguments()
+	name := strings.TrimSpace(getString(args, "name", ""))
+	if name == "" {
+		return toolError(CodeInvalidArgument, "%s", "name is required"), nil
+	}
+	ext, err := s.extensions.Store().Load(name)
+	if err != nil {
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
+	}
+	// A RESTART IS A STATEMENT ABOUT THE DOCUMENT, so a copy that moved without the store
+	// is re-read here for the same reason retry re-reads it: the process is about to be
+	// built, and building it from a stale fingerprint would reproduce the wrong one.
+	if st, ok := s.extensions.Status(name); ok && st.PendingChange {
+		s.extensions.Sync(ctx, name)
+	}
+	target := strings.TrimSpace(getString(args, "target", ""))
+	st, err := s.extensions.RestartTarget(name, target, extensionUseBudget)
+	if err != nil {
+		if errors.Is(err, extensions.ErrDisabled) {
+			return toolError(CodeConflict, "%s (%s)", err.Error(), name), nil
+		}
+		return toolError(CodeOperationFailed, "restarting extension %q: %s", name, err), nil
+	}
+	// THE PEER THAT NAMED THE OLD CHANNEL GOES WITH IT: a mounted endpoint speaks to the
+	// process that was just replaced, so the next call dials the new one rather than a
+	// corpse a tunnel still points at.
+	s.releaseExtPeers(name, "")
+	entry := extensionConfigMap(ext)
+	if target != "" {
+		entry["target"] = target
+	}
+	s.extensionRuntimeFields(entry, st, true)
+	if st.Status == extensions.StatusIdle {
+		entry["status"] = extensions.StatusAvailable
+	}
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return toolError(CodeInternalError, "encoding extension: %s", err), nil
+	}
+	return mcp.NewToolResultText(string(b)), nil
 }
 
 // handleExtensionApply makes what is running match what is on disk.
@@ -559,14 +628,14 @@ func (s *Server) handleExtensionApply(ctx context.Context, request mcp.CallToolR
 		return s.applyEveryExtension(ctx)
 	}
 	if _, err := s.extensions.Store().Load(name); err != nil {
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	// WHAT IT DID, FROM THE WALK ITSELF. Asking the status first would answer about the
 	// document alone, and miss the case the directory fingerprint is there for: a script
 	// replaced in place, where no document moved and the extension still has to restart.
 	rebuilt, err := s.extensions.ApplyOne(ctx, name)
 	if err != nil {
-		return toolError(CodeRuleNotFound, "extension %q not found", name), nil
+		return toolError(CodeExtensionNotFound, "extension %q not found", name), nil
 	}
 	if err := s.extensions.RetryTarget(name, strings.TrimSpace(getString(request.GetArguments(), "target", ""))); err != nil {
 		return toolError(CodeOperationFailed, "applying extension %q: %s", name, err), nil
@@ -826,6 +895,16 @@ func (s *Server) extensionRuntimeFields(entry map[string]any, st extensions.Stat
 			"if the change is real. (`edit ext " + name + " --old-text` makes the change and the " +
 			"notification in one call, so it never lands here.)"
 	}
+	if st.Stopped {
+		// A STOP IS A PERSON'S ASK, AND IT IS OTHERWISE INVISIBLE: the row's status is
+		// `idle`, the same word one nobody has asked for shows, so a caller could not
+		// tell whether `apply ext <name>` would be retrying a human's decision or just
+		// starting a lazy extension (dogfood round 33).
+		entry["stopped"] = true
+		entry["next"] = "a person pressed Stop on this extension: status stays idle until someone asks " +
+			"for it again. `apply ext " + name + "` or `restart ext " + name + "` clears the stop and starts it; " +
+			"`apply ext` with no name does not."
+	}
 	if st.Lazy {
 		// HOW LONG IT HAS BEEN IDLE, AND HOW LONG IT HAS LEFT. Both are facts the
 		// caller cannot derive: the clock starts at the last ask, which may have been
@@ -908,7 +987,13 @@ func retryIn(nextRetryMs int64) string {
 		// single-tool build does not expose (`tools/list` answers `term` alone), so a
 		// caller that followed the instruction had nothing to pass it to. The DSL
 		// spelling is the one that works from the tool a caller actually has.
-		return "none scheduled; `apply ext <name>` retries it by hand"
+		//
+		// BOTH LINES ARE OFFERED BECAUSE THEY ANSWER DIFFERENT QUESTIONS (#406): a retry
+		// probes the channel it has, and a restart drops that channel and builds the
+		// process again. Naming only retry left an extension that answers wrongly with
+		// no way forward — the probe kept reusing the channel that was the problem.
+		return "none scheduled; `apply ext <name>` retries it by hand and `restart ext <name>` " +
+			"drops its channel and rebuilds it"
 	}
 	if d := time.Until(time.UnixMilli(nextRetryMs)); d > 0 {
 		return "in " + d.Round(time.Second).String()

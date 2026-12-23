@@ -174,7 +174,7 @@ var termArgDecls = []termArgDecl{
 		Name:    "timeout",
 		Kind:    argNumber,
 		Desc:    fmt.Sprintf("Wait bound in seconds (0 = don't wait). Default %d.", defaultTimeoutSeconds),
-		DocNote: fmt.Sprintf("Seconds to look (default %d; a pipe returns as soon as its process exits). %d is the wait to stay under, not a wall: a longer window is allowed, and the reply says how long it waited. An upper bound on waiting, not a completion wait", defaultTimeoutSeconds, maxWaitSeconds),
+		DocNote: fmt.Sprintf("Seconds to look (default %d; a pipe returns when its process exits, or when its output goes still after this call's bytes — a tenth of a second). %d is the wait to stay under, not a wall: a longer window is allowed, and the reply says how long it waited. An upper bound on waiting, not a completion wait", defaultTimeoutSeconds, maxWaitSeconds),
 		Def:     defaultTimeoutSeconds,
 		DefText: strconv.Itoa(defaultTimeoutSeconds),
 		Min:     0,

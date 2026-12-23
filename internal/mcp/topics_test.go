@@ -64,10 +64,10 @@ func TestHelpPracticeLeadsWithWhatWorks(t *testing.T) {
 	}
 	// The shapes that work, each as the spelling a caller can copy.
 	for _, want := range []string{
-		`"run": "df -h"`,         // the one-line shortcut
-		"args:",                  // the reference/value split
-		"get a1f3:1 mcp:1 tools", // look up a name before using it
-		"read <session>:<n>",     // an unfinished reply is readable
+		`"run": "df -h"`,       // the one-line shortcut
+		"args:",                // the reference/value split
+		"get a1f3 mcp:1 tools", // look up a name before using it (the SESSION, not :1)
+		"read <session>:<n>",   // an unfinished reply is readable
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("help practice does not show the working shape %q:\n%s", want, plain)
@@ -304,7 +304,7 @@ func TestTheUIPageTeachesAPersonInTheirOwnWords(t *testing.T) {
 		"TEACHING A PERSON",
 		"Hosts — click it, then Add Host",
 		"REVIEW IS THEIR SWITCH",
-		"FOUR THINGS ONLY THEY CAN DO",
+		"THINGS ONLY THEY CAN DO",
 		// The keyboard-interactive row, because the person's own window is where the
 		// question is answered and the agent has to be able to say so.
 		"answer a one-time code",

@@ -500,6 +500,17 @@ func capGeneratedCounted(body string, win termArgs) (capped string, code, cut, t
 // with no value was also discarded, so a fumbled flag looked identical to a
 // forgotten one.
 
+// hasOpFlag reports whether the verb itself declares the named flag. `ls --all` and
+// `help ls --all` spell the same word, differently.
+func hasOpFlag(op directive.Op, name string) bool {
+	for _, f := range op.FlagNames() {
+		if f == name {
+			return true
+		}
+	}
+	return false
+}
+
 func flagList(op directive.Op) string {
 	if len(op.Flags) == 0 {
 		return ""

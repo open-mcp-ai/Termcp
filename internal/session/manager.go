@@ -790,6 +790,19 @@ func (m *Manager) RestoreDeadIDs() (map[string]bool, error) {
 			}
 			changed = true
 		}
+		// A RETAINED CHANNEL CANNOT BE RUNNING EITHER (dogfood round 21): the
+		// session was corrected to exited above while its shells kept the status
+		// they had in the manifest, so `ls` printed `41b8…:1 running` for a
+		// channel whose session was exited, `get` printed both `status: running`
+		// and "this channel has ENDED", and an empty `read` reported "still
+		// alive, nothing new" instead of Status: exited. Nothing here runs: a
+		// restored manifest holds no process at all.
+		for i := range meta.Shells {
+			if meta.Shells[i].Status == api.SessionRunning || meta.Shells[i].Status == api.SessionAwaitingAuth {
+				meta.Shells[i].Status = api.SessionExited
+				changed = true
+			}
+		}
 		s := &Session{Session: meta, scope: newResourceScope(), incompleteShells: incomplete[meta.ID]}
 		// Restored sessions never start a process, but they can still be deleted;
 		// keep the message-manager cleanup on the same cascade as live sessions.

@@ -288,3 +288,59 @@ func TestDryRunMasksSecretsInEveryHeader(t *testing.T) {
 		}
 	}
 }
+
+// TestDryRunRefusesAFlagTheKindDoesNotTake pins the dry-run verdict against what the
+// real call answers. `create ext x --host h` previewed as Verdict: valid-syntax and then
+// the handler refused it (`--host is not an extension flag`), which is the one outcome a
+// preview cannot have: a green light the call does not honour (dogfood round 7).
+func TestDryRunRefusesAFlagTheKindDoesNotTake(t *testing.T) {
+	s := newExtensionTestServer(t)
+	for _, cmd := range []string{"create ext x --host h", "edit ext x --host h"} {
+		got := termText(t, s, map[string]any{"cmd": cmd, "dry_run": true})
+		if !strings.Contains(got, "TERM/1 400") && !strings.Contains(got, "TERM/1 200") {
+			t.Fatalf("%s answered %q", cmd, got)
+		}
+		if strings.Contains(got, "valid-syntax") {
+			t.Errorf("%s previewed as valid-syntax, which the handler refuses:\n%s", cmd, got)
+		}
+		if !strings.Contains(got, "is not an extension flag") {
+			t.Errorf("%s gave up its own answer for the wrong reason:\n%s", cmd, got)
+		}
+	}
+}
+
+// TestDryRunRefusesNotifyOnBesideAPipePin: `connect h | notify --on x "hi"` previewed as
+// Verdict: valid-syntax and the call refused it (dogfood round 9). Both now answer 400.
+func TestDryRunRefusesNotifyOnBesideAPipePin(t *testing.T) {
+	s := newExtensionTestServer(t)
+	cmd := `connect somehost | notify --on abc123 "hi"`
+	got := termText(t, s, map[string]any{"cmd": cmd, "dry_run": true})
+	if strings.Contains(got, "valid-syntax") {
+		t.Errorf("the preview blessed a line the call refuses:\n%s", got)
+	}
+	if !strings.Contains(got, "cannot be combined with a `|`") {
+		t.Errorf("the preview refused for the wrong reason:\n%s", got)
+	}
+	again := termText(t, s, map[string]any{"cmd": cmd})
+	if !strings.Contains(again, "cannot be combined with a `|`") {
+		t.Errorf("the call and the preview no longer agree:\n%s", again)
+	}
+}
+
+// TestADryRunWriteWithoutRecursiveIsRefused: `write s file /x --data HELLO --dry-run`
+// answered 200 AND WROTE THE FILE — the flag whose promise is "nothing happened" made
+// the mutation it was asked to preview (dogfood round 11). Refused by name now.
+func TestADryRunWriteWithoutRecursiveIsRefused(t *testing.T) {
+	s := newExtensionTestServer(t)
+	cmd := `write s1:0 file /tmp/termcp-never-written --data HELLO --dry-run`
+	got := termText(t, s, map[string]any{"cmd": cmd})
+	if !strings.Contains(got, "TERM/1 400") {
+		t.Fatalf("write --dry-run was not refused:\n%s", got)
+	}
+	if !strings.Contains(got, "Nothing was written here") {
+		t.Errorf("the refusal does not say the write did not happen:\n%s", got)
+	}
+	if !strings.Contains(got, "--recursive") {
+		t.Errorf("the refusal does not name the spelling that does preview:\n%s", got)
+	}
+}

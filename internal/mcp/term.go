@@ -34,8 +34,9 @@ const termToolName = "term"
 // bound for a pipe's exit wait. Space stays the scarce axis: a wide window
 // spends context that is never recovered.
 const (
-	// One window for both modes. A pipe returns as soon as its process exits
-	// (early), a pty waits the window out; two seconds is long enough to catch
+	// One window for both modes. A pipe returns when its process exits or when its
+	// output goes still after this call's bytes (pipeQuiet); a pty waits the window
+	// out, ending on its own quiet window; two seconds is long enough to catch
 	// a terminal's late chunks and short enough that a stuck wait is cheap.
 	defaultTimeoutSeconds  = 2
 	defaultBytesLimit      = 8192
@@ -323,7 +324,31 @@ func (s *Server) Term(ctx context.Context, cmd string, args map[string]any) enve
 	// had no way to tell that IT had stopped the work. That is the one fact the caller
 	// already knows and the reply denied.
 	markCancelled(ctx, slots)
+	// THE HEADER THE PROTOCOL PAGE PROMISES ON EVERY FAILURE (dogfood round 21):
+	// `Idempotent: no` rides every failure slot, and it was only being set by the
+	// handler-failure path — a 404 from notFoundSlot or a 400 the parser raised came
+	// back without it, so the page and the replies disagreed. Setting it HERE, at the
+	// one place every slot passes through, keeps the promise true by construction.
+	markNotIdempotent(slots)
 	return envelope.Reply{Slots: slots, StructuredContent: win.StructuredContent, NoText: win.NoText}
+}
+
+// markNotIdempotent puts `Idempotent: no` on every failure slot that lacks it.
+//
+// A success slot carries none (TestTermSuccessIsSilentWithoutLearnMode): the header is
+// a warning about retrying after a failure, not a property of the reply.
+func markNotIdempotent(slots []envelope.Slot) {
+	for i := range slots {
+		if slots[i].Code < 400 {
+			continue
+		}
+		if slots[i].Headers == nil {
+			slots[i].Headers = map[string]string{}
+		}
+		if slots[i].Headers["Idempotent"] == "" {
+			slots[i].Headers["Idempotent"] = "no"
+		}
+	}
 }
 
 // applyAliasHint hangs the `command`→`cmd` teaching on the first slot that has no
@@ -770,7 +795,7 @@ func statusFor(code string) int {
 	case CodeForbidden:
 		return 403
 	case CodeSessionNotFound, CodeShellNotFound, CodeForwardNotFound,
-		CodeSSHConfigNotFound, CodeRuleNotFound, CodeHistoryNotFound,
+		CodeSSHConfigNotFound, CodeRuleNotFound, CodeExtensionNotFound, CodeTaskNotFound, CodeHistoryNotFound,
 		CodeReaderNotRegistered, CodeFileNotFound:
 		return 404
 	case CodeConflict, CodeSessionNotRunning, CodeHostLocked:

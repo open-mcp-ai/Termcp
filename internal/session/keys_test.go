@@ -26,3 +26,19 @@ func TestKeyBytesSendsSpaceAndPages(t *testing.T) {
 		}
 	}
 }
+
+// A single character is a key: the refusal and `help input` have always promised
+// it, and KeyBytes answered "unknown key" (dogfood round 34). Capital stays
+// capital — the case folding is for NAMES.
+func TestASingleCharacterKeyIsSentVerbatim(t *testing.T) {
+	got, err := KeyBytes("A", true, false)
+	if err != nil {
+		t.Fatalf("KeyBytes(\"A\"): %v", err)
+	}
+	if string(got) != "A" {
+		t.Fatalf("KeyBytes(\"A\") = %q, want \"A\"", got)
+	}
+	if _, err := KeyBytes("ab", true, false); err == nil {
+		t.Fatal("two characters is not a key")
+	}
+}

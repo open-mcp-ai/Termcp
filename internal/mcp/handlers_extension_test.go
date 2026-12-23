@@ -291,8 +291,8 @@ func TestExtensionDelete(t *testing.T) {
 	})
 	callExtension(t, s, map[string]any{"action": "delete", "name": "tmp"})
 	out := extensionError(t, s, map[string]any{"action": "get", "name": "tmp"})
-	if out["error_code"] != CodeRuleNotFound {
-		t.Fatalf("want %s, got %v", CodeRuleNotFound, out)
+	if out["error_code"] != CodeExtensionNotFound {
+		t.Fatalf("want %s, got %v", CodeExtensionNotFound, out)
 	}
 }
 

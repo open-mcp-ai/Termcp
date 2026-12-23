@@ -114,3 +114,25 @@ func TestAValuelessFlagSwallowsNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestAPathLikeStrayWordIsNotToldToQuote: `write s file /tmp/p --data x /a` got both
+// the one-path refusal and "Quote a value that contains a space" — and quoting is the one
+// thing nobody meant there (dogfood round 14). A word spelled like a path drops the quote
+// advice; a plain word keeps it.
+func TestAPathLikeStrayWordIsNotToldToQuote(t *testing.T) {
+	_, err := Parse(`write s file /tmp/p --data x /a`)
+	if err == nil {
+		t.Fatal("the stray path was accepted")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "names ONE path") {
+		t.Errorf("the one-path diagnosis is missing:\n%s", msg)
+	}
+	if strings.Contains(msg, "Quote a value that contains a space") {
+		t.Errorf("a word spelled like a path is not part of the value:\n%s", msg)
+	}
+	if _, err := Parse(`write s file /tmp/p --data a b`); err == nil ||
+		!strings.Contains(err.Error(), "Quote a value that contains a space") {
+		t.Errorf("a plain word keeps the quoting advice: %v", err)
+	}
+}

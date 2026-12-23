@@ -100,6 +100,51 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 					"`get "+stmt.Kind+"` already reads every field it holds.\n"+
 					"Example: get ext <name> --template   # the document, which `edit ext <name> --template` accepts back")}
 		}
+		// --all WIDENS ONE NODE AND ONLY ONE (dogfood round 22): `get ext <name> --all` is
+		// that extension's whole reference; every other node `get` answers is already whole,
+		// so the flag parsed and changed nothing — the exact failure `help ls` names ("a verb
+		// with no --all refuses the word") on the one verb that declares it for another node.
+		if stmt.Kind != "ext" && boolFlag(stmt, "all") {
+			return []envelope.Slot{badRequest(stmt,
+				"--all widens one node and only one: `get ext <name> --all` is that extension's whole reference. "+
+					"`get` already answers every field the other nodes hold, so the flag would change nothing.\n"+
+					"Example: get ext <name> --all   # the reference; without it, the fields `get ext` names")}
+		}
+		// A FLAG READ BY ONE NODE IS NOT A FLAG OF THE VERB (dogfood round 25):
+		// `get host internal --format bogus --op bogus --full --limit 1 --offset 1
+		// --length 1` answered 200 six times with the identical body, while `ls host
+		// --json` is refused by name and both help pages state the rule this breaks
+		// ("a flag that parses and does nothing answers a different question than the
+		// one asked"). Each of the six is read by exactly one kind of node, so on any
+		// other node the flag is refused rather than dropped.
+		kindLabel := stmt.Kind
+		if kindLabel == "" {
+			kindLabel = "the session"
+		}
+		// A FILE STATEMENT WITH ITS PATH AFTER A FLAG IS THE OTHER MISTAKE (dogfood round
+		// 2): `get s file --full /a` must keep answering "the path goes right after
+		// `file`", which directiveFile does, so the loop below defers to it.
+		misplacedPath := stmt.Kind == "file" && stmt.Key == "" && len(stmt.Args) > 0
+		for _, f := range []string{"op", "offset", "length", "limit", "full", "format"} {
+			if misplacedPath {
+				break
+			}
+			if stmt.FlagState(f) == directive.FlagAbsent {
+				continue
+			}
+			// THE THREE CDP FLAGS ARE READ BY A TAB READ ALONE (`cdp:N@<targetId> text|…`),
+			// and `cdp:1` without an `@` names the connection, not a page — so the flag
+			// has nothing to change there either. Checking it here (dogfood round 27)
+			// makes the six flags answer the same way: a 400 naming the flag, before the
+			// node is looked up, instead of three 400s and three 404s about a missing
+			// browser.
+			if own := getFlagOwner[f]; own.kind == stmt.Kind && (own.kind != "cdp" || strings.Contains(stmt.Key, "@")) {
+				continue
+			}
+			return []envelope.Slot{badRequest(stmt, "`--"+f+"` on `get` is read by "+getFlagOwner[f].where+
+				" alone: `get "+kindLabel+"` answers the fields the node holds, so the flag would change nothing "+
+				"and it is refused rather than dropped.")}
+		}
 		if stmt.Kind == "task" {
 			// A RECEIPT IS READ WITHOUT A SESSION behind it: the transfer it describes
 			// outlived the call that started it, and the caller may have no session
@@ -297,10 +342,13 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			action, ok := fileGroupForOp(op)
 			if !ok {
+				if owner, how := opOwnerVerb(op); owner != "" {
+					return []envelope.Slot{badRequest(stmt, "`get --op "+op+"` is not a get word: "+how)}
+				}
 				return []envelope.Slot{badRequest(stmt, "get --op does not know "+quoteOrDash(op)+
 					". It takes stat, realpath, readlink, getwd, urls, sha256 (a describe verb reads, so the "+
 					"mode/owner/time/truncate operations are not here): use `write <session> file <path> --op "+
-					"chmod|chown|chtimes|truncate|statvfs` for those.")}
+					"chmod|chown|chtimes|truncate|statvfs|replace` for those.")}
 			}
 			// THE MUTATING WORDS ARE NOT THIS VERB'S, even though the table that groups
 			// them is shared. `get --op chmod` used to pass validation and reach the file
@@ -345,6 +393,21 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 
 	// --- open: a child of an existing session, or a peer through it ---
 	case "open":
+		// --all IS `open ext`'S FLAG, AND ONLY ITS OWN. On `open <session>` the word
+		// parsed and changed nothing — the same failure the get guard below refuses
+		// (dogfood round 27). `help open --all` is help's flag, not this verb's, so
+		// the refusal says which one owns the word in each place.
+		if stmt.Kind != "ext" && boolFlag(stmt, "all") {
+			// THE WORD GOES AFTER THE EXTENSION NAME, and the example shows that: the copyable
+			// line the verb would otherwise append is a CHANNEL example, which is an address
+			// for a word this refusal just said does not belong on a session (dogfood round 28).
+			return []envelope.Slot{badRequest(stmt,
+				"`--all` on `open` is read by `open ext <name> --all` alone: it returns the extension's whole "+
+					"reference, and the flag goes AFTER the name. `help open --all` is help's own flag (the whole "+
+					"page), and `open "+stmt.Target+
+					"` has no longer form to widen, so the flag is refused rather than accepted and ignored.\n"+
+					"Example: open ext boxfs --all   # the whole reference; 'get ext <name> --all' is the same document")}
+		}
 		switch stmt.Kind {
 		case "forward":
 			// THE DIRECTION IS A FLAG, and local is the default because it is the one a
@@ -579,6 +642,38 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 		}
 		if stmt.Kind == "file" {
+			// A CHANNEL FLAG ON A FILE READ IS REFUSED, NOT DROPPED. `read s file /x
+			// --tail 5` answered 200 with the whole file: --tail, --cursor, --stream,
+			// --until, --from-line, --screen and the peer flags are declared on the
+			// verb, so they parse, and the file path never looks at them. That is the
+			// one shape this surface forbids — the caller asked for the last five
+			// lines and cannot tell it was handed everything (dogfood round 9).
+			for _, f := range []struct{ flag, instead string }{
+				{"tail", "`--grep RE` picks lines, and `--offset N --bytes N` slices bytes"},
+				{"from-line", "`--grep RE` picks lines, and `--offset N --bytes N` slices bytes"},
+				{"cursor", "a file is read at `--offset N`, not at a channel cursor"},
+				{"reader", "a reader is a channel cursor; a file read is at `--offset N`"},
+				{"stream", "a file has one stream, and `--mode text|hex|file` says how to render it"},
+				{"until", "`--until` waits on a channel's bytes; a file read returns what is there"},
+				{"screen", "a screen model is a pty's; a file read is `read <session> file <path>`"},
+				{"top", "a screen model is a pty's; a file read is `read <session> file <path>`"},
+				{"rows", "a screen model is a pty's; a file read is `read <session> file <path>`"},
+				{"since", "`--since` pages a peer's frame log; a file read is `read <session> file <path>`"},
+				{"at", "`--at FRAME` slices a peer's frame; a file read is `read <session> file <path>`"},
+				{"frame", "frames belong to a peer: `read <session> cdp:N --frame`"},
+			} {
+				if stmt.FlagState(f.flag) == directive.FlagAbsent {
+					continue
+				}
+				// THE EXAMPLE MATCHES THE REFUSAL (dogfood round 23): withExample appended
+				// `read a1f3:1 --grep 'error|fail' --tail 5` — a CHANNEL example, using the
+				// very flag this refusal just ruled out — on a refusal about the file form.
+				// Naming a file example here stops withExample from adding that one.
+				return []envelope.Slot{badRequest(stmt, "`--"+f.flag+"` reads a channel or a peer's frame log, and "+
+					"`read <session> file <path>` reads a FILE: nothing here would look at it. "+
+					"What a file read takes: "+f.instead+".\n"+
+					"Example: read a1f3:1 file app.log --grep RE")}
+			}
 			flags := map[string]string{
 				"action":      "read",
 				"remote-path": stmt.Key,
@@ -683,12 +778,29 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 				group, known := fileGroupForOp(op)
 				if !known {
 					// THE LIST IS THE ANSWER, as it is on `get --op`: a caller that chose
-					// the wrong verb's word learns both what exists here and where the one it
-					// wanted lives.
+					// the wrong verb's word learns BOTH what exists here and where the one it
+					// wanted lives — and, when a third verb owns the word, its name.
+					//
+					// ROUND 34 CAUGHT TWO LIES IN THE OLD SENTENCE: it said this list was
+					// "the same vocabulary `get --op` uses" (the two lists are disjoint, and it
+					// printed both of them), and it promised the refusal names the owning
+					// verb while `--op link` — which `create` owns — pointed nowhere.
+					if owner, how := opOwnerVerb(op); owner != "" {
+						return []envelope.Slot{badRequest(stmt, "`write --op "+op+"` is not a write word: "+how)}
+					}
 					return []envelope.Slot{badRequest(stmt, "write --op does not know "+quoteOrDash(op)+
-						". It takes chmod, chown, chtimes, truncate, statvfs, or (through the read verbs) "+
-						"stat, realpath, readlink, getwd, urls, sha256 — the same vocabulary `get --op` uses. "+
-						"Content writes take no --op: --data, --old-text/--new-text or --recursive.")}
+						". It takes chmod, chown, chtimes, truncate, statvfs or replace — one half of the file --op "+
+						"vocabulary; `get --op stat|realpath|readlink|getwd|urls|sha256` is the half that only reads, and "+
+						"`create --op link` is the one word on create. Content writes take no --op: --data, "+
+						"--old-text/--new-text or --recursive.")}
+				}
+				// THE READ WORDS ARE NOT THIS VERB'S, mirroring `get --op chmod` above: the
+				// table that groups the ops is shared, so without this `write … --op stat`
+				// answered 200 with a stat and a caller believed a write happened.
+				switch op {
+				case "stat", "realpath", "readlink", "getwd", "urls", "sha256":
+					return []envelope.Slot{badRequest(stmt, "`write --op "+op+"` only reads: `write` changes a file. "+
+						"Use `get <session> file <path> --op "+op+"`, which is the same word on the verb that describes it.")}
 				}
 				action, extra["op"] = group, op
 			} else if _, ok := stmt.Flag("mode"); ok {
@@ -756,6 +868,16 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 					"directory; --target alone makes a SYMLINK. Everything else that changes a file is `write "+
 					"<session> file <path> --op chmod|chown|chtimes|truncate|statvfs`, and removing one is `rm "+
 					"<session> file <path>`. Got --op "+quoteOrDash(op)+".")}
+			}
+			// --link-path IS DECLARED AND REFUSED, not silently dropped: the link path
+			// IS the positional <path>, so a caller that typed it saw a 200 and a
+			// symlink it did not describe (round 35).
+			if _, ok := stmt.Flag("link-path"); ok {
+				return []envelope.Slot{badRequest(stmt,
+					"`--link-path` is not how a file is spelled here: the PATH you type IS the link, "+
+						"and `--target <path-it-points-at>` is what it points at. "+
+						"`create <session> file <link> --target <existing>` makes a symlink; "+
+						"`... --target <existing> --op link` makes a hard link.")}
 			}
 			action := "mkdir"
 			flags := map[string]string{"action": action, "remote-path": stmt.Key}
@@ -848,6 +970,31 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			flags["name"] = stmt.Key
 		}
 		return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, flags), win)}
+	case "restart":
+		// THE VERB THAT DROPS A CHANNEL AND BUILDS IT AGAIN (#406). It is not `apply`
+		// (which rebuilds only when the document moved) and not `retry` (a probe, which
+		// reuses a channel that still answers), so it is a verb of its own.
+		//
+		// A NAME IS REQUIRED: without one nothing says which extension's process is wrong,
+		// and restarting everything to fix one is a surprise nobody asked for.
+		if stmt.Kind != "ext" {
+			return []envelope.Slot{{
+				Code:    400,
+				Headers: map[string]string{"Error-Code": "invalid_argument"},
+				Body: "restart takes an extension: `restart ext <name>`. A channel a caller holds " +
+					"is closed with `close <session> <index>`; a forward with `close <session> --forward-id <id>`.",
+			}}
+		}
+		if stmt.Key == "" {
+			return []envelope.Slot{{
+				Code:    400,
+				Headers: map[string]string{"Error-Code": "invalid_argument"},
+				Body:    "restart needs the extension's name: `restart ext <name>`.",
+			}}
+		}
+		return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{
+			"action": "restart", "name": stmt.Key,
+		}), win)}
 	}
 	return []envelope.Slot{{
 		Code:    400,
@@ -1178,6 +1325,23 @@ func parseSince(raw string) (int64, error) {
 // and an op inside it — because the handlers are grouped by what they touch. A verb
 // should not expose that: `--op chmod` says everything, and which group carries it
 // is an implementation detail. This is the one place that detail lives.
+// opOwnerVerb names the verb that owns a file --op word this one does not, so a
+// refusal for `write --op link` says `create` and not "unknown word". Empty when
+// no verb owns it.
+func opOwnerVerb(op string) (owner, how string) {
+	switch op {
+	case "link", "symlink", "mkdir":
+		return "create", "`create <session> file <path> --op link --target <path-it-points-at>` makes a hard " +
+			"link, `create <session> file <path> --target <path>` a symlink, and `create <session> file <path>` a " +
+			"directory."
+	case "rename", "delete":
+		return "rm", "`create --op " + op + "` does not exist: `write` changes a file's bytes, and `rm <session> " +
+			"file <path>` removes one. (There is no rename directive; read and write the bytes, or run `mv` in " +
+			"a session.)"
+	}
+	return "", ""
+}
+
 func fileGroupForOp(op string) (string, bool) {
 	switch op {
 	case "stat", "getwd", "urls":
@@ -1272,3 +1436,16 @@ func wordLines(addr string, forms []wordForm) string {
 // stdioMCPWords is the grammar of an extension's stdio MCP channel, for the refusal that
 // prints it. The switch in directiveGet is what enforces the same two words.
 var stdioMCPWords = []string{"tools", "prompts"}
+
+// getFlagOwner says, for each flag of `get` that belongs to one kind of node, which kind
+// reads it and the call that spells it out. A flag outside its kind parses and changes
+// nothing, which `help ls --all` and `help write --all` both name as the failure this
+// refusal exists to prevent (dogfood round 25).
+var getFlagOwner = map[string]struct{ kind, where string }{
+	"op":     {"file", "`get <session> file <path> --op stat|realpath|readlink|getwd|urls|sha256`"},
+	"offset": {"file", "`get <session> file <path> --op sha256 --offset N`"},
+	"length": {"file", "`get <session> file <path> --op sha256 --length N`"},
+	"limit":  {"cdp", "`get <session> cdp:N@target text|html|links|table --limit N`"},
+	"full":   {"cdp", "`get <session> cdp:N@target shot --full`"},
+	"format": {"cdp", "`get <session> cdp:N@target shot --format png|jpeg|webp`"},
+}

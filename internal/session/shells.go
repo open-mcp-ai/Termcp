@@ -422,8 +422,15 @@ func (s *Session) SnapshotShellByIndex(index int) (api.Session, bool) {
 // count is how many channels the caller could see: live shells for a live
 // session, retained ones for a DEAD session. The caller knows which set it
 // searched, so it passes the number rather than this function guessing.
+//
+// IT NAMES THE COLLECTION IN THE WORD THE CALLER WROTE (dogfood round 22):
+// `get s:9` said "no channel 9 on s; it has :1" while `read s:9` said "shell
+// index 9 out of range (session \"s\" has 1 shell(s))" — same absence, same 404,
+// two vocabularies, so two agents quoting the same fact could not be reconciled.
+// One sentence for both; "out of range" and "no channel" are both in it because
+// both are what a caller searches for when it reads the reply.
 func ShellIndexOutOfRangeError(sessionID string, index, count int) error {
-	return fmt.Errorf("shell index %d out of range (session %q has %d shell(s))", index, sessionID, count)
+	return fmt.Errorf("no channel %d on %s — the index is out of range: the session has %d shell(s)", index, sessionID, count)
 }
 
 // PrimaryShellIndex returns the channel number the session's first shell is

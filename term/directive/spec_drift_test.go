@@ -36,7 +36,7 @@ func TestNoSpecDriftBetweenDirectivesAndSkill(t *testing.T) {
 	// reached through `ls`/`create`/`edit`/`rm`.
 	want := []string{
 		"apply", "auth", "call", "close", "connect", "create", "edit", "get", "help", "input",
-		"key", "ls", "notify", "open", "read", "reader", "resize", "rm", "run",
+		"key", "ls", "notify", "open", "read", "reader", "resize", "restart", "rm", "run",
 		"span", "write",
 	}
 	for _, name := range want {

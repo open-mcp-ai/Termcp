@@ -45,17 +45,30 @@ func parkedSessionID(body string) string {
 	return strings.TrimSpace(rest)
 }
 
+// notifyOnBesidePipe is the `--on` refusal, written once so dry-run answers the same
+// thing the call does: a line refused by the handler and blessed by the preview is the
+// one pair a preview must not produce (dogfood round 9).
+func notifyOnBesidePipe(stmt directive.Statement) (envelope.Slot, bool) {
+	if stmt.Pipe == nil {
+		return envelope.Slot{}, false
+	}
+	if _, named := stmt.Pipe.Flag("on"); !named {
+		return envelope.Slot{}, false
+	}
+	return badRequest(stmt,
+		"`--on` cannot be combined with a `|` that starts the session: the left half names the "+
+			"session this notify is about. Drop `--on`, or write the two statements "+
+			"(`connect <host>; notify --on <session> …`) and name the session yourself."), true
+}
+
 func (s *Server) connectNotify(ctx context.Context, stmt directive.Statement, win termArgs) []envelope.Slot {
 	right := stmt.Pipe
 	// --on WOULD HAVE TO WIN OR LOSE against the id this line is about, and it cannot
 	// do either honestly: the session does not exist until the left half runs. A pairing
 	// whose point is "point at the session I just made" has no room for "…but point
 	// somewhere else", so the refusal asks for the two-statement spelling instead.
-	if _, named := right.Flag("on"); named {
-		return []envelope.Slot{badRequest(stmt,
-			"`--on` cannot be combined with a `|` that starts the session: the left half names the "+
-				"session this notify is about. Drop `--on`, or write the two statements "+
-				"(`connect <host>; notify --on <session> …`) and name the session yourself.")}
+	if slot, bad := notifyOnBesidePipe(stmt); bad {
+		return []envelope.Slot{slot}
 	}
 
 	left := s.directiveOpen(ctx, stmt, win, wantPTY(stmt))

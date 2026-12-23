@@ -76,6 +76,116 @@ func (s *Server) dryRunSlots(stmts []directive.Statement, win termArgs) []envelo
 					continue
 				}
 			}
+			// A FLAG THAT KIND DOES NOT TAKE IS KNOWABLE FROM THE LINE ALONE, so dry-run
+			// answers it rather than blessing it: `create ext x --host h` answered
+			// Verdict: valid-syntax and the real call refused it (`--host is not an
+			// extension flag`). A preview whose green verdict the handler then
+			// contradicts is worse than no preview.
+			if slot, bad := notifyOnBesidePipe(expanded); bad {
+				if slot.Headers == nil {
+					slot.Headers = map[string]string{}
+				}
+				slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+				slot.Headers["Dry-Run"] = "true"
+				slot.Headers["Verdict"] = "invalid"
+				out = append(out, slot)
+				continue
+			}
+			// --local-path AND --mode file ARE A PAIR, and which verb owns the pair is
+			// decidable from the line: dry-run blessed `write … --local-path /x` while
+			// the handler refuses it by name (dogfood round 15).
+			if expanded.Kind == "file" && (expanded.Op == "read" || expanded.Op == "write") {
+				modeWord, _ := expanded.Flag("mode")
+				localWord, _ := expanded.Flag("local-path")
+				var msg string
+				if localWord != "" && modeWord != "file" {
+					if expanded.Op == "write" {
+						msg = "`write --local-path` is DECLARED and REFUSED, not unknown: bytes going INTO a session come from `--data` " +
+							"(text, hex:… for binary, or a pipeline `read a1f3 file /src | write b2c4 file /dst`). " +
+							"`--local-path` only names where a download LANDS, on this machine."
+					} else {
+						msg = "`--local-path` names where a DOWNLOAD lands, so it goes with `--mode file`: " +
+							"`read <session> file <path> --mode file --local-path <local path>`"
+					}
+				} else if expanded.Op == "read" && modeWord == "file" && localWord == "" {
+					msg = "`--mode file` writes the bytes to a file on THIS machine, so it needs the name: " +
+						"`read <session> file <path> --mode file --local-path copy.bin`. " +
+						"Text without a destination is `--mode text` (or `--raw`), and bytes inline are `--mode hex`."
+				}
+				if msg != "" {
+					slot := badRequest(expanded, msg)
+					if slot.Headers == nil {
+						slot.Headers = map[string]string{}
+					}
+					slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					slot.Headers["Dry-Run"] = "true"
+					slot.Headers["Verdict"] = "invalid"
+					out = append(out, slot)
+					continue
+				}
+			}
+			// A FLAG THAT BELONGS TO ONE NODE OF A VERB IS ALSO DECIDABLE FROM THE LINE:
+			// `ls --json` was previewed valid-syntax and refused by the handler.
+			if expanded.Op == "ls" && expanded.Kind != "ext" {
+				bad := false
+				for _, f := range []string{"json", "tools"} {
+					if expanded.FlagState(f) == directive.FlagAbsent {
+						continue
+					}
+					slot := badRequest(expanded, "`--"+f+"` is a flag of `ls ext` (`ls ext --"+f+
+						"`); the other listings have one shape, so this one would be accepted and ignored.")
+					if slot.Headers == nil {
+						slot.Headers = map[string]string{}
+					}
+					slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					slot.Headers["Dry-Run"] = "true"
+					slot.Headers["Verdict"] = "invalid"
+					out = append(out, slot)
+					bad = true
+					break
+				}
+				if bad {
+					continue
+				}
+			}
+			// THE SAME REASON FOR notify's TWO FLAG RULES: both are decidable from the
+			// line, and the handler refuses them, so a preview that blessed
+			// `notify --quiet hi` was halfway to a second refused call (dogfood round 11).
+			if expanded.Op == "notify" {
+				_, hasShow := expanded.Flag("show")
+				_, hasQuiet := expanded.Flag("quiet")
+				_, hasOn := expanded.Flag("on")
+				var msg string
+				if hasQuiet && !hasShow {
+					msg = "`--quiet` skips the toast, so it needs `--show` to have something left to do: " +
+						"notify --on <session> --show --quiet"
+				} else if hasShow && !hasOn {
+					msg = "`--show` brings one session's window forward, so it needs `--on <session>`"
+				}
+				if msg != "" {
+					slot := badRequest(expanded, msg)
+					if slot.Headers == nil {
+						slot.Headers = map[string]string{}
+					}
+					slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					slot.Headers["Dry-Run"] = "true"
+					slot.Headers["Verdict"] = "invalid"
+					out = append(out, slot)
+					continue
+				}
+			}
+			if (expanded.Op == "create" || expanded.Op == "edit") && expanded.Kind == "ext" {
+				if bad := refuseNonDocumentFlags(expanded); bad != nil {
+					if bad.Headers == nil {
+						bad.Headers = map[string]string{}
+					}
+					bad.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					bad.Headers["Dry-Run"] = "true"
+					bad.Headers["Verdict"] = "invalid"
+					out = append(out, *bad)
+					continue
+				}
+			}
 			headers := map[string]string{
 				"Dry-Run": "true",
 				"Verdict": "valid-syntax",

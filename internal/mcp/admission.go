@@ -16,9 +16,16 @@ type gate struct {
 	known bool
 }
 
-// lookupGate resolves the capability a tool call names.
-func lookupGate(tool string) gate {
-	c, ok := capability.ForTool(tool)
+// lookupGate resolves the capability a call names, from its tool AND — where the
+// actions of one tool are capabilities of their own — the action this call carries.
+//
+// IT IS NOT ForTool. The `forward` tool is three capabilities: a listing
+// (forward.list), a close (forward.list's neighbour forward.close) and the three
+// ways to open a port (forward.open). Asking the tool's own row for all of them
+// refused `ls <session> forward` for not holding forward.open, so a template's
+// grant of forward.list was one nothing could spend (issue #408).
+func lookupGate(tool string, args map[string]any) gate {
+	c, ok := capability.ForCall(tool, getString(args, "action", ""))
 	return gate{Capability: c, known: ok}
 }
 
@@ -54,10 +61,10 @@ func isDownload(g gate, args map[string]any) bool {
 // The result is (refusal, held): a refusal is the reply to send, and held means
 // the operation was queued for a human and the reply reports that.
 func (s *Server) checkAdmission(ctx context.Context, toolName string, request mcp.CallToolRequest) (*mcp.CallToolResult, bool) {
-	g := lookupGate(toolName)
 	// Check the two ends separately. Keep the original request intact for
 	// approval replay, which must still run the download handler.
 	args := request.GetArguments()
+	g := lookupGate(toolName, args)
 	for _, key := range g.LocalPathArgs {
 		if getString(args, key, "") != "" {
 			if bad := s.refuseLocalFile(); bad != nil {
@@ -76,7 +83,7 @@ func (s *Server) checkAdmission(ctx context.Context, toolName string, request mc
 		dest := request
 		dest.Params.Name = reviewTool
 		dest.Params.Arguments = argsOf("session_id", targetSessionID(request), "local_path", getString(args, "local_path", ""))
-		if bad := s.admission(ctx, reviewTool, lookupGate(reviewTool), dest); bad != nil {
+		if bad := s.admission(ctx, reviewTool, lookupGate(reviewTool, dest.GetArguments()), dest); bad != nil {
 			return bad, false
 		}
 	} else if bad := s.admission(ctx, toolName, g, request); bad != nil {

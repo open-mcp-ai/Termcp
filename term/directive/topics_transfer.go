@@ -65,12 +65,13 @@ WHAT YOU DO NOT GET, SO YOU DO NOT HUNT FOR IT:
   no progress bar in the reply — a transfer answers with a task id; ` + "`get task <id>`" + ` has
     the byte counts, and ` + "`close task <id>`" + ` cancels it
   no implicit chmod — ` + "`write … --mode 0644`" + ` is a permission change on its own, and
-    ` + "`--op chmod|chown|chtimes|truncate|statvfs`" + ` are the named ones
+    ` + "`--op chmod|chown|chtimes|truncate|statvfs|replace`" + ` are the named ones
 
 PATHS ARE THE TARGET'S, EXCEPT WHEN THEY ARE NOT. ` + "`<path>`" + ` is spelled the way the
 session sees it (POSIX, so a Windows host wants /D:/dir/file). ` + "`--local-path`" + ` is on this
 machine and may be Windows. When a Windows spelling reaches the wire, the reply says so
-in a ` + "`Hint`" + ` header and gives the adapted path — read it, do not guess twice.
+— ` + "`path_adapted: C:/x -> /C:/x`" + ` in a document reply, or a ` + "`Path-Adapted:`" + ` line of its
+own on a plain one and on a refusal — read it, do not guess twice.
 `
 
 // cdpPage is `help cdp` — when to drive a real browser through termcp at all.

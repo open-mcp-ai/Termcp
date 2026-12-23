@@ -590,7 +590,7 @@ func (e *Extension) Validate() error {
 	// exposed file paths, port forwards, or an interactive pty shell). Declaring none
 	// of these is an empty container.
 	if !e.declaresCapability() {
-		return fmt.Errorf("extension declares no capability: explicitly specify at least one of command, url, paths, forward, or mode=pty")
+		return fmt.Errorf("extension declares no capability: explicitly specify at least one of command, url, paths, forward, expose, channel, or mode = \"pty\"")
 	}
 	// A via THAT NAMES THE EXTENSION'S OWN CONNECTION IS A NO-OP SPELLED AS A DECISION.
 	// Refused by name, because the two spellings would otherwise look like two

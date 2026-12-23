@@ -175,13 +175,19 @@ func (s *Server) readGrepFrom(ctx context.Context, stmt directive.Statement, win
 		// when the answer was "more than none" — and the other road happened to set it,
 		// which is how a missing field stayed invisible: two renderers, each consistent
 		// with itself.
-		return noContentSaying(map[string]string{
+		noMatch := map[string]string{
 			"Path":          stmt.Path,
 			"Content-Range": envelope.UnsatisfiedRange(int64(getFloatAny(doc, "total_bytes", 0))),
 			"Grep":          pattern,
 			"Lines-Scanned": fmt.Sprint(scanned),
 			"Matches":       "0",
-		}, "no line matched `"+pattern+"` in the "+fmt.Sprint(scanned)+" lines scanned")
+		}
+		// A SEARCHED REPLY REPORTS THE CHANNEL'S EXIT THE SAME WAY A PLAIN ONE DOES
+		// (dogfood round 30): `run --grep` answered 200 with no Exit-Code at all while
+		// help run promised "exit status still rides in Exit-Code — those are
+		// properties of the reply, not of a channel".
+		s.exitStateHeaders(stmt, noMatch, 204)
+		return noContentSaying(noMatch, "no line matched `"+pattern+"` in the "+fmt.Sprint(scanned)+" lines scanned")
 	}
 
 	headers := map[string]string{
@@ -190,6 +196,7 @@ func (s *Server) readGrepFrom(ctx context.Context, stmt directive.Statement, win
 		"Lines-Scanned": fmt.Sprint(scanned),
 		"Matches":       fmt.Sprint(hits),
 	}
+	s.exitStateHeaders(stmt, headers, 200)
 	// A SCAN THAT STOPPED EARLY SAYS SO (issue #204).
 	//
 	// One --grep reads at most grepMaxScanBytes of transcript, which is a real

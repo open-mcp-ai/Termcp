@@ -53,16 +53,18 @@ func (s *Server) peerOf(ctx context.Context, stmt directive.Statement) (*jrpcHan
 	}
 	sess, bad := s.resolveTunnelSession(ctx, stmt.Target)
 	if bad != nil {
-		slot := envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": CodeSessionNotRunning,
-		}, Body: "no running session named " + stmt.Target + ", so there is no " + stmt.Kind +
-			" peer on it. `ls` lists the live sessions; `connect " + stmt.Target + "` makes one."}
+		// THE RESOLVER ALREADY SAID WHY, and its answer is better than a generic one:
+		// it distinguishes "nothing running for that host" from "three sessions are
+		// named internal, pick an id" — the second is what an ambiguous name gets, and
+		// overwriting it with "no running session named internal" told a caller to run
+		// `connect internal` when three already existed.
+		slot := s.slotFromFailure(ctx, stmt, failureFromResult(bad))
 		return nil, "", &slot
 	}
 
-	// `<index>@<target>`: the index is the connection, everything after the `@` is the
-	// browser's own target id. Splitting on the LAST `@` keeps a target id containing
-	// one (none do today, but the rule should not depend on that).
+	// `<index>@<target>`: the index is the connection, everything after the FIRST `@` is
+	// the browser's own target id — target ids may contain one, so the split is on the
+	// first and the rest stays whole.
 	connIndex, target := "", ""
 	if stmt.Key != "" {
 		if at := strings.IndexByte(stmt.Key, '@'); at >= 0 {
@@ -146,12 +148,26 @@ func (s *Server) peerConn(ctx context.Context, stmt directive.Statement, session
 		// and not what it needs: the next move is to re-open and copy the new number. Left
 		// to guess, a model tries another tool name, then another, against a handle that
 		// can never come back.
+		// THE HINT NAMES THE RESOLVED SESSION, NOT THE SPELLING THE CALLER TYPED
+		// (dogfood round 33): `get a1f3:1 mcp:1 tools` was accepted, then told to run
+		// `ls a1f3:1` — which lists that CHANNEL, not where the peer addresses live.
+		listArg := stmt.Target
+		if sessionID != "" && sessionID != stmt.Target {
+			listArg = sessionID
+		}
+		// THE EXTENSION HALF IS OFFERED, NOT ASSUMED: a pooled one-shot session holds no
+		// extension at all, and a Hint that only talks about `close ext` reads as the wrong
+		// advice (round 34).
+		hint := "the number belongs to one live connection, not to the thing you named: `ls " +
+			listArg + "` prints the addresses that exist now."
+		if len(live) == 0 {
+			hint += " This session has none of that kind open: `open " + listArg + " " + kind + " <url>` mounts one."
+		}
+		hint += " An extension that was closed and opened again comes back under a NEW number " +
+			"(`close ext <name>`, then `open ext <name>`, then copy the address it answers with)."
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
 			"Path": stmt.Path, "Error-Code": "not_found",
-			"Hint": "the number belongs to one live connection, not to the thing you named: `ls " +
-				stmt.Target + "` prints the addresses that exist now, and an extension that was closed " +
-				"and opened again comes back under a NEW number (`close ext <name>`, then `open ext <name>`, " +
-				"then copy the address it answers with).",
+			"Hint": hint,
 		}, Body: body}
 		return nil, &slot
 	}

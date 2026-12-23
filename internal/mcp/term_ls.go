@@ -3,9 +3,11 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/open-mcp-ai/termcp/pkg/api"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 	"github.com/open-mcp-ai/termcp/term/locator"
@@ -138,37 +140,73 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 	// profile — so a check that only knew about ids refused a spelling that had been
 	// working, and the browser test caught it. A target that names neither is the one
 	// case where the empty listing is a lie about the collection.
-	if !s.lsTargetNames(stmt.Target) {
+	// ONE TARGET, ONE LINK, THE SAME RULE EVERY OTHER VERB USES: a word that selects
+	// several sessions is refused with the ids (dogfood round 27). `ls internal`
+	// answered 200 with channels from dozens of sessions while `ls internal cdp` and
+	// `get internal mcp:1 tools` refused the same word with the four sessions named
+	// "internal" — so the refusal and the listing named different sets. Now an id, a
+	// --name and a prefix resolve exactly as `read`/`get` resolve them, and only a word
+	// none of them claimed falls back to the profile.
+	matches, why := s.lsTargetSessions(stmt.Target)
+	if why != "" {
+		return []envelope.Slot{badRequest(stmt, why)}
+	}
+	switch len(matches) {
+	case 0:
 		return []envelope.Slot{s.slotFromFailure(ctx, stmt, &toolFailure{
 			code: CodeSessionNotFound,
 			msg: fmt.Sprintf("no session %q, so there is nothing to list for it. `ls` lists every live "+
 				"link, `ls --all` includes the ones that have exited.", stmt.Target),
 		})}
+	case 1:
+		return []envelope.Slot{s.directivePS(ctx, withFlags(stmt, map[string]string{
+			"shells": "true", "only-session": matches[0].ID, "all": "true",
+		}), win)}
 	}
-	return []envelope.Slot{s.directivePS(ctx, withFlags(stmt, map[string]string{
-		"shells": "true", "only-session": stmt.Target, "all": "true",
-	}), win)}
+	ids := make([]string, 0, len(matches))
+	for _, m := range matches {
+		ids = append(ids, m.ID)
+	}
+	return []envelope.Slot{badRequest(stmt, fmt.Sprintf(
+		"%d sessions were opened on the %q profile, so the name does not say which one: %s. "+
+			"Address one by id (`ls %s`).",
+		len(matches), stmt.Target, strings.Join(ids, ", "), ids[0]))}
 }
 
-// lsTargetNames reports whether a target names a session the listing can show: its id,
-// or the profile it was opened on.
+// lsTargetSessions names every session a target selects: by the resolution every
+// other verb uses (exact id, --name, unique prefix — with the ambiguity refusal they
+// give), and failing that by the profile it was opened on (`ls internal`).
 //
-// Both spellings are what directivePS's own filter accepts, and keeping the two in step
-// is the point — a check that answered a narrower question than the filter would refuse
-// targets the filter handles.
-func (s *Server) lsTargetNames(target string) bool {
+// Several is the case the caller cannot decide, so directiveLS refuses it.
+func (s *Server) lsTargetSessions(target string) ([]api.Session, string) {
+	// `use:<host>` IS A SESSION'S ADDRESS, NOT A DISPLAY NAME (dogfood round 28).
+	//
+	// Every other verb resolves the locator that way (`read use:internal file /x`), and
+	// the peer 404's own Hint sends a caller here to read one — but this asked for a
+	// session NAMED `use:internal`, and the pool gives every host's session exactly that
+	// name: 24 of them, so the hint's `ls use:internal` answered 400 with 24 ids. The
+	// locator now goes to the pool the same way `run` does, and the pool session is what
+	// gets listed. A locator with no live pool session is no session at all, which is the
+	// 404 below; the bare host name still means the profile's sessions.
+	if host, ok := s.parseUseHost(target); ok && host != target {
+		if c := s.sessMgr.LiveUseHost(host); c != nil {
+			return []api.Session{c.Info()}, ""
+		}
+		return nil, ""
+	}
+	if sess, err := s.resolveSessionRef(target); err != nil {
+		return nil, err.Error()
+	} else if sess != nil {
+		return []api.Session{sess.Info()}, ""
+	}
+	var out []api.Session
 	for _, sess := range s.sessMgr.ListAll() {
-		if sess.ID == target || sess.SSHConfig == target {
-			return true
+		if sess.SSHConfig == target {
+			out = append(out, sess)
 		}
 	}
-	// `ls web` NAMES A SESSION TOO (issue #320): the listing already narrowed by id and by
-	// profile name, and a session's own --name was the one spelling it refused — the same
-	// name `read web:1` had just accepted.
-	if sess, err := s.resolveSessionRef(target); sess != nil && err == nil {
-		return true
-	}
-	return false
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, ""
 }
 
 // wantPTY decides whether a new channel gets a terminal.
@@ -218,9 +256,9 @@ func aliasStatement(stmt directive.Statement, off bool) directive.Statement {
 func (s *Server) listPeers(ctx context.Context, stmt directive.Statement) envelope.Slot {
 	sess, bad := s.resolveTunnelSession(ctx, stmt.Target)
 	if bad != nil {
-		return envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": CodeSessionNotRunning,
-		}, Body: "no running session named " + stmt.Target + ", so it holds no " + stmt.Kind + " connections."}
+		// The resolver's own refusal, not a sentence that overwrites it: an ambiguous
+		// name gets the list of ids, and a host with no live link gets `connect <host>`.
+		return s.slotFromFailure(ctx, stmt, failureFromResult(bad))
 	}
 	addrs := liveAddrs(sess.ID, stmt.Kind)
 	handles := make([]*jrpcHandle, 0, len(addrs))

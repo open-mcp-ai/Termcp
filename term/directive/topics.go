@@ -30,13 +30,15 @@ is short. Say it in clicks and in the words printed on their screen:
    test passes press Save. Then click Connect on that host: a terminal opens in the
    middle of the page, and that is the same terminal I am working in."
 
-Then the three things they must know before the first task:
+Then what they must know before the first task:
 
   1. A SAVED HOST IS NOT A WORKING ONE. Test before Save, and Connect after.
-  2. REVIEW IS THEIR SWITCH. With Review on, every write you send waits in a queue with
-     Accept / Reject buttons, and nothing runs until they click. That is where they
-     supervise you — tell them to leave it on.
-  3. FOUR THINGS ONLY THEY CAN DO, and you must ask rather than try:
+  2. REVIEW IS THEIR SWITCH. With Review on, a write you send does not run: it becomes a
+     request in a queue with Accept / Reject buttons, your call answers 202 at once
+     (review_pending), and nothing runs until they click. That is where they supervise
+     you — tell them to leave it on.
+  3. THINGS ONLY THEY CAN DO, and you must ask rather than try. Four you will meet
+     first: 
        type a password        (you are refused on purpose; use notify)
        answer a one-time code a host asks for mid-handshake — the pending session's
                               window shows the question and a box to type it into; you
@@ -44,8 +46,12 @@ Then the three things they must know before the first task:
        unlock a host          (Keychain in the top bar; a host encrypted at rest answers
                               you 409 host_locked until they unlock it)
        decide a queued write  (Accept / Reject — nobody else can answer it)
+     And the rest are in the table below. A person's Stop is yours to undo: a NAMED
+     ` + "`apply ext`" + ` / ` + "`restart ext`" + ` clears it (` + "`ls ext --json`" + ` says stopped: true; status stays idle).
 
-The panels, in the words on screen, so you can name one when they are lost:
+The panels, in the words on screen, so you can name one when they are lost (the table
+below is the whole inventory — files, share, activity and daemon/appearance have rows
+too):
   Hosts     saved machines — add, test, connect, or tick several to act on the set
   Extensions  the MCP servers, skills and prompts this instance can run
   Sessions  everything running now; the terminal you and I share is one of these
@@ -73,7 +79,8 @@ started is a different thing, covered by help cdp; it is not a door into theirs.
 
 The Web UI is the same instance you are talking to: one page at /. Its state is shared
 with the directives, so a change there shows up in your ` + "`ls`" + ` and vice versa. GET /api.md
-is the REST surface behind it, readable without a token.
+is the WHOLE REST surface behind it — the panels no directive reaches — readable without a
+token. It is an HTTP route, not a directive: ` + "`run use:internal $1`" + ` args ["curl -s <origin>/api.md"].
 
 PANEL              A PERSON CAN                                        YOU
 hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, get host <name>,
@@ -83,9 +90,10 @@ hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, g
                    "Temporary host" (not saved — gone when the page is),
                    and "Filter hosts..." to find one in a long list
 extensions         create/edit/preview a template, retry a failed     ls ext, get ext <name>,
-(ext-plate)        start, batch delete/export/import, see the running  create|edit|rm ext, open ext <name>,
-                   state (idle / parked / probing / failed), filter    see help events (term cannot
-                   the list                                          call it)
+(ext-plate)        start, Stop a running one, Enable/Disable a         create|edit|rm ext, open ext <name>,
+                   package (switch writes state.toml), batch          apply|restart ext <name> (a NAMED one
+                   delete/export/import, filter the list              clears a Stop), ls ext: available/
+                                                                      idle/probing/unavailable/disabled
 sessions (sessdock) switch tabs, arrange panes (auto / rows / cols /  ls, connect, open, run, read,
                    pairs), tile or float, minimize, restore, close    input, key, close
                    ticked, close archived, "Rename session", start one
@@ -100,20 +108,17 @@ files (in a tab)   browse, upload, download, mkdir, rename, delete   read|write 
                                                                      create|rm <s> file
 clients (clients-menu)  who is attached right now, agent or person        no directive; get <s> shows the
                                                                      approval state of your own calls
-review / approvals the queue of agent actions waiting for a person,  a gated call WAITS — it is not a
-                   approve or reject each, with a count badge        failure, and retrying queues a second
-                                                                     request (help review). notify
-                                                                     reaches the person, but it does
-                                                                     not wait and has no ack
+review / approvals the queue of agent actions waiting for a person,  a gated call answers 202 + review_pending:
+                   approve or reject each, with a count badge        it has NOT run, and retrying queues
+                                                                     a second request (help review).
+                                                                     notify reaches the person; no ack
 keychain (config-storage-open)  add a key, write down its 24 words, insert/       NOTHING. Human-only by design
-config at rest     remove it, lock or unlock selected profiles,      (a request carrying ` + "`X-Termcp-Role: agent`" + ` is
-                   activate or deactivate them, export a public key  refused with 403 on the routes that
-                                                                     CHANGE a key or a host — the
-                                                                     route refuses, not the header,
-                                                                     and the key list still answers
-                                                                     200 to it. A locked host
-                                                                     answers 409 host_locked, and
-                                                                     notify is the move)
+config at rest     remove it, lock or unlock selected profiles,      (those routes answer 403 to
+                   activate or deactivate them, export a public key  ` + "`X-Termcp-Role: agent`" + `; the key list
+                                                                     still answers 200. Editing a host's
+                                                                     FIELDS is create|edit host instead.
+                                                                     A locked host answers 409
+                                                                     host_locked; notify is the move)
 share              seal one profile to the recipient's public key    nothing — same road as keychain
                    and paste the text; import what was sealed for you
 activity           what ran, when, across every session — derived   your calls are what it records; nothing
@@ -165,8 +170,8 @@ this half stays what to do.
 ONE SHELL LINE, NO DSL — the shortest path, and the one that never needs quoting:
   {"run": "df -h", "session": "<session>"}                 one-shot pipe: exit_code + stdout
   {"run": "cd /srv && ls", "shell": "<session>:<n>"}       into an existing shell: state kept
-  A line that is one command with no state to keep takes ` + "`run use:<host> $1`" + ` inside cmd
-  instead; the shortcut above is for when the line is the whole request.
+  One command with no state to keep also takes ` + "`run use:<host> $1`" + ` inside cmd; the
+  shortcut above is for when the line is the whole request.
 
 RUN A COMMAND ON A CHANNEL — the payload is a REFERENCE, the text is in args/vars:
   cmd: "run a1f3:1 $1"        args: ["systemctl status nginx"]
@@ -174,55 +179,56 @@ RUN A COMMAND ON A CHANNEL — the payload is a REFERENCE, the text is in args/v
   && | > cd belong to the shell and live in the VALUE; cmd's own && ; || join statements.
 
 CALL A PEER — the frame is ONE value, never spliced into cmd:
-  mcp:   cmd: "call a1f3:1 mcp:1 <tool> $F"   args: {"F": {"user_id": "1"}}
-  cdp:   cmd: "call a1f3:1 cdp:1 $F"          args: {"F": {"method": "Page.navigate", "params": {"url": "…"}}}
-  A string is sent verbatim; an object as its compact JSON, which is why the object form
-  needs no escaping. A $1 inside a frame is refused.
+  mcp:   cmd: "call a1f3 mcp:1 <tool> $F"    args: {"F": {"user_id": "1"}}
+  cdp:   cmd: "call a1f3 cdp:1 $F"           args: {"F": {"method": "Page.navigate", "params": {"url": "…"}}}
+  A PEER IS <session> <kind>:<n>; write the SESSION id (a1f3) — a1f3:1 resolves too, but
+  ` + "`ls`" + ` refuses it. A string is verbatim, an object compact JSON; no $1.
   The method is inside a cdp frame; only mcp names the tool as a word.
 
 FIND A NAME BEFORE USING IT — guessing is the most expensive habit:
-  get a1f3:1 mcp:1 tools              every tool the server declares
-  get a1f3:1 mcp:1 tools <name>       one input schema
-  get a1f3:1 mcp:1 prompts <name>     its prompts, or one expanded into messages
-  help <verb> | help <noun> | help args          the local grammar
-  ls | ls host | ls ext | ls <session>              live state
+  get a1f3 mcp:1 tools                 every tool the server declares
+  get a1f3 mcp:1 tools <name>          one input schema
+  get a1f3 mcp:1 prompts <name>        its prompts, or one expanded into messages
+  help <verb>|<noun>|args                   the local grammar
+  ls | ls host | ls ext | ls <session>      live state
 
 READ, DO NOT RE-RUN — an unfinished reply is not a failure:
-  Still-Running: true (204) means the command is still going; ` + "`read <session>:<n>`" + ` is how
-  its output comes back. Re-running does the work twice. A pooled ` + "`run use:<host>`" + `
-  answers with a Channel header for exactly this.
+  Still-Running: true means the command is still going (204 with no output yet, 200 with
+  some); ` + "`read <session>:<n>`" + ` is how the rest comes back — re-running does the work
+  twice. A pooled ` + "`run use:<host>`" + ` answers with a Channel header for exactly this.
 
 ASK A PERSON WHEN THE ANSWER IS A PERSON'S — notify (no ack), then wait in your reply:
-  notify --level warn --title "key locked" "host 1111 needs activation in the keychain panel"
+  notify --level warn --title "key locked" "host 1111 needs activation in Keychain"
 THREE JOBS, START TO FINISH — the shapes above composed. Each is the same 2–4 calls
 every time; nothing here is a special mode.
 
   a build on a remote machine, and its exit code
     connect mybox                        -> 200, answers a channel (a1f3:1)
-    run a1f3:1 $1  args:["make -j4"]     -> 204 Still-Running while it works
+    run a1f3:1 $1  args:["make -j4"]     -> Still-Running while it works (204 or 200)
     read a1f3:1 --until exit             -> the log, then Exit-Code
-    (one command only? run use:mybox $1 does the same in ONE call, and its reply
-     carries the exit code. Reach for the three-step form when you want to watch.)
+    (one command only? run use:mybox $1 does it in ONE call: Exit-Code when it ends
+     in the window, else Still-Running: true plus a Channel. Reach for the
+     three-step form when you want to watch.)
 
   a file off that machine, onto this one
     read a1f3:31 file /var/log/app.log --mode file --local-path app.log
                                          -> 202 with a task id; the bytes are not in the
                                             reply, and that is the point
     get task <id>                        -> bytes done / total, then status
-    read a1f3:31 file /var/log/app.log --tail 20   to look inside without downloading
+    read a1f3:31 file /var/log/app.log --grep ERROR  to look inside without downloading
+    read a1f3:31 file /var/log/app.log --offset 4096 --bytes 512   a slice of it
 
   a browser EXPOSED for you (help cdp)
     open mybox cdp http://127.0.0.1:9222 -> 200, and ls <s> cdp:1 lists the targets
     open mybox cdp:1 --target <id>       -> attached; the handle becomes cdp:1@<id>
     call mybox cdp:1@<id>  vars:{"method":"Runtime.evaluate","params":{"expression":"document.title","returnByValue":true}}
 
-A CALL THAT ANSWERS A TASK IS NOT FINISHED: 202 meant "accepted, working", 204 meant
-"nothing to say yet", 200 with Still-Running: true meant "read again". help reply
-is the whole table, and it is shorter than guessing.
+A CALL THAT ANSWERS A TASK IS NOT FINISHED: 202 meant "accepted, working", and
+Still-Running: true — 200 or 204 alike — meant "read again". help reply is the whole
+table, shorter than guessing.
 
-Reached as help best-practices, help practice or help examples: one page, because the rules,
-the whole jobs and the failures are one subject. --errors appends the failure each shape
-used to be, with its count: the anti-pattern half of this page, spent only on request.`
+Reached as help best-practices, practice or examples: one page. --errors appends the
+failure each shape replaces, with its count.`
 
 	// practiceFailures is the other half, spent only on request: the same shapes as
 	// failures, so the page leads with what works.
@@ -251,8 +257,9 @@ Counts are from the same 4625 calls.
 `
 )
 
-// usePage explains the pooled target, because it is not a node: nothing appears in
-// `ls` under that name, and a caller that reads it as a session looks for one.
+// usePage explains the pooled target, because it is not a node of your own: the session
+// behind it belongs to the pool, and a caller that reads it as one of its sessions looks
+// for a handle it must not close.
 const usePage = `A TARGET SHAPE, NOT A NODE: ` + "`use:<host>`" + ` names the pool's own session for
 that host, for the calls that need no channel of yours.
 
@@ -264,9 +271,14 @@ that host, for the calls that need no channel of yours.
 WHY IT EXISTS. connect + open + read + close is four calls for one file, and most of
 what a caller does with a host is one line whose only product is its output. The pool
 holds ONE session per host, reused across callers (so a second call skips the
-handshake) and reaped when idle. It appears in ` + "`ls`" + ` labelled by the host, with the
-note ` + "`(no live channel …)`" + ` — it is not yours to close, and ` + "`close`" + ` on it would take
-the pool away from everyone.
+handshake) and reaped when idle. That session's name is ` + "`use:<host>`" + ` (get prints it
+as ` + "`name: use:<host>`" + `; its profile column is the host), and with its channels folded
+away it carries the note ` + "`(no live channel; `open` still works)`" + `. ` + "`ls use:<host>`" + ` and
+` + "`get use:<host>`" + ` address it by that name; ` + "`ls <host>`" + ` without the prefix is about
+the sessions opened on that profile, and the pool's session is not one of them — and
+when several sessions carry that word the call is the 400 that names their ids, so
+` + "`ls use:<host>`" + ` is the one spelling that always reaches the pool. It is
+not yours to close, and ` + "`close`" + ` on it would take the pool away from everyone.
 
 WHEN NOT TO USE IT. Anything interactive or long: the pooled session is shared, so
 two callers typing into it interleave, and there is no handle of your own to come
@@ -276,6 +288,12 @@ that the caller who happens to be dialling has to answer. Such a host is refused
 name (400 invalid_argument) rather than pooled: ` + "`connect <host>`" + ` answers 202 with the
 question, ` + "`auth <session> --answer $1`" + ` finishes it, and that session's channels then run
 the commands you would have sent through the pool.
+
+A PIPE IS NOT THE SHELL ` + "`ls host`" + ` NAMES. The shell column on a local host is the one a
+PTY gets (pwsh.exe on Windows); a one-shot pipe runs through a POSIX sh instead
+(Git's sh.exe there, /bin/sh elsewhere), so ` + "`run use:internal`" + ` takes POSIX syntax and
+not PowerShell cmdlets. Where the two disagree the reply says which one ran
+(` + "`/usr/bin/sh: …`" + `), and a pty is the way to get the shell the profile names.
 `
 
 // statesPage names every session status, because a caller that branches on
@@ -415,7 +433,7 @@ var topicLines = []struct{ name, what string }{
 	{"reply", "what a status code or a header means for your next move"},
 	{"limits", "the numbers this server enforces — which are walls, which are defaults"},
 	{"best-practices", "the shapes that work, measured, + three whole jobs (aka practice, examples)"},
-	{"capability", "the names an extension's gate is written in — the --allow vocabulary"},
+	{"capability", "the names a gate is written in — an extension's allow and a session's template"},
 }
 
 // TopicTakesFailures reports whether a topic has a `--errors` half. Only practice does:

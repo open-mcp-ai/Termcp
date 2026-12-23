@@ -127,12 +127,35 @@ func (fm *ForwardManager) CreateLocal(sessionID, sshConfig, bindHost, remoteHost
 	fw, ln, err := LocalForwardSSH(ctx, sshClient, bindHost, remoteHost, remotePort, localPort)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, fm.bindConflict(localPort, err)
 	}
 	fw.SessionID = sessionID
 	fw.SSHConfig = sshConfig
 	fm.put(fw, ln, cancel)
 	return fw, nil
+}
+
+// bindConflict names the forward that already holds the port a new one asked for
+// (issue #408). `bind: address already in use` names the port and nobody else, so a
+// caller whose own earlier forward is the holder goes looking at the OS — and the way
+// out is either closing that forward by id or restarting the extension that owns it.
+//
+// A PORT THIS MANAGER DOES NOT KNOW falls through unchanged: another process's listener
+// is a fact about the machine, and inventing a culprit would be worse than the bare
+// errno.
+func (fm *ForwardManager) bindConflict(localPort int, err error) error {
+	if localPort == 0 {
+		return err
+	}
+	want := fmt.Sprintf("%d", localPort)
+	for _, fw := range fm.List() {
+		if _, port, perr := net.SplitHostPort(fw.ListenAddr); perr != nil || port != want {
+			continue
+		}
+		return fmt.Errorf("%w — port %d is held by forward %s (session %s): `close %s --forward-id %s` frees it",
+			err, localPort, fw.ForwardID, fw.SessionID, fw.SessionID, fw.ForwardID)
+	}
+	return err
 }
 
 // CreateRemote creates a remote forward (ssh -R) and registers it under sessionID.

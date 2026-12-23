@@ -232,3 +232,25 @@ func TestDownloadWindowsCommit(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodePayloadTrimsTheHexPrefixInHexMode: `--mode hex --data hex:00ff` used to
+// answer 500 "hex decode: invalid hex at position 0" — the same request written twice
+// was a server error (dogfood round 11). Both spellings now decode to the same bytes.
+func TestDecodePayloadTrimsTheHexPrefixInHexMode(t *testing.T) {
+	for _, in := range []string{"00ff", "hex:00ff"} {
+		got, _, err := DecodePayload(in, "hex")
+		if err != nil {
+			t.Fatalf("DecodePayload(%q, hex) error: %v", in, err)
+		}
+		if len(got) != 2 || got[0] != 0x00 || got[1] != 0xff {
+			t.Errorf("DecodePayload(%q, hex) = % x, want 00 ff", in, got)
+		}
+	}
+	// TEXT KEEPS ITS PREFIX READING, and raw never looks at it.
+	if got, _, err := DecodePayload("hex:4142", "text"); err != nil || string(got) != "AB" {
+		t.Errorf("DecodePayload hex:4142 as text = %q, %v; want AB", got, err)
+	}
+	if got, _, err := DecodePayload("hex:4142", "raw"); err != nil || string(got) != "hex:4142" {
+		t.Errorf("DecodePayload hex:4142 as raw = %q, %v; want the characters", got, err)
+	}
+}

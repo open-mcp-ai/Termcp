@@ -777,13 +777,35 @@ func FilePathIsSingular(op, key, extra string) string {
 		// `get s file --full /tmp/a` never named a path at all, so a message about
 		// "the call would answer about `` alone" would describe a statement nobody wrote.
 		return "`" + op + " <session> file <path>` takes the path as the word right after `file`, " +
-			"before any flag — so nothing here named a path and \"" + extra + "\" was read as nothing.\n" +
+			"before any flag — a word after a flag is not the path, so \"" + extra + "\" went unused.\n" +
 			"Put it where the path goes:  " + op + " <session> file " + extra + " <flags>"
+	}
+	second := extra
+	stray := ""
+	if !looksLikeAPath(extra) {
+		// A STRAY WORD IS ONLY A SECOND PATH IF IT IS SPELLED LIKE ONE (dogfood round 22):
+		// `read <s> file /tmp/x --offset 0 extra` was told to run
+		// `read <session> file /tmp/x; read <session> file extra`, so following the advice
+		// literally asked for a file named `extra` — a second call nobody wrote.
+		second = "<path>"
+		// AND THEN THE MESSAGE HAS TO SAY THE OTHER READING OUT LOUD (dogfood round 31):
+		// the two-statement example is what to do when a second file was meant; when it
+		// was not, the whole fix is deleting the word, and no sentence said so.
+		stray = "\nIf you meant one file, delete \"" + extra + "\" — no flag takes it, and the call runs without it."
 	}
 	return "`" + op + " <session> file <path>` names ONE path, so \"" + extra + "\" would be read " +
 		"by nobody — the call would answer about `" + key + "` alone.\n" +
 		"ONE CALL STILL TAKES SEVERAL FILES, one statement each:\n" +
-		"  " + op + " <session> file " + key + "; " + op + " <session> file " + extra + "\n"
+		"  " + op + " <session> file " + key + "; " + op + " <session> file " + second + "\n" + stray
+}
+
+// looksLikeAPath reports whether a stray word is spelled like a path rather than a
+// continuation of a value. It is the line between advice that can be followed and
+// advice that would make the mistake worse: for `--data x /a`, quoting the two words
+// together is the one thing nobody meant.
+func looksLikeAPath(word string) bool {
+	return strings.ContainsAny(word, "/\\") || strings.HasPrefix(word, "~") ||
+		(len(word) > 1 && word[1] == ':')
 }
 
 // flagHasDomain reports whether a flag's DECLARED value cannot hold a space: the
@@ -792,6 +814,13 @@ func FilePathIsSingular(op, key, extra string) string {
 // `--data a b` has a free-text value, so quoting IS the fix; `--tail 5 extra` does not,
 // so the stray word was never part of a value and the quote advice is unfollowable.
 func flagHasDomain(op Op, flag string) bool {
+	// `--op` IS A CLOSED VOCABULARY EVEN THOUGH IT DECLARES NO DOMAIN (each verb
+	// spells its own list in the handler). Without this, `get s file /x --op stat
+	// extra` was told to quote `--op "stat extra"` — an invalid enum value, so the
+	// advice could not be followed (dogfood round 30).
+	if flag == "op" {
+		return true
+	}
 	_, domain, ok := flagDomain(op, flag)
 	return ok && domain != ""
 }
@@ -826,7 +855,9 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 		// after `file`. Same function the valueless spelling and the handler use, so one
 		// mistake cannot get three explanations.
 		if kind == "file" && key == "" {
-			return &Error{Op: op.Name, Msg: FilePathIsSingular(op.Name, "", holes.spell(rest[at+1].text)), Usage: op.Usage}
+			// Same reason: this refusal is about the file form's path, so a channel
+			// read underneath it is a different verb's example.
+			return &Error{Op: op.Name, Msg: FilePathIsSingular(op.Name, "", holes.spell(rest[at+1].text)), Usage: op.Usage, NoExample: true}
 		}
 		// THE FIRST SENTENCE IS TRUE EITHER WAY; THE ADVICE UNDER IT IS NOT.
 		//
@@ -836,7 +867,29 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 		// was told to quote --tail, which no statement can do — the caller quotes,
 		// retries, and is refused again (dogfood round two). What is left is a word
 		// nothing reads, so the advice names what to do with THAT word.
-		advice := "Quote a value that contains a space (--" + flag + " \"a b\"), or pass it as args."
+		// THE QUOTED ILLUSTRATION IS THE CALLER'S OWN TWO WORDS (dogfood round 25):
+		// `--grep a extra` was told to quote `--grep "a b"`, which is not the value
+		// anyone typed — a reader concludes quoting cannot join a stray word to the
+		// value, and re-guesses. Quoting `"a extra"` IS the other reading of that
+		// line, and it is now visible as one.
+		quote := "Quote a value that contains a space (" + "--" + flag + " " +
+			strconv.Quote(holes.spell(value)+" "+holes.spell(rest[at+1].text)) + "), or pass it as args."
+		advice := quote
+		if !flagHasDomain(op, flag) && kind == "file" && key != "" {
+			// BOTH READINGS, because the word can be either — and THE SECOND PATH GOES
+			// FIRST, because a file statement already has its path and the stray word is
+			// the one the reply has to act on. Leading with the quoting advice sent the
+			// caller to add quotes instead of moving the path (dogfood round 13).
+			//
+			// A WORD THAT IS SPELLED LIKE A PATH IS NOT PART OF A VALUE: quoting
+			// `--data x /a` into `--data "x /a"` is the one thing nobody meant, so
+			// that reading drops the quote advice and leaves the one-path refusal alone
+			// (dogfood round 14). A plain word like `b` in `--data a b` keeps both.
+			advice = FilePathIsSingular(op.Name, key, holes.spell(rest[at+1].text))
+			if !looksLikeAPath(rest[at+1].text) {
+				advice += " " + quote
+			}
+		}
 		if flagHasDomain(op, flag) {
 			if kind == "file" && key != "" {
 				// A file statement already names its path, so the stray word is a second
@@ -851,6 +904,10 @@ func checkValueWasNotCutOff(op Op, flag, value string, rest []word, at int, hole
 			Msg: "--" + flag + " took " + strconv.Quote(holes.spell(value)) + " as its value, and " + strconv.Quote(holes.spell(rest[at+1].text)) +
 				" is a separate word after it — so it is not part of the value and nothing would use it.\n" + advice,
 			Usage: op.Usage,
+			// A FILE STATEMENT GETS NO CHANNEL EXAMPLE (dogfood round 24): the Example
+			// header is SummaryExample(op) — `read a1f3:1 --grep RE --tail 5` — printed
+			// on a refusal whose body just said the file form takes neither shape.
+			NoExample: kind == "file",
 		}
 	}
 	return nil
@@ -1330,7 +1387,7 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 	case bin.Op == syntax.PipeAll:
 		return refuse("`|&` is not a termcp operator: a pipeline moves BYTES from one node to another, " +
 			"and each side has exactly one stream. Use `|`, and pick the left side's stream with " +
-			"`read … --stream o|e`.")
+			"`read … --stream o|e|all`.")
 	case left.Pipe != nil || right.Pipe != nil || right.Piped:
 		return refuse("a pipeline here has exactly two ends: " + pipePairsPhrase(g) + ". " +
 			"Chaining a third is refused rather than run in an order you would have to guess — " +
@@ -1780,7 +1837,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			// run, and refusing it would break `run s1:0 $1 --version`.
 			return Statement{}, false, &Error{
 				Op:    name,
-				Msg:   "flags come before the payload, not after it: " + name + " " + f + " <payload>",
+				Msg:   "flags come before the payload, not after it: " + name + " <target> " + f + " <payload>",
 				Usage: op.Usage,
 			}
 		}
@@ -1797,6 +1854,16 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 			if !allowedFlag(op, key) {
 				msg := "unknown flag for " + name + ": --" + key
 				hint := flagsOf(op)
+				if out.Kind == "ext" && (name == "create" || name == "edit") {
+					// THE HINT FOR THE WHOLE VERB IS THE WRONG LIST HERE: it names
+					// --host and --port, and an extension is a document — an agent
+					// that follows it writes a second refused line (dogfood round 9).
+					takes := "create ext takes --template and --values"
+					if name == "edit" {
+						takes = "edit ext takes --template, --values, --old-text and --new-text"
+					}
+					hint = takes + "; every field of an extension is a key in config.toml, not a flag"
+				}
 				if retired, ok := op.RetiredFlags[key]; ok {
 					msg += "\n" + retired
 					hint = ""
@@ -1904,6 +1971,14 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 		// function: two wordings for one mistake is how a page and a refusal disagree.
 		if out.Kind == "file" {
 			msg = FilePathIsSingular(name, out.Key, extra)
+		}
+		// AN EXTENSION INSTANCE HAS NO ADDRESS FORM EITHER. `close <session>:99` is
+		// advice about channels; on `close ext x abc` the word is an instance handle
+		// and the thing that takes it is `--channel` (dogfood round 4, #406).
+		if out.Kind == "ext" && name == "close" {
+			msg = "close ext takes no word after the name — the rest of the line (" + extra + ") " +
+				"would be read by nobody.\n" +
+				"An instance a caller holds is named with a flag: `close ext " + out.Key + " --channel <shell_id>`."
 		}
 		return Statement{}, false, &Error{Op: name, Msg: msg, Usage: op.Usage}
 	}
@@ -2039,7 +2114,7 @@ func pipeUsage(g *Grammar) string {
 	if src == "" || sink == "" {
 		return ""
 	}
-	usage := src + " <session> <index> [--stream o|e] | " + sink + " <session> file <path>"
+	usage := src + " <session> <index> [--stream o|e|all] | " + sink + " <session> file <path>"
 	for _, p := range g.PipePairs() {
 		if p[0] == src && p[1] == sink {
 			continue

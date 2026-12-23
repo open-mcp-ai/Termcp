@@ -28,7 +28,8 @@ func capabilityPage() string {
 	b.WriteString("capability — the names an extension's (and a session's) gate is written in\n\n")
 	b.WriteString("A capability is ONE permission, named `noun.verb`: `shell.input` is \"type into a\n")
 	b.WriteString("channel\", `file.write` is \"change a file\". A gate is a set of them — an extension's\n")
-	b.WriteString("--allow, a session's template — and everything outside the set is refused, not\n")
+	b.WriteString("`allow` in config.toml, a session's template — and everything outside the set is\n")
+	b.WriteString("refused, not\n")
 	b.WriteString("trimmed. This list is generated from the table the gates themselves consult.\n\n")
 	fmt.Fprintf(&b, "%d capabilities\n\n", len(caps))
 	// The three facts that decide what a caller does with a name: which gate it sits
@@ -67,13 +68,20 @@ WHAT A GATE IS MADE OF
 
   NOT FLAGS. "create ext x --allow ..." is refused, because an extension is a document
   and its gate is written in the file; the only writers are --template, --values,
-  --old-text and --new-text. No directive declares --allow or --paths at all, so a line
+  --old-text and --new-text (--old-text/--new-text are edit's, since a create has
+  nothing to match against). No directive declares --allow or --paths at all, so a line
   carrying one is refused by name rather than quietly dropped.
 
 A REFUSAL NAMES BOTH SIDES: 403 with "Error-Code: forbidden" when the capability is not
-in the set, and the body quotes the capability id and the template's list. A path
+in the set, and the body quotes the capability id and the template's list. A route that
+refuses by ROLE instead — the keychain and config-at-rest routes answer 403 to
+X-Termcp-Role: agent, and the key list still answers 200 to it (see help ui) — is not
+in this table on purpose: a capability is a name a GATE is written in, and no template
+can ever hold these keys, so there is no name to put in an allow list. A path
 refusal names the pattern that did not match. Review is the other outcome: a capability
-whose gate is review answers 202 and waits (see help review), which is not a refusal.
+whose gate is review answers 202 with review_pending and does not run (see help review) —
+that is not a refusal, and it is not a wait either: the call has returned, and the state
+changes only when the person decides.
 `)
 	return b.String()
 }

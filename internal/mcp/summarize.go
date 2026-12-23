@@ -31,7 +31,7 @@ import (
 // because they are properties of a CALL (which action this one invoked), not of
 // the capability.
 func kindFor(tool string, args map[string]any) approval.Kind {
-	if isDownload(lookupGate(tool), args) {
+	if isDownload(lookupGate(tool, args), args) {
 		return approval.KindFileWrite
 	}
 	action := getString(args, "action", "")

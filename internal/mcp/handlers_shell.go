@@ -566,6 +566,15 @@ func (s *Server) handleReadOutput(ctx context.Context, request mcp.CallToolReque
 func (s *Server) resolveOutputSource(id string) (*transcript.Source, *mcp.CallToolResult) {
 	src, err := transcript.Resolve(s.sessMgr, s.msgMgr, id)
 	if err != nil {
+		// THE SAME 404 THE OTHER CHANNEL VERBS GIVE (dogfood round 21): `get <s>:0`
+		// says where the counting starts, and `read <s>:0` — the verb a caller reaches
+		// for first — answered the bare sentence, so the hint only arrived if they
+		// asked the other verb. Both go through shellNotFoundMessage now.
+		var te *transcript.Error
+		if errors.As(err, &te) && te.Kind == transcript.ErrShellNotFound &&
+			te.Msg == fmt.Sprintf("Shell '%s' not found", id) {
+			return nil, toolError(CodeShellNotFound, "%s", s.shellNotFoundMessage(id))
+		}
 		return nil, toolResultForErr(err)
 	}
 	return src, nil

@@ -370,7 +370,11 @@ func (s *Client) WriteFile(remotePath string, offset *int64, data string, mode s
 	return s.writeInline(remotePath, offset, data, mode)
 }
 
-func (s *Client) writeInline(remotePath string, offset *int64, data string, mode string) (WriteReport, error) {
+// DecodePayload is the ONE place that turns --data plus --mode into the bytes a write
+// would send. It is separate from the write because the batch preview needs the same
+// answer without a file: the dry run used len(data) and so counted a hex payload's
+// CHARACTERS as the bytes it would write (dogfood round 12).
+func DecodePayload(data, mode string) ([]byte, string, error) {
 	var raw []byte
 	var decodedSummary string
 	switch mode {
@@ -381,9 +385,14 @@ func (s *Client) writeInline(remotePath string, offset *int64, data string, mode
 		// Dockerfiles, C source code, and scripts with inline \n needed all along.
 		raw = []byte(data)
 	case "hex":
-		decoded, err := encoding.HexDecode(data)
+		// A `hex:` PREFIX IS THE SAME REQUEST WRITTEN TWICE, not an error: writing
+		// `--mode hex --data hex:00ff` said "hex" in both places and used to answer 500
+		// "hex decode: invalid hex at position 0" — a 500 for a wording, with the fix
+		// nowhere in the message (dogfood round 11).
+		payload := strings.TrimPrefix(data, "hex:")
+		decoded, err := encoding.HexDecode(payload)
 		if err != nil {
-			return WriteReport{}, fmt.Errorf("hex decode: %w", err)
+			return nil, "", fmt.Errorf("hex decode: %w (--mode hex takes hex pairs; a `hex:` prefix is allowed and not required)", err)
 		}
 		raw = decoded
 	case "text", "":
@@ -397,13 +406,12 @@ func (s *Client) writeInline(remotePath string, offset *int64, data string, mode
 		// this one produces a file that parses as neither hex nor the intended
 		// bytes, and the caller has no reason to look.
 		//
-		// Only the text mode interprets the prefix: `--mode hex --data hex:00ff` is a
-		// caller writing those characters deliberately, and a mode that already says
-		// "hex" must not then read a prefix off the front of its own payload.
+		// The hex mode trims the same prefix off its payload (see above), because
+		// both spellings ask for the same bytes; the raw mode never looks at it.
 		if hex, ok := strings.CutPrefix(data, "hex:"); ok {
 			decoded, err := encoding.HexDecode(hex)
 			if err != nil {
-				return WriteReport{}, fmt.Errorf("hex decode after the `hex:` prefix: %w", err)
+				return nil, "", fmt.Errorf("hex decode after the `hex:` prefix: %w", err)
 			}
 			raw = decoded
 			break
@@ -414,7 +422,15 @@ func (s *Client) writeInline(remotePath string, offset *int64, data string, mode
 			decodedSummary = summary.String()
 		}
 	default:
-		return WriteReport{}, fmt.Errorf("unknown mode %q", mode)
+		return nil, "", fmt.Errorf("unknown mode %q", mode)
+	}
+	return raw, decodedSummary, nil
+}
+
+func (s *Client) writeInline(remotePath string, offset *int64, data string, mode string) (WriteReport, error) {
+	raw, decodedSummary, err := DecodePayload(data, mode)
+	if err != nil {
+		return WriteReport{}, err
 	}
 
 	f, off, err := s.openForWrite(remotePath, offset)

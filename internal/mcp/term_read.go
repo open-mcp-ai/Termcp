@@ -988,48 +988,8 @@ func (s *Server) windowSlot(stmt directive.Statement, win termArgs, doc map[stri
 	//
 	// still_running is that fact, stated once. It is not an error — the command was
 	// accepted and is running — so the code stays whatever the window said.
-	if status, exit, closed := s.channelExitState(stmt.Target); closed {
-		headers["Status"] = status
-		if exit != nil {
-			headers["Exit-Code"] = fmt.Sprint(*exit)
-			// 126 AND 127 ARE TWO ANSWERS, AND THE SHELL'S OWN WORDS DO NOT TELL THEM
-			// APART (issue #191). "permission denied" covers both "this file has no
-			// execute bit" and "this filesystem is mounted noexec", and the caller who
-			// reads it starts chmod-ing a file that is already 755. "command not
-			// found" is a PATH answer. Neither is a fact about the terminal, so it is
-			// stated rather than guessed at: the two causes are named, and the mode is
-			// one command away (`--op stat` reports it).
-			if *exit == 126 {
-				headers["Hint"] = "exit 126: the program exists but could not be executed. Check its mode " +
-					"(`get <session> file <path> --op stat` reports mode/uid/gid); a filesystem mounted noexec " +
-					"refuses execution even at 755, which `mount` on the remote will show."
-			} else if *exit == 127 {
-				headers["Hint"] = "exit 127: the shell could not find that program — check the name and the " +
-					"remote PATH, not the file's permissions."
-			}
-			// WHO ASKED DECIDES WHETHER A NON-ZERO EXIT IS THIS REPLY'S FAILURE.
-			//
-			// `run` reports the command it just sent, so a non-zero exit is news
-			// about THIS call and 500 is right. `read` reports a transcript, and the
-			// transcript is readable whether or not the program in it succeeded —
-			// turning that into 500 made a successful read look broken, and dragged
-			// every other statement in the same cmd down with it (isError is a
-			// property of the whole call).
-			//
-			// The exit code stays in its header either way, and Error-Code still names
-			// it, so a caller that wants to treat it as a failure has the fact. What
-			// it no longer gets is a status that says the READ failed.
-			if code < 400 && *exit != 0 {
-				// The command ran and the stream was read successfully. Its non-zero
-				// status is a failing slot fact, not a failed request: callers can
-				// inspect Exit-Code / Error-Code, while `;` and `&&` continue to work
-				// according to the documented request-level status contract (#240).
-				headers["Error-Code"] = "child_exit"
-				if stmt.Op != "read" {
-					headers["Error-Code"] = "command_failed"
-				}
-			}
-		}
+	if _, _, closed := s.channelExitState(stmt.Target); closed {
+		s.exitStateHeaders(stmt, headers, code)
 	} else if (stmt.Op == "run" || stmt.Op == "type") && s.pipeRunning(stmt.Target) {
 		// PIPE ONLY, because only a pipe has a completion signal to miss.
 		//
@@ -1043,6 +1003,64 @@ func (s *Server) windowSlot(stmt directive.Statement, win termArgs, doc map[stri
 		headers["Still-Running"] = "true"
 	}
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
+}
+
+// exitStateHeaders records a CLOSED channel's terminal state on a reply: Status,
+// Exit-Code, the 126/127 Hint, and the non-zero-exit Error-Code.
+//
+// ONE FUNCTION because two replies read a stream — the plain read (`readSlot`) and a
+// searched one (`readGrepFrom`, which `run --grep` and `read --grep` both use) — and
+// the searched one carried none of these: `run --grep` on a command that exited
+// non-zero answered 200 with no Exit-Code at all, while help run promised "exit status
+// still rides in Exit-Code — those are properties of the reply, not of a channel"
+// (dogfood round 30).
+func (s *Server) exitStateHeaders(stmt directive.Statement, headers map[string]string, code int) {
+	status, exit, closed := s.channelExitState(stmt.Target)
+	if !closed {
+		return
+	}
+	headers["Status"] = status
+	if exit == nil {
+		return
+	}
+	headers["Exit-Code"] = fmt.Sprint(*exit)
+	// 126 AND 127 ARE TWO ANSWERS, AND THE SHELL'S OWN WORDS DO NOT TELL THEM
+	// APART (issue #191). "permission denied" covers both "this file has no
+	// execute bit" and "this filesystem is mounted noexec", and the caller who
+	// reads it starts chmod-ing a file that is already 755. "command not
+	// found" is a PATH answer. Neither is a fact about the terminal, so it is
+	// stated rather than guessed at: the two causes are named, and the mode is
+	// one command away (`--op stat` reports it).
+	if *exit == 126 {
+		headers["Hint"] = "exit 126: the program exists but could not be executed. Check its mode " +
+			"(`get <session> file <path> --op stat` reports mode/uid/gid); a filesystem mounted noexec " +
+			"refuses execution even at 755, which `mount` on the remote will show."
+	} else if *exit == 127 {
+		headers["Hint"] = "exit 127: the shell could not find that program — check the name and the " +
+			"remote PATH, not the file's permissions."
+	}
+	// WHO ASKED DECIDES WHETHER A NON-ZERO EXIT IS THIS REPLY'S FAILURE.
+	//
+	// `run` reports the command it just sent, so a non-zero exit is news
+	// about THIS call and 500 is right. `read` reports a transcript, and the
+	// transcript is readable whether or not the program in it succeeded —
+	// turning that into 500 made a successful read look broken, and dragged
+	// every other statement in the same cmd down with it (isError is a
+	// property of the whole call).
+	//
+	// The exit code stays in its header either way, and Error-Code still names
+	// it, so a caller that wants to treat it as a failure has the fact. What
+	// it no longer gets is a status that says the READ failed.
+	if code < 400 && *exit != 0 {
+		// The command ran and the stream was read successfully. Its non-zero
+		// status is a failing slot fact, not a failed request: callers can
+		// inspect Exit-Code / Error-Code, while `;` and `&&` continue to work
+		// according to the documented request-level status contract (#240).
+		headers["Error-Code"] = "child_exit"
+		if stmt.Op != "read" {
+			headers["Error-Code"] = "command_failed"
+		}
+	}
 }
 
 // channelExitState reports a handle's terminal state.
@@ -1067,6 +1085,16 @@ func (s *Server) channelExitState(handle string) (status string, exit *int, clos
 				info := cs.Info()
 				if info.Status == "exited" || info.Status == "error" {
 					return string(info.Status), info.ExitCode, true
+				}
+				return "", nil, false
+			}
+			// A REAPED CHANNEL IS STILL A CHANNEL: once the shell left the live map its
+			// index only exists in the snapshot, and `read` serves its bytes from there —
+			// so a read that answered 204 here said "still alive, nothing new" about a
+			// channel that had ended (dogfood round 20).
+			if sh, ok := sess.SnapshotShellByIndex(h.Index); ok {
+				if sh.Status == "exited" || sh.Status == "error" {
+					return string(sh.Status), sh.ExitCode, true
 				}
 			}
 		}

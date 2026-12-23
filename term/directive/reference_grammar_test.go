@@ -320,3 +320,25 @@ func TestAnUnreadPositionalWordIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestAStrayWordAfterAnExtNameNamesTheFlag is the drift pin for dogfood round 4: the
+// `ext` page used to teach `close ext <name> [<channel>]` positionally while the parser
+// refused it, and the refusal sent the reader to `<session>:99` — advice about channels
+// for a word that was an instance handle. Both halves were wrong in the same way, so
+// the sentence the reader actually gets is pinned here.
+func TestAStrayWordAfterAnExtNameNamesTheFlag(t *testing.T) {
+	_, err := Parse(`close ext boxfs abc123`)
+	if err == nil {
+		t.Fatal("a positional word after the extension name parsed; it would be read by nobody")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "--channel") {
+		t.Errorf("the refusal does not name the flag that takes the word:\n%s", msg)
+	}
+	if strings.Contains(msg, "<session>:99") {
+		t.Errorf("the refusal advises a channel address for an extension instance:\n%s", msg)
+	}
+	if _, err := Parse(`close ext boxfs --channel abc123`); err != nil {
+		t.Errorf("the spelling the refusal names is itself refused: %v", err)
+	}
+}

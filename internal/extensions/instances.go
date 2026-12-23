@@ -702,6 +702,15 @@ func (r *Reconciler) ReleaseTarget(name, target, shellID string) (int, error) {
 		}
 	}
 	if shellID != "" && !found {
+		// THE RECONCILER'S OWN CHANNEL IS NOT A CALLER'S INSTANCE (#406). Answering "not
+		// running an instance with shell id X" about the handle `get ext` had just
+		// printed read as a contradiction: the row said available and named that handle.
+		for _, st := range states {
+			if st.shellOf() == shellID {
+				return 0, fmt.Errorf("%s is the channel the reconciler runs this extension on, not an "+
+					"instance a caller holds: `restart ext %q` drops it and builds it again", shellID, name)
+			}
+		}
 		return 0, fmt.Errorf("extension %q is not running an instance with shell id %q", name, shellID)
 	}
 	r.notifyChange(name)
@@ -768,6 +777,50 @@ func (r *Reconciler) StopNow(name string) (int, error) {
 	r.closeUnnamedGroups()
 	r.notifyChange(name)
 	return closed, nil
+}
+
+// RestartTarget drops what an extension is running — its channel, its tunnels and any
+// instance a caller asked for — and brings it up again from the document.
+//
+// IT IS NOT RetryTarget, and the channel is the difference. A retry is a probe, and a
+// probe reuses a channel that still answers (#322): right for "is it up", wrong for "it
+// answers, and what it answers is wrong". A resident extension wedged behind its own
+// output answers — that is what keeps the probe from rebuilding it — so the only way to
+// a fresh process is to take the channel away first (#406).
+//
+// IT IS NOT AN EDIT EITHER. apply ext re-reads the document and rebuilds only when the
+// file moved; here the file is fine and the PROCESS is what is wrong, so the fingerprint
+// that would say "nothing changed" is beside the point.
+func (r *Reconciler) RestartTarget(name, target string, wait time.Duration) (Status, error) {
+	ext, err := r.loadTarget(name, target)
+	if err != nil {
+		return Status{}, err
+	}
+	if !ext.IsEnabled() {
+		return Status{}, ErrDisabled
+	}
+	st := r.stateFor(name, ext.Target)
+	// A RESTART IS AN ASK, so it undoes a stop for the same reason Retry and Acquire do.
+	st.clearStopped()
+	// THE INSTANCES GO TOO. "Drop what it is running" is not only the reconciler's own
+	// channel: an on-demand instance is a process of this extension, and keeping it alive
+	// across a restart would hand the caller back the very process it asked to be rid of.
+	r.closeInstances(st, "", "restarted by a caller")
+	// THE CONNECTION IS KEPT. detach closes this extension's channel and its tunnels and
+	// leaves the group's session alone: another extension may be on it, and restarting
+	// this one must not restart its neighbour.
+	r.detach(st)
+	st.stopIdle()
+	st.mark(StatusUnavailable)
+	st.resetRetryBudget()
+	r.notifyChange(name)
+	st.want()
+	if ext.Lazy() {
+		// A LAZY TEMPLATE IS STARTED BY BEING NAMED, which is what the page promises.
+		return r.AcquireTarget(name, ext.Target, wait)
+	}
+	r.retryTargetNow(name, ext.Target)
+	return r.awaitTarget(name, ext.Target, wait)
 }
 
 // ExplainClosed answers "what happened to the handle I was using" for a session

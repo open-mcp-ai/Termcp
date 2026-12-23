@@ -354,6 +354,12 @@ func (s *Server) extStdioPromptGet(ctx context.Context, stmt directive.Statement
 		return *slot
 	}
 	if out, ok := renderPromptMessages(stmt, reply, "`read "+handle+" --frame`", win); ok {
+		if out.Headers["Decoded-Bytes"] != "" {
+			// THE SAME PROMISE AS THE TOOL DOOR (issue #407): this call consumed the
+			// frame, so the ref it prints is only true if the frame is parked first.
+			s.parkFrame(ctx, s.channelStateKey(cs.ID), envelope.Slot{Code: 200,
+				Headers: map[string]string{"Path": stmt.Path}, Body: reply})
+		}
 		return out
 	}
 	if msg := frameErrorMessage(reply); msg != "" {

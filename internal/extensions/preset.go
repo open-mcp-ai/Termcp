@@ -175,15 +175,18 @@ func DerivedAllow(e *Extension) []string {
 	if len(e.Exposes) > 0 {
 		add(capability.FileRead, capability.FileStat)
 	}
-	// A FORWARD IS VISIBLE BUT NOT OPERABLE BY THE AGENT: the tunnel is the operator's, and
-	// letting the extension open and close its own would make the whitelist a way to reach
-	// a network the profile did not grant.
+	// A FORWARD IS PUBLISHED BY THE TEMPLATE, AND WHAT THE AGENT MAY DO WITH IT IS
+	// LOOK AT IT AND TAKE IT DOWN. Opening one stays out on purpose: letting the
+	// extension choose its own listener would make the whitelist a way to reach a
+	// network the profile did not grant. Closing is the other direction — it removes a
+	// reach that already exists — and it is the only way a caller replaces a tunnel
+	// that is listening and no longer forwarding anything (issue #408).
 	if len(e.Forwards) > 0 {
-		add(capability.ForwardList)
+		add(capability.ForwardList, capability.ForwardClose)
 	}
 	for _, t := range e.Targets {
 		if len(t.Forwards) > 0 {
-			add(capability.ForwardList)
+			add(capability.ForwardList, capability.ForwardClose)
 		}
 	}
 	// CHANNELS ARE THE SHAPE'S OWN SURFACE: whatever kind they declare is what the

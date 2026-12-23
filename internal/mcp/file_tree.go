@@ -115,9 +115,18 @@ func (s *Server) writeTree(ctx context.Context, cli *sftp.Client, sessionID, rem
 	for _, p := range paths {
 		full := joinRemoteForHint(remotePath, p)
 		if dryRun {
-			b.WriteString("would write  " + full + "  " + fmt.Sprint(len(files[p])) + " bytes\n")
+			// THE COUNT IS THE DECODED SIZE, not the payload's character count: with
+			// --mode hex, "00ff" writes two bytes and a preview that said four was
+			// answering a different question than the write does (dogfood round 12).
+			decoded, _, derr := sftp.DecodePayload(files[p], mode)
+			if derr != nil {
+				failed++
+				b.WriteString("FAIL  " + full + "  " + firstLineOf(derr.Error()) + "\n")
+				continue
+			}
+			b.WriteString("would write  " + full + "  " + fmt.Sprint(len(decoded)) + " bytes\n")
 			written++
-			bytes += int64(len(files[p]))
+			bytes += int64(len(decoded))
 			continue
 		}
 		if parent, ok := splitRemoteParent(full); ok {

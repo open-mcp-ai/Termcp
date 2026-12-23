@@ -40,6 +40,12 @@ name like ` + "`dogfood`" + ` is whatever the person who built this binary chose
 identifies the build to them, not a release to you — only a ` + "`vX.Y.Z`" + ` (or ` + "`vX.Y.Z-rc.N`" + `)
 matching a changelog section names a published build.
 
+A BUILD FROM AN UNTAGGED COMMIT LOOKS LIKE THIS: ` + "`v0.2.11-0.20261222040112-83c7aa3e9acc`" + ` — Go's
+pseudo-version, built by ` + "`go build`" + ` inside the repository, where the middle number is
+the commit's timestamp and the last is its hash. A ` + "`+dirty`" + ` suffix means the tree had
+uncommitted changes, so the hash names the commit it started from and NOT the code that
+ran. Neither is a release: nothing published carries either form.
+
 The Web UI shows the same value in its header, and the daemon's own start line prints it.
 `)
 	return strings.TrimRight(b.String(), "\n")

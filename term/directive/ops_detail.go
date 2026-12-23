@@ -45,10 +45,13 @@ configuration plus a process, not a plugin you write code against.
 
 THE SAVED CONFIGURATION IS A DOCUMENT, config.toml, AND IT IS THE WHOLE WRITE:
 
-  create ext <name> --template @config.toml    write it; --values fills the document's holes
+  create ext <name> --template @config.toml    write it; --values answers its holes
+                                               (into config.local.toml, a file of its own —
+                                               never into the document, see below)
   get ext <name> --template                    read it back, byte for byte
   edit ext <name> --old-text $1 --new-text $2  change one place (must match exactly once)
   apply ext <name>                             re-read it, rebuild only if something changed
+  restart ext <name>                           the document is fine and the process is not
 
 ext <name> IS THE SAVED ONE; ext:<name> IS THE RUNNING ONE. The colon form is a stable
 address, so it survives a restart (the handle ` + "`open ext`" + ` prints does not):
@@ -73,25 +76,34 @@ not there is refused by name, and that refusal comes from the handler, so a dry_
 the same line answers 200 — it checked the grammar, not the disk.
 
 There are NO field flags. command, allow, resident and the rest are KEYS in the
-document, not flags on the call: the flags that used to write them were deleted, because
-each one rewrote the file from the values it knew and dropped every key it did not. The
+document, not flags on the call: a flag per key would rewrite the file from the values it
+knew and drop every key it did not. The
 full list of keys is in ` + "`help ext --all`" + `.
 
-A DOCUMENT THAT DECLARES NO CAPABILITY IS REFUSED — command, url, paths, forward, or
-mode = "pty" — and the refusal spells that list out, so a first attempt that misses it
-learns the rule from the error rather than from this page.
+A DOCUMENT THAT DECLARES NO CAPABILITY IS REFUSED — command, url, paths, forward, expose,
+channel, or mode = "pty" — and the refusal spells the same list out, so the rule is in two
+places: here and in the error.
 
 THREE SPELLINGS OF allow, THREE MEANINGS, and they are worth telling apart:
 
-  (no allow key)          the set the SHAPE needs, worked out for you. A command or url
-                          gets type/read/key; paths gets read-only file access. This is
-                          what you want almost always: no capability names to learn.
+  (no allow key)          the set the SHAPE needs, worked out for you: command or url
+                          gets shell.input, shell.key, shell.output,
+                          shell.reader.register, shell.reader.unregister, session.info
+                          and mcp.open; pty the same without mcp.open; paths gets
+                          file.read, file.stat and file.urls; expose gets file.read and
+                          file.stat; forward gets forward.list and forward.close;
+                          channels get the union of their kinds. This is what you want
+                          almost always — no allow list to write, and help ext --all
+                          spells out the one each shape derives.
   allow = []              NOTHING. The extension runs (its channels come up) and the
                           agent may not touch it. This is how you say "operator only".
   allow = ["file.read"]   exactly these, and nothing the shape would have added.
 
-The derived set is deliberately NARROW: writing, opening peers, terminating, and the
-forward tunnel are not implied by any shape. Add what you need.
+The derived set is deliberately NARROW, and EXHAUSTIVE: whatever the list above does
+not name is not there — file.write, file.delete, file.rename, session.terminate,
+shell.resize and forward.open are examples, not a boundary: ` + "`help capability`" + ` lists all
+46, every one of them (file.fs, ext.call, profile.edit and the rest included) has to be
+in the list. ` + "`help capability`" + ` is the whole set; add what you need.
 
 ` + "`help capability`" + ` is the vocabulary and ` + "`get ext <name> --all`" + ` is one instance's own manual.
 
@@ -206,7 +218,7 @@ var ops = []Op{
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
 		Flags:     []string{"all", "json", "tools"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all] [--tools]   |   ls host   |   ls ext [--json]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext [--json | --tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -244,7 +256,7 @@ var ops = []Op{
 		RetiredFlags: map[string]string{
 			"force": "--force is gone. `close` stops and keeps the record, `rm` erases it.",
 		},
-		Usage:  "close <session> [<index>]   |   close <peer>   |   close ext <name> [<channel>]   |   close task <id>",
+		Usage:  "close <session> [<index>]   |   close <peer>   |   close ext <name> [--channel <shell_id>]   |   close task <id>",
 		Detail: closeDetail},
 	// TargetOptional: `rm --dead` names its targets by STATE rather than by name, and
 	// a verb that required a target could not say it. `rm` with neither a target nor
@@ -272,7 +284,7 @@ var ops = []Op{
 		PayloadSpan: SpanCommandLine,
 		Flags:       []string{"tail:number", "grep", "grep-limit:number", "encoding", "until", "force"},
 		Valueless:   []string{"force"},
-		Usage:       "run <channel> [--tail N] [--grep RE] $1   |   run <session> <index> $1   |   run use:<host> $1",
+		Usage:       "run <channel> [--tail N] [--grep RE] $1   |   run <session> <index> $1   |   run use:<host>|<host> $1",
 		Detail:      runDetail},
 	{Name: "input", Core: true, Kind: KindPayload, Target: true, MinArgs: 1, TargetKind: TargetChain,
 		PayloadType: PayloadVar,
@@ -314,8 +326,8 @@ var ops = []Op{
 			// lines around each match.
 			"depth:number", "limit:number", "name", "glob", "context:number"},
 		Valueless: []string{"raw", "lines", "frame", "screen", "wait"},
-		Usage: "read <session> <index> [--tail N|--from-line N|--cursor N|--reader ID] [--grep RE] [--until RE|exit|prompt]   |   " +
-			"read <session> file <path> [--grep RE [--glob G] [--context N]|--name G]   |   read <session> file <path> --mode file --local-path <local>   |   read <session> cdp|mcp|jrpc[:N][@target] [--since N] [--grep RE]   |   " +
+		Usage: "read <session> <index> [--tail N|--from-line N|--cursor N|--offset N|--reader ID] [--grep RE] [--until RE|exit|prompt]   |   " +
+			"read <session> file <path> [--offset N --bytes N|--grep RE [--glob G] [--context N]|--name G] [--depth N --limit N] [--lines|--raw] [--encoding CS]   |   read <session> file <path> --mode hex   |   read <session> file <path> --mode file --local-path <local>   |   read <session> cdp|mcp|jrpc[:N][@target] [--since N] [--grep RE]   |   " +
 			"read <session> cdp:N --at FRAME [--offset BYTES] [--bytes N]",
 		Detail: readDetail},
 	// NO TargetKind: `write <session> file <path>` names a container and
@@ -423,6 +435,17 @@ var ops = []Op{
 		Usage:     "apply ext [<name>]",
 		Detail:    applyDetail},
 
+	// RESTART IS NOT A RETRY, AND THE CHANNEL IS THE DIFFERENCE. A retry is a probe,
+	// and a probe reuses a channel that still answers (#322) — right for "is it up",
+	// wrong for "it answers, and what it answers is wrong". A restart drops the
+	// channel and its tunnels and builds the process again from the document, which
+	// is the one call a resident extension wedged behind its own output needs (#406).
+	{Name: "restart", Kind: KindFlags, Target: true,
+		Kinds:     []string{"ext"},
+		RestValue: nil,
+		Usage:     "restart ext <name>",
+		Detail:    restartDetail},
+
 	// --- no resource ---
 
 	{Name: "notify", Kind: KindPayload, Flags: []string{"level", "sticky", "on", "title", "for", "show", "quiet"}, Valueless: []string{"sticky", "show", "quiet"},
@@ -484,6 +507,8 @@ program sees a keystroke rather than the word "enter".
   enter  tab  esc  space  up  down  left  right  pageup  pagedown
   backspace  delete  home  end
   ctrl+c  ctrl+d  ctrl+z  ctrl+l  ctrl+u  ctrl+w
+  or any SINGLE character, sent verbatim (a literal ` + "`A`" + ` stays capital; the names
+  above are case-insensitive)
 
 The list is the parser's, not a summary of it: space and the page keys are what a TUI
 with no line editor is driven with, and this page has to agree with the refusal that a
@@ -520,20 +545,31 @@ soon as the consumer stops; 'reader <channel> --drop' with no id is refused rath
 treated as a registration, because a typo that leaves a resource behind is the one kind
 of typo that must not be quiet.
 
-A reader cannot be re-registered by name: the id is the only handle, and the channel
-reports its live readers through 'span'.`
+A reader cannot be re-registered by name: the id is the only handle, and nothing in
+this surface lists the readers that are open — the id returned by register is the
+only handle you will get, so keep it.`
 
-const spanDetail = `Session output index: time, byte range, line range and line start per
-span, so a window can be read by position instead of by streaming.
+const spanDetail = `Session output index: one line per span, tab-separated, in this order:
 
-Two offsets, two questions. The byte range is where the COMMAND began and ended.
-The @column is where the LINE RANGE begins — earlier, by the width of the prompt
-that preceded the command on that line. Paging by position uses the @column:
+  status <TAB> time <TAB> byte range <TAB> line range <TAB> @line start
+
+e.g. o 1797961699454 0-546 L1-26 @0 — status first, then the time in epoch
+milliseconds. A window can then be read by position instead of by streaming.
+
+Two offsets, two questions. For an OUTPUT span the byte range is where the COMMAND
+began and ended; an INPUT span is a MARK, not a range of its own, and arrives with a
+zero-width range (514-514) at the offset the line was typed. The @column is where the
+LINE RANGE begins — earlier, by the width of the prompt that preceded the command on
+that line. Paging by position uses the @column:
 read <session> <index> --from-line <line> starts exactly there, while --cursor on the
 range start lands mid-line.
 
-status: o output (the shell's own bytes), a AI input, i human input, q approval
-asked, A approved input. i/q mean a person operated; a means the agent did.
+status: o output (the shell's own bytes), a AI input (arrived through MCP), i human input
+(arrived through the HTTP/WebSocket surface — the same entrance run and read name
+Typed-By: api), q approval asked, A approved input.
+i/q mean a person operated; a means the agent did. The letters name the ENTRANCE, not
+the species: a script on the HTTP surface records the same 'i' as a person in the
+browser, and only MCP calls record 'a' (help read).
 
 THIS IS THE RECORD OF WHO PUT WHICH BYTES HERE. Every span carries the moment it
 began, its byte range, its line range, where that line starts, and the status
@@ -547,7 +583,12 @@ recorded because the transcript has to be replayable.
 A session SHARED WITH A HUMAN is normal, not an anomaly: a person can type into
 the same channel between your calls, from the Web UI, at any time. Read the index
 when "whose state is this?" matters; run and read also lift the same fact into a
-Typed-By: api header for the window they just returned.`
+Typed-By: api header for the window they just returned.
+
+A ONE-SHOT HAS NO INPUT SPAN. ` + "`run use:<host> $1`" + ` (and ` + "`run <host> $1`" + `) spawns a
+pipe whose ARGV is the line — nothing was typed into a shell, so the channel shows ` + "`o`" + `
+spans only and no Typed-By header. The absence is the accurate answer, not a missing
+record; a channel you ` + "`connect`" + ` and ` + "`run`" + ` into is where the ` + "`a`" + ` span appears.`
 
 const notifyDetail = `Toasts + a system notification on every open Web UI page; --on highlights that
 session's card. Call it BEFORE asking the human for anything — password, sudo,
@@ -611,8 +652,8 @@ beside a |, because the left half IS the session.`
 // caller does next, and guessing it from silence is how loops get written.
 const readDetail = `READING A DIRECTORY LISTS IT. read <session> file <path> answers with a
 table when the path is a directory — one row per entry: type (d/- /l), name, size,
-mtime and mode — instead of the old "is a directory" refusal, which left the caller
-parsing terminal output from a run ls. It is the same call either way: a caller that
+mtime and mode, so a caller does not have to parse terminal output from a run ls to
+see what is there. It is the same call either way: a caller that
 does not know whether its path is a file or a directory does not have to find out.
 
   read a1f3 file /srv/app                 the entries of one directory
@@ -636,7 +677,7 @@ searches FILE NAMES, on one file or on a directory:
 
 The match happens HERE, over the bytes SFTP hands back: there is no remote grep and
 no rg, so a POSIX host and a Windows one answer in the same shape — path:line:text
-for a hit and path-line-text for context, the delimiters grep has always used — and
+for a hit and path-line-text for context, the delimiters grep uses — and
 a host that has rg behaves exactly like one that does not. A directory search walks
 --depth levels (default 5, cap 10 — deeper than a listing's 1, because stopping where a
 listing stops would answer "0 matches" about a tree that has them) and --limit entries
@@ -653,17 +694,17 @@ entry that cannot be read (permissions, a broken link) is listed WITH the reason
 rather than dropped.
 
 Defaults: the new bytes since the last read, on a live channel and on a
-closed one alike. --stream o keeps stdout only, e keeps stderr only; the default
-keeps both. --cursor N is a byte offset (end+1 from Content-Range), --from-line N
-a complete line, --tail N the last N lines.
+closed one alike. --stream takes one of o (stdout only), e (stderr only) or all
+(both, the default) — the word 'both' is not a value. --cursor N is a byte offset (end+1
+from Content-Range), --from-line N a complete line, --tail N the last N lines.
 
 WITH --stream o|e THE NUMBERS ARE THAT STREAM'S, NOT THE CHANNEL'S. The channel is
 one interleaved write order, so a channel offset counts the other stream's bytes:
 "stderr starts at 7" is a fact about stdout. Every address in the reply --
 Content-Range, Offset, Next-Offset, and the N that --cursor and --offset take --
 is therefore numbered in the stream you selected, and paging with them stays inside
-it. Content-Range: bytes */0 on a stdout-only channel means "this stream is empty",
-which the old channel-wide "*/7" could not say: seven was somebody else's bytes.
+it. Content-Range: bytes */0 on a stdout-only channel means "this stream is empty" —
+0 bytes of THAT stream; the channel's own offset would count the other stream's bytes.
 
 Positions still address the BYTES, so a decode (--encoding) does not move them: a
 GBK window whose text becomes UTF-8 is still at the offsets of the bytes it came
@@ -697,20 +738,25 @@ WINDOW RUNS OUT. A plain read with nothing new waits for this channel's quiet wi
 (a few hundred ms, the same rhythm a run ends its wait on) and answers 204 with
 Completion: quiet; it does not sit out a 60s window to say the same thing, which is
 long enough for a client watchdog to kill the call first. --wait spends the whole
-window instead, for a caller that really is long-polling for bytes.
+window instead, for a caller that really is long-polling for bytes. Completion: quiet
+is a PTY's ending — an empty read of a channel that has EXITED answers 204 with
+Status / Exit-Code and no Completion, because its end is a fact rather than a quiet
+window.
 
 run ADVANCES THIS CURSOR TOO, and it has to: a run reply IS a read — it hands you
-the bytes the command produced — so a cursor that ignored it made the default
-above false for the most common flow there is. run; run; run; read used to replay
-the channel from byte zero, which is the whole scrollback and not "since the last
-read". run reads positionally, at the offset the command was submitted, so it
-never touched this cursor; now it moves it to the end of the window it showed
-you, and only when it showed you something (a folded window advances nothing).
+the bytes the command produced — so a cursor that ignored it would make the default
+above false for the most common flow there is (run; run; run; read would replay
+the channel from byte zero — the whole scrollback, not "since the last read").
+run reads positionally, at the offset the command was submitted, so it stores that offset;
+it then moves the cursor to the end of the window it showed you, and only when it showed
+you something (a folded window advances nothing).
 
-A CLOSED CHANNEL IS A CURSOR TOO, and it was not always: with no live reader to
-hold a position, the default read answered with the TAIL of the history — the same
-bytes on every call, offsets that never advanced — which reads exactly like the
-live answer and is a different question. --offset 0 is the full replay, and --tail N is still a tail.
+A CLOSED CHANNEL IS A CURSOR TOO: it keeps the same default reader a live one does, so
+the first plain ` + "`read`" + ` after it exited hands back what the cursor had not seen (usually
+the whole history) and the SECOND plain ` + "`read`" + ` of an unchanged channel answers 204 —
+which is not "it is gone", it is "nothing new since the read you already had" (round 33
+read the 204 as silence because the page used to promise the same bytes every time).
+--offset 0 is the full replay every time, and --tail N is always a tail.
 
 A PIPELINE IS A COPY, AND THE COPY IS THE ONE PIPELINE THAT MOVES BYTES HERE.
 
@@ -718,7 +764,9 @@ A PIPELINE IS A COPY, AND THE COPY IS THE ONE PIPELINE THAT MOVES BYTES HERE.
 
 A HOST CAN BE THE TARGET WITHOUT A SESSION. 'read use:<host> file <path>' (or
 'read <host> file <path>' for a saved profile) uses the pooled SSH transport and
-returns the bytes directly; it creates no session and leaves no archive tile. Use
+returns the bytes directly; you open no session of your own and leave no archive tile.
+(The pool keeps ONE session per host for these calls — it appears in 'ls' as
+the host in column 3 and is reaped when idle, 'help use'.) Use
 'connect <host>' first only when you need a channel, a terminal, or the file URLs
 that belong to a session.
 
@@ -802,9 +850,7 @@ say "decode it", exactly as above.
 
 It also decides where a byte window may end: a window that cuts inside a
 character withholds those bytes (they stay unread, the next read delivers them
-whole) instead of handing back half a sequence — which is what made a plain
-UTF-8 session answer 400 naming shift_jis, and what made a declared-charset read
-return a replacement character with no error at all. The rule belongs to the
+whole) instead of handing back half a sequence. The rule belongs to the
 charset, which is why it lives on this flag rather than on a fixed UTF-8
 assumption somewhere deeper.
 
@@ -921,7 +967,10 @@ clock every other directive uses.`
 // exists:
 //
 //   - A pipe channel's process is a child this server started, so its exit is
-//     observed. `run` returns as soon as that happens.
+//     observed. `run` returns when that happens — OR earlier, when the output
+//     goes still for a tenth of a second after this call's own bytes, which is
+//     the same rule a resident pipe uses and the reason a command that printed
+//     and then went quiet answers Still-Running rather than waiting its own end.
 //   - A pty is a terminal. Whatever runs inside it is the shell's child, not
 //     ours, and a terminal does not report "the command inside me finished".
 //     There is no signal to wait for, so `run` on a pty waits for the OUTPUT to
@@ -984,16 +1033,18 @@ THE SAME IS TRUE OF A PIPE. Its stdin is a real stdin: whoever holds the other e
 a person, a supervisor, another tool — can type into it between your calls. So
 "nothing came back" never means "nothing is running", on either kind of channel.
 
-WHEN THIS CALL RETURNS. A pipe channel's process is a child this server started,
-so its exit is observed and run returns as soon as it happens. A pipe that stays
-alive across commands — a shell you keep open — has no exit of its own to report,
-so there the wait ends when the output stops moving: a tenth of a second with no
-new byte. A pty has no exit to observe at all: whatever runs inside it is the
-shell's child, and a terminal has no "the command finished" signal. run on a pty
-therefore waits for the stream to go STILL — half a second without a new byte
-ends the wait, longer than a pipe needs because a prompt repaints itself — and
-falls back to timeout seconds (default 2) only while the command has printed
-nothing at all, where there is nothing else to watch.
+WHEN THIS CALL RETURNS. A pipe's process is a child this server started, so its exit IS
+observed — but that is ONE of two endings, and quiet applies to a one-shot too:
+whichever comes first, the exit or the output stopping after this call's own bytes (a
+tenth of a second with no new byte; Waited counts the whole call). 'echo partial;
+sleep 3' answers at the quiet window — 200, Still-Running: true, a Channel. No byte yet
+is NOT an ending: with nothing to watch the wait runs to timeout and answers 204
+(Still-Running: true on a pipe). A pipe kept alive across commands only ends on quiet.
+A pty has no exit to observe at all: whatever runs inside it is the shell's child, and a
+terminal has no "the command finished" signal. run on a pty therefore waits for the
+stream to go STILL — half a second without a new byte, longer than a pipe needs because
+a prompt repaints itself — and falls back to timeout seconds (default 2) only while the
+command has printed nothing at all, where there is nothing else to watch.
 
 The half second is a STARTING bet, not a constant: a channel that has shown its
 chunks arriving closer together stops paying for a slower shell elsewhere, down to
@@ -1003,32 +1054,40 @@ THE REPLY DOES NOT CLAIM THE COMMAND FINISHED, because a pty gives nothing to ba
 that on: a finished command and one that is working without printing are the same
 bytes. So Completion appears ONLY when there is evidence to name:
 Completion: matched when your own --until pattern was observed, Completion: exit when
-the remote shell reported the end itself (OSC 133, together with Exit-Code). The
+the end was observed with a status — the remote shell's OSC 133 report, or (on a
+one-shot) the process exit — together with Exit-Code. A --until that did NOT match
+still says Completion: exit when the exit code was seen, because the exit code IS the
+answer, and it drops the Until header that "matched" would carry. The
 completion report is read whether or not you asked for it, so a shell with integration
 enabled gives an exit code to a plain run — the marker is in the bytes either way. NO
 Completion HEADER MEANS THE STATE IS UNKNOWN — the honest answer, not a failure: read
 the stream and decide, the way a human at the same screen would. Still-Running: true
-is the one other fact, and it means the window ran out while bytes were still
-arriving.
+is the one other fact, and it means the window ended while the command was still
+going — bytes were arriving, or (on a pipe) none had arrived yet.
 
 --until IS HOW YOU ASK FOR EVIDENCE INSTEAD OF WAITING BLINDLY. --until 'BUILD OK'
-ends the wait when that line appears. --until prompt matches a shell prompt ([$#>] at
-the end of a line); --until exit matches the shell's own OSC 133 completion report
-(FinalTerm; iTerm2, kitty, WezTerm, Ghostty, fish 4.x, Starship, oh-my-posh and the
-Windows Terminal profile emit it) and reports the status it carries. Anything else is
+ends the wait when that line appears. --until prompt matches a shell prompt as a SHAPE,
+not one glyph: a line ending on $ # > % ❯ ➜ λ, a powerline separator or box-drawing glyph,
+with an optional colour reset — so a theme that ends on something else never matches and the
+call spends its whole window, which is what a regex of your own is for (help read
+--until has the same sentence); --until exit matches the shell's own OSC 133 completion report
+(FinalTerm; iTerm2, kitty, WezTerm, Ghostty, fish 4.x, Starship, oh-my-posh and Windows
+Terminal's shell integration emit it — a shell with no integration, a stock PowerShell
+5.1 for one, sends nothing) and reports the status it carries. Anything else is
 a Go regular expression. Matching starts after the line you typed, so
 run ch "echo DONE" --until DONE cannot match its own echo, and it scans the bytes as
 they arrived rather than the ANSI-stripped text — the completion report IS an ANSI
 sequence, so a stripped view could never see it. Without --until the wait ends on
 stillness; with it, only the evidence or the window ends it.
 
-AN EMPTY REPLY DOES NOT CLAIM THE LINE IS EXECUTING. A terminal queues what it isgiven until the foreground process reads it, so a line typed while a program holds
-the terminal produces nothing — byte for byte what a silent command produces. When
-the window ends with no bytes at all, the reply says exactly that (a Hint) instead of
-Still-Running, because that header is a claim about work, and silence is not evidence
-of it. There is no header that answers "was my line read": the terminal does not have
-that signal either. If the answer matters, interrupt whatever holds the terminal
-(key <channel> ctrl+c) and the shell runs what is queued.
+ON A PTY, AN EMPTY REPLY DOES NOT CLAIM THE LINE IS EXECUTING. A terminal queues what it
+is given until the foreground process reads it, so a line typed while a program holds
+the terminal produces nothing — byte for byte what a silent command produces. With no
+bytes at all the pty reply says so in a Hint instead of Still-Running, because that
+header is a claim about work. A PIPE IS A DIFFERENT QUESTION: the server started that
+process, so 204 with Still-Running: true means it had not exited — nothing about whether
+it printed. No header answers "was my line read": the terminal has no such signal. If
+the answer matters, interrupt what holds the terminal (key <channel> ctrl+c).
 
 --force IS HOW YOU TAKE THAT RISK ON PURPOSE. A COMPOUND line (one carrying ';', '&&'
 or '|') is refused with a 409 when the channel may be held by something other than
@@ -1039,9 +1098,10 @@ segments separately, pass --until so the channel has evidence of a prompt, or pa
 guard and --force changes nothing.
 
 A reply that ends mid-output is not a lost command: the bytes are still in the
-stream. read has its own cursor and does not continue after the sample — it
-repeats what the sample already showed and then follows the stream, which is what
-makes "raise timeout" and "read again" two different answers. An empty reply
+stream. THIS REPLY ADVANCES THE READ CURSOR to the end of what it showed: read has
+its own cursor, so a plain 'read <channel>' after it continues after the window
+rather than replaying it (help read --all); the rest of the output is read by position, at the offset
+Content-Range ends on, and the whole window again from Input-At. An empty reply
 means nothing arrived inside the window at all.
 
 Content-Range on this reply numbers the CHANNEL's stream, not the reply: bytes
@@ -1089,27 +1149,42 @@ connection and answers with its output:
 The transport comes from the pool, so a host whose session you closed a moment ago
 answers without a new handshake, and the record it leaves is SMALLER, not absent:
 ONE internal session per host holds these commands as channels, and it is reaped when
-it goes idle. That session DOES appear in ls — labelled by the host, "no live
-channel" — and the reply's Channel header names the channel this command owns, so
-'read <that channel>' still returns its output while the session lives. What you do not
+it goes idle. That session DOES appear in ls — its 3rd column is the host it was pooled
+for, and get prints its name as "name: use:<host>" — and with every channel folded away
+it carries the note ` + "`(no live channel; `open` still works)`" + `. The reply's Channel header
+names the channel this command owns, so 'read <that channel>' still returns its output
+while the session lives. What you do not
 get is a handle of your own that outlives that reap.
+Callers address it as use:<host>: 'ls use:<host>' lists that one session's channels,
+'get use:<host>' reads its record. 'ls <host>' without the prefix is about the sessions
+opened on that profile, and the pool's session is not one of them — and when several
+sessions carry that word the call is the 400 that names their ids, so 'ls use:<host>' is
+the one spelling that always reaches the pool.
 That is the point: connect + run + close is three calls and leaves a session you have
 to remember to close, and most of what a caller runs is one line whose only product is
 its output.
 
 WHAT IT GIVES UP IS A CHANNEL OF YOUR OWN, so it is not 'run' on a session and does
 not pretend to be:
-  - nothing is retained for you: no cursor, no 'key'/'input' into the process. The
-    reply is what arrived before it exited, and the Channel it names is readable only
-    while the pooled session lives.
+  - nothing is retained for you: no cursor of your own, no 'key'/'input' into the
+    process. The reply is what the window caught, and the Channel it names stays
+    readable only while the pooled session lives.
   - stdin is closed. A program that asks a question reads EOF and exits, so this
     form is for commands that do not converse.
   - --tail and --grep still filter the output, and exit status still rides in
     Exit-Code — those are properties of the reply, not of a channel.
-  - timeout is a DEADLINE here, not a sample: the SSH channel's process exiting is
-    a real completion signal, so the call returns the moment it exits, and a command
-    that outlives the window is stopped and reported as Status: stopped, because a
-    one-shot has nowhere to keep a live process for a later read.
+  - timeout is a WINDOW here, not a kill: the SSH channel's process exiting is a real
+    completion signal, and the stream going still after this call's bytes ends the wait
+    too (a tenth of a second, the pipe rule on help run). Whichever comes first returns
+    the call, so a command that printed and then went quiet answers 200 with
+    Still-Running: true before its own end. A command that outlives the window KEEPS
+    RUNNING — the reply says Still-Running: true and carries the Channel, and 'read
+    <that channel>' returns the rest of its output while the pooled session lives.
+  - THE SHELL IS A PIPE'S, NOT THE ONE ls host PRINTS. A host's shell column names the
+    shell a PTY gets (pwsh.exe on Windows); a one-shot runs through the platform's POSIX
+    sh instead (sh.exe there, /bin/sh elsewhere), so write POSIX syntax and no PowerShell
+    cmdlets. Where the two disagree the reply says which ran, and a pty is the way to get
+    the shell the profile names.
   - the host profile's default_approval still applies, and a short-circuit operation
     is REFUSED when it is on: review is a session's queue, and this form has no
     session to hold the decision. 'connect' is the way to run a reviewable command.
@@ -1153,9 +1228,8 @@ the mistake answers with something that looks like a system fault. One reference
 one language, no guessing.
 
 A semicolon in cmd separates DIRECTIVES, not shell commands: run h:1 pwd; whoami
-is two termcp statements and the second is an unknown directive called whoami.
-That has not changed; what changed is where the shell's own ; goes — inside the
-value:
+is two termcp statements and the second is an unknown directive called whoami. The
+shell's own ; goes inside the value:
 
   cmd: "run h:1 $1"                   args: ["pwd; whoami; date"]
   cmd: "run h:1 $1; run h:1 $2; ps"   args: ["make build", "make test"]
@@ -1178,14 +1252,11 @@ more. Named values ($NAME) and positional ones ($1) are ONE channel under two
 spellings: the POSITION decides how a value is inserted, never which table named it,
 so a $NAME that is the whole payload behaves exactly like a $1 that is. The tables
 differ only in what is RECORDED: args and vars go to the server log verbatim, and
-secrets records the names alone. (This paragraph used to say vars was "wrong for a
-command line" and quoted the value as data; it was true before the two tables were
-merged, and it contradicted the argument's own documentation for as long as it
-survived.)
+secrets records the names alone.
 
 EVERY VALUE YOU PASS HAS TO BE NAMED SOMEWHERE IN cmd, and this is checked before
 anything runs. A value nothing references is refused rather than dropped: the
-other direction was already an error (a $NAME with no value is "vars does not
+other direction is an error too (a $NAME with no value is "vars does not
 define $X"), and a table that is wrong by one entry is invisible if the extra
 value simply never arrives. The cost is that a table shared across several calls
 has to be trimmed per call — the cheaper mistake, since a refused call says which
@@ -1207,23 +1278,33 @@ belongs to the reconciler, which is what keeps it trimmed to the template. So op
   open ext boxfs      the extension starts if it is not running, and the reply carries
                       session_id, shell_id and the template's notes
 
+'--all' BELONGS TO open ext AND TO NOTHING ELSE ON THIS VERB. 'open ext boxfs --all'
+returns the whole reference; 'help open --all' is help's OWN flag (the whole page), not a
+spelling of this one; and 'open <session> --all' is refused rather than accepted and
+ignored — a session has no longer form to widen.
+
 An extension's notes are its operating instructions, and the longest run to a page of
 protocol prose. So this reply is a SUMMARY: the notes stop at their first paragraph and
 a long capability list becomes a count, because what a caller acts on here is the handle
-and the tools, not an essay. '--all' prints the template whole, and
-'get ext <name> --all' is the same document.
+and the tools, not an essay. '--all' prints that reference whole, and
+'get ext <name> --all' is the same document. Neither is the template itself: those bytes
+are 'get ext <name> --template'.
 
 An extension with no forward and no resident=true is started ON DEMAND. Every call gets
-a new instance. An instance nobody touches for its configured idle window is closed, and
-the id that named it then answers with when and why instead of "not found".
+a new instance (that is the LAZY case; a session that already holds a declared channel
+keeps it — ` + "`help ext`" + ` says which shapes share one). An instance nobody touches for
+its configured idle window is closed, and the id that named it then answers with when
+and why instead of "not found".
 
   close ext boxfs             give the instance back now instead of at the end of the
-                              window; close ext boxfs <shell_id> gives back one
+                              window; close ext boxfs --channel <shell_id> gives back one
 
 A template with a forward or resident=true is resident: a listener has no caller to
 start it, so it is up from startup and stays up. If its process exits, use
 'open ext <name>' again — the exited channel is archived and a replacement starts; a
-resident that is still running keeps the channel it has.
+resident that is still running keeps the channel it has, which is right when the
+process exited and wrong when it answers with the wrong thing: 'restart ext <name>'
+drops the channel (and its tunnels) and builds the process again.
 
 THE MODE IS SSH'S OWN RULE, which is why it needs no remembering: ssh host gives you a
 terminal, ssh host cmd runs cmd without one, ssh -t host cmd forces a terminal back.
@@ -1295,8 +1376,13 @@ reaches that page without the caller pasting an opaque id into the JSON. With on
 connection open the number may be left out; with two it may not, because guessing
 would drive the wrong browser while the reply said it worked.
 
-TO CONNECT TO A HOST, use connect. open only ever acts on a session that exists,
-which is why it cannot be confused with one: the two words name different steps.
+TO CONNECT TO A HOST, use connect — AND open <host> DOES IT TOO, WHICH THE WORDING HERE
+USED TO DENY (round 35). open's target is resolved the same way connect's is: a live
+session is reused (a channel added to it), and a name that is not one is resolved as a
+saved host profile and a NEW session is dialled for it — the ` + "`open internal --argv`" + ` and
+` + "`open mybox cdp http://…`" + ` examples in this page are that case. connect is the word when you
+want a link of your own to address by the id it answers; open is the word when you want
+a channel on whatever link the name means.
 
 ` + mcpDetail + `
 
@@ -1432,12 +1518,11 @@ the line, so a ` + "`|`" + ` written beside it is not a pair — but it is not t
 ` + "`--argv`" + ` takes ONE program and its arguments, and a value that is a command line
 (` + "`--argv ls | wc -l`" + `) is refused by name rather than run. A shell pipeline belongs in a
 payload value, where it is the shell's: ` + "`run <channel> $1`" + ` with args ["ls | wc -l"].
-And when the handshake parks on a question (the host declares ` + "`keyboard_interactive`" + `),
-the notify half does not run either: the left half answers 202 with no channel, and this
-pairing only knows how to point at a channel. The session IS addressable, so the two
-statements work — ` + "`connect prod`" + `, read the id out of the 202, then
-` + "`notify --on <that id> --show \"type the code\"`" + ` — and that is the notify shape worth
-sending here: the person has to see the question before they can answer it.
+AND THE HANDSHAKE THAT PARKS ON A QUESTION (the host declares ` + "`keyboard_interactive`" + `) STILL
+GETS ITS NOTIFY, which is the case where it matters most: the question is the person's to
+answer, so the toast must go out. There is no channel yet but there IS an id, and the
+pair points ` + "`--on`" + ` at that id. The reply carries both halves — the 202 first, then
+what the notify did (` + "`help notify`" + `).
 
 The host must already be configured: ls host lists them, create host adds one.`
 
@@ -1455,6 +1540,10 @@ THE NOUN IS PART OF THE ADDRESS, not a separate flag: what hangs off a session i
 addressed <session> <kind> <key>. Omitting the kind means channels, whose key is the
 index — so a1f3:1 and a1f3 1 are the same node.
 
+--json AND --tools BELONG TO 'ls ext' ALONE: the flat flag table cannot say so, because
+a flag is declared for the verb and not for one of its nodes. Any other listing
+refuses them by name instead of accepting a flag that changes nothing.
+
 ` + "`ls <peer>` asks the peer, not a cache: a tab list one navigation stale would\nhand out target ids that no longer attach." + lsChannelsNote + lsColumnsNote
 
 // lsColumnsNote says what a column is and what `--all` means, because both are read as
@@ -1466,15 +1555,18 @@ const lsColumnsNote = `
 read the list as data. The table is for reading and its columns are not splittable: the
 address column holds an address, and an address may itself contain a space
 (` + "`<session> mcp:2`" + `), so a caller parsing the tab-separated form with a regex reads it
-wrong and sometimes cuts a handle in half. The shape was already right; only the
-rendering stood between the caller and it.
+wrong and sometimes cuts a handle in half.
 
 THE COLUMNS ARE TAB-SEPARATED, AND THEY ARE NOT THE SAME ON EVERY KIND OF ROW — there
 is no header line, so read them from the shape:
   session row   id, state, profile, age
   channel row   handle, state, mode, name, age
-  host row      name, kind, where it goes
-  ext row       name, state, address (or a dash), notes
+  host row      name, kind, where it goes — for a local entry that third field is
+                the OS and the shell a PTY gets ('windows pwsh.exe'): ONE field
+                with a space inside it, so split on tabs, never on whitespace
+  ext row       name, state, address (or a dash), notes — the state column is the status
+                help ext names (available/idle/probing/unavailable/disabled) and the
+                address is the handle it names
 A session row can carry a FIFTH field, a note: ` + "`(no live channel; `open` still works)`" + `
 is what a pooled ` + "`use:<host>`" + ` container shows once its commands have exited.
 A dash is a fact rather than a blank: it means there is nothing of that kind to report.
@@ -1490,6 +1582,17 @@ verb:
   ls ext             lift the ten-row view; the cap is a view, not a limit on what is
                      addressable by name
 
+--all IS NOT THE ONLY WAY TO GET MORE: ` + "`get host|ext`" + ` is the full manual for one
+entry instead of the summary, and ` + "`help <node>`" + ` is the reference page, flag by flag,
+instead of the verbs.
+
+A VERB WITH NO --all REFUSES THE WORD rather than accepting one that changes nothing:
+` + "`read a1f3:1 --all`" + ` is "unknown flag for read", because a flag that parses and does
+nothing answers a different question than the one asked. --all AFTER A NODE NAME ON
+` + "`help`" + ` IS HELP'S OWN FLAG, not that verb's: ` + "`help apply --all`" + ` is a 200 and says
+the word changed nothing, because the rule above is about the verb's flags and this
+one is not one of them.
+
 --tools ON ` + "`ls ext`" + ` ANSWERS "WHICH ONE PUBLISHES THE TOOL I WAS TOLD ABOUT", in one call.
 It prints each extension's tool names instead of a placeholder, starting the
 lazy ones to find out — which is the same start the eventual ` + "`call ext:<name>`" + ` would do,
@@ -1497,20 +1600,32 @@ spent once instead of once per extension. It is a flag rather than the default b
 plain ` + "`ls ext`" + ` is read constantly and must stay a cheap read. An extension that cannot
 answer says so in its own row (` + "`no tools to list: ...`" + `) instead of taking the listing
 down: you asked for a map, and a map with a hole in it is worth more than no map.
-  get host|ext       the full manual for one entry instead of the summary
-  help <node>        the reference page, flag by flag, instead of the verbs
-A VERB WITH NO --all REFUSES THE WORD rather than accepting one that changes nothing:
-` + "`read --all`" + ` is "unknown flag for read", because a flag that parses and does nothing
-answers a different question than the one asked.`
+`
 
 const lsChannelsNote = `
 
 FINISHED CHANNELS ARE FOLDED, and the listing says how many. open --argv per
 command is an ordinary way to work and each one leaves a channel behind that stays
 readable, so a plain listing grows into a wall the caller has to read past to find the
-one it is using. They are not gone: their addresses still read, and the last line of a
-folded listing names the count — a listing that dropped them in silence would read as
-"those channels are gone" and the caller would stop looking for output it still has.`
+one it is using. They are not gone: their addresses still read, and the END of a
+folded listing carries the counts — a listing that dropped them in silence would read as
+"those channels are gone" and the caller would stop looking for output it still has.
+
+THERE ARE TWO COUNTS AND THEY COUNT DIFFERENT COLLECTIONS. The channel one counts the
+channels folded out of the sessions the listing DID print (their rows are one flag away);
+the session one counts the finished sessions it did not print at all, whose channels
+'ls --all' prints as <id>:<n> rows. So the numbers do not add up to what --all prints:
+it shows every channel of every session, finished ones included.
+
+ONE LISTING IS NEVER FOLDED: ls <session> names one link and lists every channel it has,
+exited included. The fold is there to keep the GLOBAL listing short, and a session you
+named by hand is already the one you are looking at.
+
+A SESSION WHOSE CHANNELS ARE PRINTED HAS NO LINE OF ITS OWN: column 1 is
+<session>:<index>, and the part before the colon is the session. The one-line form (it
+carries the note ` + "`(no live channel; `open` still works)`" + `) appears only when every
+channel was folded away — which is why ls
+and ls --all can show the same link differently, and neither is missing it.`
 
 const getDetail = `Describe one node: a session, one of its channels, or a peer.
 
@@ -1526,7 +1641,9 @@ the document from its values, and a comment or a key order does not survive that
 --template writes what it is given.
 get ext <name> (without --template) still answers the field view, and adds an
 "unrecognised" list naming the keys in the file that this build does not decode — the
-difference between a table that is stored and one that is working.
+difference between a table that is stored and one that is working. 'get ext <name> --all'
+is that extension's whole reference instead of its summary, which is the one thing --all
+does on this verb: it belongs to 'get ext', and no other node widens.
 
 --op sha256 HASHES THE BYTES ON THE HOST (#357): get <session> file <path> --op
 sha256 [--offset N] [--length N] answers with the digest, the byte count it covered
@@ -1536,8 +1653,10 @@ the one fact a truncated copy preserves. It needs file.read as well as the files
 capability: a digest is content, one whole file at a time, so a session that may
 truncate a file must not be able to recognise its contents by hash.
 
-  get a1f3              status, endpoint, mode, age, and why it ended
-  get a1f3:1            that channel's state
+  get a1f3              the LINK's record: status, ssh_config, endpoint, shell_family, os,
+                        created, approval — its status stays running while any command it
+                        carried has finished; ask about a command with its channel handle
+  get a1f3:1            that channel's state: exited, error, running
   get a1f3 cdp:1            the connection: endpoint, frame cursor, attached tabs
   get a1f3 cdp:1@<id>       one tab: target, url, enabled domains
   get a1f3 cdp:1@<id> url      live URL, title, readyState and observed load event
@@ -1551,6 +1670,24 @@ truncate a file must not be able to recognise its contents by hash.
     to collect load, console and request events.
   get a1f3 cdp:1 protocol   the browser's OWN command list (the live /json/protocol)
   get a1f3 cdp:1 protocol Page   one domain's commands and their parameters
+
+WHERE THE FLAGS AT THE BOTTOM OF THIS PAGE BELONG. They are declared for the verb, so
+the flat table cannot say which node reads one; each is read by exactly one kind of
+node, and on any other node the flag is REFUSED BY NAME rather than dropped:
+  --template         get ext <name> --template
+  --op               get <session> file <path> --op stat|realpath|readlink|getwd|urls|sha256
+  --offset, --length get <session> file <path> --op sha256 --offset N --length N
+  --limit            get <session> cdp:N@<tab> text|html|links|table --limit N
+  --full, --format   get <session> cdp:N@<tab> shot --full --format png|jpeg|webp
+  --all              get ext <name> --all
+
+A FLAG IS CHECKED BEFORE THE ADDRESS IS RESOLVED, and it has to be: the node a flag
+belongs to is a property of the statement, not of something that exists at the far end.
+So a flag on the wrong node answers 400 naming the flag even when the address is also
+wrong, while a flag on the RIGHT node answers 404 about the address — 'get a1f3 cdp:1@abc
+--limit 5' reached the tab lookup, passed the flag check, and reported that there is no
+cdp:1 on that session. A 404 about the address means the flag was accepted; a 400 about
+the flag means it was not.
   get a1f3 mcp:1 tools        list tools offered by a mounted MCP peer
   get a1f3 mcp:1 tools search inspect input schema for one tool
   get ext k8s --template     the config.toml bytes, for editing and sending back
@@ -1587,7 +1724,8 @@ ordinary channel (a command's output) there are none of these words at all: a by
 has no tool table and no prompts, and the reply is the ordinary channel description.
 
 A HOST CAN BE THE TARGET, with 'get use:<host> file <path>' (or the bare profile
-name). That reads the path's metadata over the host's pooled transport; the reply
+name, in this file form ONLY — 'get internal' alone is a session lookup and can be the
+400 that names the sessions called internal). That reads the path's metadata over the host's pooled transport; the reply
 carries "use_host: true" and no session or upload/download address, because those
 URLs are routes into a session that a one-shot call does not create. Use
 'read use:<host> file <path>' when you want the bytes.
@@ -1750,15 +1888,28 @@ const writeDetail = `Write a file on a session.
   read internal file ./x | write a1f3 file /tmp/x
   write a1f3 file /tmp/x --data hex:00ff
 
+--local-path IS DECLARED HERE AND REFUSED, so the flag list above carries a name this
+verb will not run: bytes going IN come from --data or a pipeline, and the path a
+download lands in belongs to read. It is declared rather than absent so the refusal is
+the rule rather than "unknown flag", which would send you looking for a typo.
+
 --op NAMES A NON-CONTENT OPERATION, and the whole vocabulary is here rather than behind a
-refusal a caller has to earn. It is the SAME set the get verb reads, split by which verb may
-run it:
+refusal a caller has to earn. THIS IS THE write/get PAIR — ` + "`create <s> file <path> --op link`" + `
+is the one other word, and it lives on create (see ` + "`help create`" + `):
   get   stat, realpath, readlink, getwd, urls, sha256
-  write chmod, chown, chtimes, truncate, statvfs
+  write chmod, chown, chtimes, truncate, statvfs, replace   (the last is the content one: it
+        takes --old-text/--new-text instead of editing metadata)
+  create link                                                a hard link (--target names it)
 A word from the wrong list is refused by name and points at the verb that owns it: a
 describe verb that can change a file is a surprise, and a write verb that only reads is
 a wasted call. --mode alone still means chmod (a mode with no content can only be a
 permission change).
+
+statvfs ASKS THE SFTP SERVER for filesystem statistics, and an SFTP server that does not
+implement it answers 500 operation_failed with "operation not supported" — the internal
+target's server is one of those. That is the far end's shape, not a network fault: there
+is nothing to retry, and 'run <session>:1 $1' — or 'run use:<host> $1' with no session
+open — with args ["df -h <path>"] is the read that works.
 
 WRITING SEVERAL FILES, ONE CALL. A directory has no bytes of its own, so
 'write <session> file <dir>' is refused by name and the refusal names both forms:
@@ -1772,7 +1923,9 @@ path→content, each key is RELATIVE to the directory named by the target, and a
 is absolute or climbs out with '..' is refused (the tree the caller named is the tree
 it writes). Caps: 100 files and 1 MiB per call, because the payload travels inside the
 call. The reply is one line per file plus a count, and a file that failed is the only
-one that did not happen — nothing is rolled back. Preview with --dry-run.
+one that did not happen — nothing is rolled back. Preview with --dry-run. Each value
+decodes by --mode like a single-file payload does, and the preview counts the DECODED
+bytes, so a hex batch previews the sizes the write would give.
 
 The directory itself is created when it is absent, like mkdir -p for the tree; that is
 the same promise the single-file form makes about a file.
@@ -1783,7 +1936,8 @@ nothing is archived afterwards. Same bytes, same atomic temp-file-and-rename rul
 the only thing missing is the session the upload/download URLs would address.
 
 --data decodes by --mode (text by default, so \n is a newline; raw writes characters
-verbatim with no escape expansion; hex decodes hex pairs). For binary use hex:
+verbatim with no escape expansion; hex decodes hex pairs, and a hex: prefix is trimmed
+in that mode because writing the prefix twice asks for the same bytes). For binary use hex:
 or a pipeline. The write is a plain overwrite, not an append: use --offset only
 when you mean to patch bytes in place.
 
@@ -1805,9 +1959,22 @@ not a copy.
 
 PATHS ARE POSIX ON THE WIRE, ON EVERY PLATFORM. SFTP is a POSIX-shaped protocol, so
 the wire form of a Windows absolute path has a leading slash: /C:/tc/x. That is what
-a server recognises as absolute; written C:/tc/x it is RELATIVE to a server that
-resolves paths against a working directory, which then joins the two and fails with a
-system error about the file NAME — a sentence that says nothing about the spelling.
+a server recognises as absolute; a server that resolves paths against a working
+directory reads C:/tc/x as RELATIVE and joins it onto that directory.
+
+YOU MAY TYPE EITHER SPELLING. A drive-prefixed path with a separator after the colon —
+/C:/tc/x, C:/tc/x or C:\tc\x — is rewritten to the wire form before anything reads it,
+and the reply says so (` + "`path_adapted: C:/tc/x -> /C:/tc/x`" + `). Nothing without that shape
+is touched, because a backslash is an ordinary byte in a POSIX filename: a relative
+path (dir\file) and a drive-relative one (C:x) pass through exactly as typed, and
+./C:\x stays the way to name a file that really contains a backslash. A drive's
+whitelist rule is rewritten the same way, so an extension declaring /C:/tc admits any
+of the three spellings.
+
+The preferred spelling is forward slashes with the leading slash:
+  read  a1f3 file /C:/tc/x/a.txt
+  write a1f3 file /C:/tc/x/a.txt --data hi
+  get   a1f3 file /C:/tc/x
 
 AN EXTENSION'S OWN DIRECTORY HAS A NAME, so its files need no absolute path:
   read  a1f3 file ext:k8s --depth 2             what is in there
@@ -1821,21 +1988,6 @@ rule written for the real path admits it. A directory target lists; a file targe
 writes or replaces one place in it. Changing config.toml THIS way does not tell the
 reconciler, because the store was not the writer: follow it with apply ext <name>
 to make a running extension read it again. edit ext <name> --old-text does both.
-
-The preferred spelling is forward slashes with the leading slash:
-  read  a1f3 file /C:/tc/x/a.txt
-  write a1f3 file /C:/tc/x/a.txt --data hi
-  get   a1f3 file /C:/tc/x
-
-BACKSLASHES ARE ACCEPTED TOO, and the reply says when it adapted them: a drive-prefixed
-path containing a backslash is rewritten to the wire form, and the receipt carries
-  path_adapted: C:\tc\x\a.txt -> /C:/tc/x/a.txt
-so the spelling you typed and the one that ran are both on record. Only that shape is
-rewritten, because a backslash is an ordinary byte in a POSIX filename: a relative path
-(dir\file) and anything without a drive prefix is passed through exactly as typed, and
-./C:\x stays the way to name a file that really contains a backslash. A drive's
-whitelist rule is rewritten the same way, so an extension declaring /C:/tc admits either
-spelling.
 
 A RELATIVE path is resolved by the server against its own working directory, not yours,
 and there is no way to ask the wire for the caller's cwd: name the absolute path.
@@ -1903,15 +2055,23 @@ and a name that works only while exactly one template happens to define it is st
 the caller cannot see. "ls alias" lists all three sources under their own headings.
 An alias may not take a directive's name, and a dot name belongs to an extension.
 
+ON AN ext THE FLAGS ABOVE ARE NOT ITS OWN: --host, --port, --description, --mode and the
+rest belong to a host, and an extension is a document, so they are refused by name rather
+than parsed and dropped. create ext takes --template and --values and nothing else
+(--old-text/--new-text are edit's: a create has nothing to match against).
+
 create <session> file <path> IS THREE THINGS, and the flag says which:
 
   create a1f3 file /srv/app          a DIRECTORY (mkdir, the default)
   create a1f3 file /srv/app --target /srv/releases/1.2   a SYMLINK to it
   create a1f3 file /srv/1.2 --target /srv/releases/1.2 --op link   a HARD LINK
 
+--link-path IS NOT A FLAG HERE: the PATH you type IS the link, and --target is what it
+points at, so --link-path is refused rather than silently ignored.
+
 --op has exactly one word here, link. Everything else that changes a file is on
-write <session> file <path> --op chmod|chown|chtimes|truncate|statvfs, and removing one
-is rm <session> file <path>.
+write <session> file <path> --op chmod|chown|chtimes|truncate|statvfs|replace, and
+removing one is rm <session> file <path>.
 
 WRITES ARE GATED. Host writes depend on startup configuration: an instance started
 without --mcp-manage-ssh-configs answers 403 and names that flag, because only the
@@ -1925,10 +2085,19 @@ const editDetail = `Change saved configuration.
   edit alias ll 'ls a1f3'
 
 A HOST ENTRY IS REMOVED WITH rm, NOT edit: rm host prod. Configuration and live objects
-share the erase verb because they are the same intent on different halves of the tree —
-delete exists only for the composite form, rm host|ext|alias.
+share the erase verb because they are the same intent on different halves of the tree.
+There is no ` + "`delete`" + ` verb: the whole configuration surface erases with ` + "`rm`" + ` —
+rm host|ext|alias.
 
 Same gate as create: without --mcp-manage-ssh-configs a host write is refused 403.
+That is a DAEMON START FLAG (termcp --mcp-manage-ssh-configs), not a directive flag:
+it is not in any flag table because no statement carries it, and an agent cannot
+turn it on.
+
+ON AN ext THE FLAGS BELOW ARE NOT ITS OWN: --host, --port, --description, --mode and the
+rest belong to a host, and an extension is a document, so they are refused by name rather
+than parsed and dropped. An ext takes --template, --values, --old-text and --new-text and
+nothing else.
 
 AN EDIT ALSO REBUILDS, BUT ONLY WHEN IT CHANGES THE TEMPLATE: the reconciler compares a
 fingerprint, so a document that reads the same builds the same thing and nothing happens.
@@ -1961,8 +2130,11 @@ own directory is not compared at all — no rule here reaches it.
 
 THE NAME IS AN ASK; NO NAME IS NOT. apply ext myserver also retries that extension: it
 clears a Stop and starts a lazy one, because naming it again is the newest statement about
-whether it should run. apply ext makes no such statement — a stopped or disabled extension
-stays where a person put it, and only its document is re-read.
+whether it should run. (A Stop is the WebUI's Stop control on the extension's card: a
+runtime ask that a restart forgets, leaving the row at status idle; it is not the
+Enable/Disable switch, which writes state.toml and shows as status disabled.) apply ext
+with no name makes no such statement — a stopped or disabled extension stays where a
+person put it, and only its document is re-read.
 
 get ext <name> reports pending_change while the DOCUMENT is the thing that moved; the
 files beside it are compared by this walk alone, because a directory read on every panel
@@ -1998,6 +2170,35 @@ THE WORD IS NOT reload. A daemon's reload promises a re-read that does not inter
 one rebuilds the process whenever the template moved, so reload would promise the opposite
 of what happens.`
 
+const restartDetail = `Drop what an extension is running and build it again from the document.
+
+  restart ext myserver    close its channel and its tunnels, then bring it up again
+
+THE DIFFERENCE FROM apply IS THE CHANNEL. apply ext myserver re-reads the document and
+rebuilds only when something changed, so a document that reads the same leaves the
+running process alone. That is right when the file moved and wrong when the file is fine
+and the PROCESS is not: a pipe whose next answer is not the frame you asked for, a tool
+that never replies, a resident extension wedged behind its own output. Nothing in the
+document would change, so apply says so — restart is the call that says the process is
+what is wrong.
+
+THE DIFFERENCE FROM close IS WHO OWNS THE INSTANCE. close ext hands back an instance a
+caller asked for; a resident extension's channel belongs to the reconciler, not to a
+caller, so close answers 409 and names this verb. restart takes that channel away itself.
+
+The old handle is gone with the channel, so the answer is the extension as it is now,
+including the handle it has instead. A lazy template is STARTED by naming it here, and a
+STOPPED one is started too: naming it clears the stop. A DISABLED one is refused —
+enabling is a person's action, and the refusal says so.
+
+IT ANSWERS TO ext.retry, the same capability ` + "`apply ext`" + ` reads, and that gate is
+the device's: authorised by the assignment, never reviewed, so it runs at once rather
+than answering 202. There is no ` + "`retry`" + ` verb — that word is the capability's name, not a line
+you can type.
+
+WHAT IT LEAVES ALONE: the connection, when something else is on it — an extension
+sharing the session is not restarted — and every other extension.`
+
 const inputDetail = `TYPING IS NOT SUBMITTING. input sends the bytes to the shell's input line and
 stops there; nothing runs until something presses enter. That is what makes it
 useful for driving a TUI, where enter would confirm a menu item instead of starting
@@ -2017,9 +2218,12 @@ its payload and presses enter, while separate input and key calls suit a TUI:
   key h enter --repeat 2        enter twice (a TUI that confirms with a blank line)
   run h $1                      one call: type the payload and press enter
 
-key takes the KEY NAME from terminal vocabulary — enter, tab, esc, space, up,
-down, left, right, backspace, delete, home, end, pageup, pagedown, or a single
-character. --repeat N presses it N times in one call.`
+key takes the KEY NAME from terminal vocabulary — enter, tab, esc (or escape), space, up,
+down, left, right, backspace, delete, home, end, pageup, pagedown, the ctrl
+combinations (ctrl+c, ctrl+d, ctrl+z, ctrl+l, ctrl+u, ctrl+w), or a single
+character. --repeat N presses it N times in one call. 'help key' has the whole
+list, and that page is the authority: this paragraph cannot stay in step with
+the parser the way it does.`
 
 // fileDetail is the file directive's flag map.
 //
@@ -2104,23 +2308,43 @@ write reports bytes written, not content.`
 const extDetail = `An extension is a pinned, capability-trimmed session that stays warm; it is not
 code. There is no "kind" to choose: what it does is what it declares, and every key
 in the file is editable afterwards.
+
+THIS PAGE IS ABOUT 27 KB: it is a generated reply with no cursor, so read it in one
+call — bytes_limit 32768 and lines_limit 2000 (the short page's own note names the exact
+byte and line counts for THIS build) — or the middle (the channel table, the allow
+derivation) is what the default window cuts.
   command + mode = "pipe"   a program on a pipe channel (a stdio MCP server)
   url                       an HTTP MCP endpoint, relayed by termcp itself
   paths                     a read-only window onto remote files (SFTP)
   mode = "pty"              an interactive terminal with instructions attached
-  forwards                  tunnels that come up and go down with the session
+  forward                   tunnels that come up and go down with the session
 A template that declares none of these is refused: an empty container can never do
-anything, so it is not worth storing.
+anything, so it is not worth storing. expose and channel declare work too — an expose
+entry is a published HTTP surface, a channel list names what runs — so a document
+holding only one of those is accepted, and the refusal below lists all seven. The
+SHAPES are five, the RULE is seven.
 
-TWO THINGS TO KNOW BEFORE YOU WRITE ONE, because this page is longer than the reply that
-carries it and the second half is where they are argued:
+Those five are the SHAPES, not the whole schema: keys that are not a shape — targets,
+expose, channel, termcp_tool, [alias], resident, idle_timeout, notes — are in THE KEYS A
+DOCUMENT CAN HOLD below, which is the full list. A caller writing a template from this
+list alone would not know they exist.
+
+TWO THINGS TO KNOW BEFORE YOU WRITE ONE:
 
 1. allow HAS THREE SPELLINGS AND THEY ARE NOT THE SAME GATE. Leave the key out and the
-   extension gets the narrow set its SHAPE implies — paths gives read-only file access,
-   a command or url gives type/read/key, a forward gives only the tunnel listing. Write
+   extension gets the narrow set its SHAPE implies, and every shape's set is spelled out
+   in the three-spelling list above: paths -> file.read, file.stat, file.urls; expose ->
+   file.read, file.stat; a command or url -> shell.input, shell.key, shell.output,
+   shell.reader.register, shell.reader.unregister, session.info, mcp.open; a forward ->
+   forward.list, forward.close only; pty -> the command set without mcp.open; channels ->
+   the union of their kinds. Write
    allow = [] and the extension may do NOTHING (its channels still come up; this is
    "operator only"). Write a list and that list is the whole set. The derived set is
-   narrow on purpose: no shape implies writing, opening peers or terminating. A
+   narrow on purpose: nothing outside the lists above is implied. file.write,
+   file.delete, file.rename, session.terminate, shell.resize, forward.open, cdp.open,
+   jrpc.open, file.link, file.mkdir, file.perm, shell.open, shell.close and
+   session.start are examples of what a caller assumes and does not get — so are
+   file.fs, ext.call, profile.create, profile.copy and profile.edit. A
    directory listing and a name search are BOTH file.read — the window is the paths
    rule, not a separate list/search capability.
 2. IT HAS NO FIELD FLAGS. The document is the write: --template, --values, --old-text,
@@ -2149,10 +2373,14 @@ this build, so a key from a newer termcp survives an edit.
   notes = "..."              the operating instructions handed out with the handle
   [alias]                    its own commands, spelled <ext>.<alias>
   channel = [{...}]          multi-channel templates; "help ext --all" has the shapes
-AT LEAST ONE CAPABILITY IS REQUIRED: command, url, paths, forward, or mode = "pty".
-A document that declares none is refused with "extension declares no capability:
-explicitly specify at least one of command, url, paths, forward, or mode=pty" — and that
-refusal is the only place the rule used to be written down.
+AT LEAST ONE CAPABILITY IS REQUIRED: command, url, paths, forward, expose, channel, or
+mode = "pty".
+A document that declares none is refused with this message WORD FOR WORD, so its text is
+not a summary of the rule — it is the rule: "extension declares no capability: explicitly specify at least one of command, url, paths, forward, expose, channel, or mode = "pty"".
+Both create and edit answer it with a 400 and Error-Code invalid_argument. The tool's
+` + "`dry_run`" + ` flag does NOT check a template: it parses the line and never reaches the
+handler, so it cannot tell you whether a document is valid — write it and read the 400 if
+the list above is not enough.
 
 A "SKILLS TREE" IS NOT A KIND, it is paths onto a directory of files: the extension
 is a read-only SFTP window, and the skills are the files in it. Nothing else has to be
@@ -2163,39 +2391,39 @@ of this struct: an edit writes only what the edit changed, so a table another co
 keeps there — [dsh] and its plugin list, a field a newer termcp wrote — survives a
 create and an edit alike. Two things it does NOT survive: a template
 replaced with --template replaces the whole document (re-apply your table after an
-upgrade), and an edit that goes through the FIELD path (edit ext <name> --values, or the
-panel's own toggle) rewrites the file from its values, so a comment or a key order goes
-then. --template and --old-text/--new-text do not: they write the bytes they were given. A template with holes is refused by an edit for the same
+upgrade), and an edit that goes through the FIELD path — the authoring arguments the
+panel's form sends (action=update with fields), which re-marshal the file from its
+values — so a comment or a key order goes then. That is not a line flag: --template and
+--old-text/--new-text write the bytes they were given, and --values writes
+config.local.toml, not the document. A template with holes is refused by an edit for the same
 reason a hole cannot be written: the value belongs in config.local.toml, which is what
 --values is for.
 
 ext IS A NOUN, NOT A VERB. There is no bare "ext list" and no "ext --action list" — the
 grammar is <verb> <noun> <name>, and the verbs that take ext are ls, get, create, edit,
-rm, open, close and apply:
+rm, open, close, apply and restart:
   ls ext                     every extension and its state
   get ext <name>             one extension, as fields
   get ext <name> --template  its config.toml, byte for byte
   create ext <name> --template @config.toml
   edit ext <name> --template @config.toml | --old-text .. --new-text ..
-  edit ext <name> --values $F            fill the document's holes
+  edit ext <name> --values $F            answer its holes in config.local.toml (not the document)
   apply ext [<name>]         re-read: no name means every template
+  restart ext <name>         drop its channel and tunnels, build the process again
   rm ext <name>              delete it
   open ext <name> [--channel <ch>]       bring it up and get its handles
-  close ext <name> [<channel>]           stop it, keep the template
+  close ext <name> --channel <shell_id>  give back an instance a caller asked for
 
 EVERY ONE OF THESE IS A LINE, BECAUSE term IS THE ONLY TOOL THIS BUILD EXPOSES
-(tools/list answers term alone). The verbs above used to be reachable as an
-action argument on an extension tool, and this page used to say so — but a caller
-has no such parameter to pass, so the sentence sent it looking for a door that is
-not on its client.
+(tools/list answers term alone): there is no action argument on an extension tool to
+pass them through.
 
 AN EXTENSION IS A DOCUMENT, SO IT HAS NO FIELD FLAGS. There is no --command,
 --url, --allow, --paths, --forwards, --headers, --targets, --args, --notes,
---enabled, --resident, --idle-timeout or --description here any more. Every one of
-them used to be written back out through the struct, so the file was re-marshalled
-from its values: comments went, key order went, and a key this build does not model
-was one bad write from being deleted. config.toml is a file an author keeps notes in.
-So the document is the write, and it is written byte for byte:
+--enabled, --resident, --idle-timeout or --description on this line: writing those
+would re-marshal config.toml from the struct, and comments, key order and any key this
+build does not model would go with it. config.toml is a file an author keeps notes in,
+so the document is the write, and it is written byte for byte:
   create ext k8s --template @config.toml          install a package as shipped
   get  ext k8s --template                         the file, exactly as stored
   edit ext k8s --template $F                      the same bytes back, changed
@@ -2204,7 +2432,8 @@ Three words, one file. What comes back from get is what edit accepts — so the 
 read, change the text, send it back, and nothing else in the file moves.
 
 ONE ANSWER IS NOT IN THE DOCUMENT: whether this installation runs it. It lives in
-ext:<name>/state.toml, which the WebUI's switch writes and nothing else does, and it is
+ext:<name>/state.toml, which the WebUI's switch writes (and 'rm ext' deletes with the rest
+of the package's files), and it is
 what makes a package distributed through a git repository safe to update: config.toml is
 the package's file (a pull replaces it, a push publishes it), so a local on/off written
 there would be lost by the pull and pushed back as a change. The rule is the one above —
@@ -2220,7 +2449,8 @@ not a key order — because the bytes are edited in place and stored as they com
 it when you know the line; use --template $F when the document changed shape.
 
 A PACKAGE IS INSTALLED, NOT RETYPED. --template takes the TOML a repository ships
-(holes and all) and --values fills its holes, so a document written once can be
+(holes and all) and --values answers its holes — in config.local.toml beside it, never
+in the document itself — so a document written once can be
 installed anywhere without being translated into flags and back:
   create ext k8s --template @config.toml --values $F
       vars: {"F": {"targets": [{"host": "pi"}]}}
@@ -2236,7 +2466,7 @@ its value one of three ways instead, none of which quotes anything:
   --values $1         args: [{"targets": [{"host": "pi"}]}]         one positional value
   --values @/tmp/v.json                                            a file, when it is long
 Writing one into the line is refused by name, with these three spellings in the refusal.
-The other three (headers, forwards, targets) are keys in the file now, so they arrive as
+The other three (headers, forward, targets) are keys in the file now, so they arrive as
 TOML and never touch a command line at all — which is why the question does not come up.
 
 target IS THE CONNECTION everything this extension does travels through ("internal" =
@@ -2247,7 +2477,7 @@ Two extensions reaching the same remote service cannot collide, because each dia
 its own target. targets IS THE MULTI-HOST FORM of it: a list of {host} entries, one row
 per machine, each with its own status and handles.
 paths IS THE PATH WHITELIST; a path outside it is refused even when the capability is
-allowed. forwards DECLARES TUNNELS that come up and go down with the session, as an array
+allowed. forward DECLARES TUNNELS that come up and go down with the session, as an array
 of {kind, local_port, remote_host, remote_port, via}. termcp_tool NAMES AN MCP TOOL of this
 extension's server that speaks TERM/1, which makes the extension a downstream this instance
 can route to instead of a peer it can only call. resident KEEPS THE CONTAINER WARM (not
@@ -2256,7 +2486,8 @@ before reaping. It has NO DEFAULT — a template that names no window is never c
 because the address you would then be holding a number for is gone with it. Write 0 to say
 the same thing out loud.
 THESE ARE KEYS IN THE FILE, not flags: an extension is its config.toml, and the four flags
-above are the whole of what this directive takes on the kind.
+that carry it — --template, --values, --old-text, --new-text — are the whole of what this
+directive takes on the kind.
 
 VIA IS THE ONE FIELD THAT NAMES A SECOND HOST. Without it a tunnel is built on the
 extension's own connection — true for every ordinary template, and the reason it is
@@ -2264,8 +2495,8 @@ the default. A template that mounts an outbound endpoint AND has to LISTEN on a
 machine it does not run on needs the tunnel somewhere else:
   url = "http://127.0.0.1:18890/mcp"
   target = "internal"
-  forwards = [{kind = "remote", via = "vps", local_port = 18890,
-               remote_host = "127.0.0.1", remote_port = 18890}]
+  forward = [{kind = "remote", via = "vps", local_port = 18890,
+              remote_host = "127.0.0.1", remote_port = 18890}]
 Now the relay dials 127.0.0.1:18890 from INSIDE the container (the extension's own
 connection), while the listener stands on vps. One template, two directions, one
 card. The extension still has ONE target, so its handle and "open ext" are unchanged;
@@ -2279,8 +2510,8 @@ a via host is a connection opened for the tunnel alone.
   - the tunnel reports its via in "ext get", because a listener on another machine is
     invisible here and ss -ltn would otherwise disagree with the reply.
 THREE FACTS THE FIELD DOES NOT SAY, each of which changes what you write:
-  - ONE TEMPLATE CAN CARRY BOTH. A forwards list beside --command (or --paths, or
-    --mode pty) is not two extensions: the program runs on the target, the tunnels
+  - ONE TEMPLATE CAN CARRY BOTH. A forward list beside command (or paths, or
+    mode = "pty") is not two extensions: the program runs on the target, the tunnels
     come up on that same session, and they live and die together. Mixing local,
     remote and dynamic entries in one list is allowed.
   - WITH url, target NAMES THE MACHINE THE CONNECTION LEAVES FROM. The relay
@@ -2288,13 +2519,13 @@ THREE FACTS THE FIELD DOES NOT SAY, each of which changes what you write:
     target's network: with target = "internal", http://127.0.0.1:8080 is THIS
     machine's loopback; with target = "prod-box" it is prod-box's loopback, reached
     inside that host's SSH connection. So a remote MCP server needs no tunnel, no
-    forwards entry and no local port — write the URL as the far host would see it.
+    forward entry and no local port — write the URL as the far host would see it.
   - ADDING A FORWARD CHANGES WHEN IT RUNS. Without one the extension is lazy:
     nothing starts until a caller uses it, and it is reclaimed only if an idle_timeout
     was written into the template.
     With one it is resident from startup and never reclaimed, because a listener
     has no "use" moment.
-  - RESIDENT WITHOUT FORWARDS (resident = true). A template with no tunnel can still
+  - RESIDENT WITHOUT A FORWARD (resident = true). A template with no tunnel can still
     carry an unasked-for background duty — an MCP server maintaining a WebSocket
     to push webhooks, a continuous log sink — that idle collection would kill.
     resident starts it at daemon boot, keeps it up, and restarts it if it exits.
@@ -2305,7 +2536,7 @@ THREE FACTS THE FIELD DOES NOT SAY, each of which changes what you write:
     only the one that failed, and the extension stays usable for everything the
     tunnel was not for.
 
-A TEMPLATE MAY HAVE SEVERAL CHANNELS (v2, the channel table). The four fields above are
+A TEMPLATE MAY HAVE SEVERAL CHANNELS (the channel table). The four fields above are
 the one-channel spelling; a list is the several-channel one, and a file that uses
 both is refused rather than merged:
   [[channel]]
@@ -2318,13 +2549,16 @@ both is refused rather than merged:
   command = "node"
   args = ["worker.mjs"]
 Each channel may name its own target: an http channel's target is the machine its
-requests leave from (its connection is the loopback one, as with --url above), and a
+requests leave from (its connection is the loopback one, as with url above), and a
 stdio or pty channel's target is where that process runs — so one card can hold an
 endpoint here and a worker there, on two connections. One channel may say
 default = true: that is the one "open ext NAME" with no --channel answers with, and
 the one the /ext route talks to when it is the http one.
-  - a channel is opened ONCE per session, not once per caller: a declared worker runs
-    one process, and "open ext NAME --channel worker" hands back that one.
+  - WITHIN ONE SESSION a declared channel is opened ONCE, not once per caller: the
+    worker runs one process, and "open ext NAME --channel worker" hands back that one.
+    (The SESSION is the boundary. An on-demand extension with no forward and no
+    resident=true starts a FRESH instance per 'open ext NAME' — see ` + "`help open`" + ` —
+    so two calls that each opened it land in two sessions and share no channel.)
   - "get ext NAME" reports every channel with its handle and status, including a
     channel that failed, because that is the one a reader needs to see.
 
@@ -2340,13 +2574,19 @@ first says WHAT it may do, the second says WHERE.
 
 THREE SPELLINGS OF allow, AND THE DIFFERENCE IS THE WHOLE GATE:
 
-  (the key is absent)     THE SHAPE DECIDES. Every shape this file format accepts derives
-                          a narrow set: command/url -> type, key, read, and a reader
-                          cursor; paths -> read-only file access; expose -> read-only
-                          file access; forward -> the tunnel LISTING only; pty -> type,
-                          key, read, resize-free; channels -> the union of their kinds.
-                          Nothing else. Writing, opening a peer, terminating, resizing
-                          and the tunnel's own open/close are NOT implied by any shape.
+  (the key is absent)     THE SHAPE DECIDES, and it names real capabilities from
+                          ` + "`help capability`" + ` — never short words: command or url ->
+                          shell.input, shell.key, shell.output, shell.reader.register,
+                          shell.reader.unregister, session.info, mcp.open; paths ->
+                          file.read, file.stat, file.urls; expose -> file.read,
+                          file.stat; forward -> forward.list, forward.close; pty -> the
+                          command set without mcp.open; channels -> the union of their
+                          kinds. Nothing else — NOTHING outside those lists is implied,
+                          so file.write, file.delete, file.rename, session.terminate,
+                          shell.resize, forward.open, cdp.open, jrpc.open, file.link,
+                          file.mkdir, file.perm, shell.open, shell.close, session.start
+                          and every other name in ` + "`help capability`" + ` have to be asked
+                          for: the ones listed here are examples, not the whole set.
   allow = []              NOTHING IS PERMITTED. The channels still come up (that is the
                           operator's doing, not the agent's); no agent call gets through.
                           This is the spelling for "operator only".
@@ -2358,7 +2598,8 @@ agent may also write the files this extension produces), or EMPTY. See "help cap
 for the vocabulary.
 
 create and edit are gated by review mode (they change what the agent can reach
-from then on), so expect a 202 and wait rather than retrying. The DSL verb is
+from then on), so a call under review answers 202 with review_pending and does NOT run:
+waiting will not change the reply, and retrying queues a second request (help review). The DSL verb is
 EDIT; "update" is the extension tool's action name, not a word this line takes.
 
 DRIVING ONE. ls ext gives each extension's status, its handle and the first
@@ -2368,10 +2609,19 @@ written by whoever pinned it, and they are the part that changes how you drive i
 THE LIST SHOWS TEN AND COUNTS THE REST (ls ext --all lists every one), because a
 host with forty extensions is a page of rows and the one you need may be past the
 bottom; a name not shown is still addressable, so nothing is out of reach.
-Only a status of available has handles: probing is a connection attempt in
-flight, unavailable has last_failure and next_retry, disabled is parked by its
-author. Take the handle from the LATEST listing after a restart — a restarted
-extension gets a new shell_id.
+Only a status of available has handles. The status column is one of five words:
+available (a session and a process are up), idle (nothing is running: nothing has asked
+yet, OR a person pressed Stop on it — Stop is a runtime ask, forgotten by a restart),
+probing (a connection attempt in flight), unavailable (it failed: last_failure and
+next_retry say how and when), or disabled (nothing starts it: the WebUI's
+Enable/Disable switch turned it off — that switch writes state.toml — or the package's
+own enabled = false default applies, and the row's notes name which).
+'apply ext <name>' clears a STOP (a stopped extension is an idle one whose retry budget
+was reset), not a disabled one: a disabled extension answers its retry with "extension is
+disabled; enable it before retrying", so only the switch (or removing state.toml, back to
+the package default) starts it again.
+Take the handle from the LATEST listing after a
+restart — a restarted extension gets a new shell_id.
 
 A call the template did not whitelist is refused: the whitelist declares what this
 extension may do, and termcp checks each call against it. Rewording cannot grant a
@@ -2436,10 +2686,10 @@ CALLING TOOLS (preferred):
 
 WHERE A FLAG SITS: after the target, before the payload. 'call <peer> --json <tool>'
 is legal; 'call <peer> <tool> --json' is refused with "flags come before the payload,
-not after it: call --json <payload>" and 'call --json <peer> <tool>' with "flags come
-after the target, not before it: call <target> --json" — each names where the flag
-does belong, with the rest of the line still in place, so neither refusal reads as a
-description of where the flag sits in the example it is answering. That one order covers
+not after it: call <target> --json <payload>" and 'call --json <peer> <tool>' with
+"flags come after the target, not before it: call <target> --json" — each names the slot the
+flag belongs in (the placeholders <target> and <payload> stand for your own words), so
+neither refusal reads as a description of where the flag sits in the example it is answering. That one order covers
 every verb: <verb> <target> [flags] [payload] — and a verb whose target carries a KIND
 and a KEY puts them BEFORE the flags, because they are part of the address:
 'read <session> file <path> --grep RE', never 'read <session> file --grep RE <path>'.
@@ -2461,8 +2711,8 @@ Stdio servers opened with --argv use the channel handle instead of mcp:1:
 A PLAIN CHANNEL CARRIES RAW FRAMES ONLY — no handshake, no tool name form, no session
 or id bookkeeping: the caller supplies the whole JSON-RPC frame and reads the whole reply.
 An MCP peer mounted with 'open <session> mcp <url>' is what gives 'call <session> mcp:1
-<tool>' with args:[{…}], and a 'create ext --url ...' relay speaks the same raw frames
-its channel carries.
+<tool>' with args:[{…}], and an extension whose document declares a url speaks the same
+raw frames its channel carries.
 
 AN EXTENSION'S STDIO CHANNEL IS THE ONE EXCEPTION, AND IT IS A DECLARATION, NOT A GUESS.
 A template whose channel runs an MCP server says so in the file, so that handle answers
@@ -2551,8 +2801,9 @@ different routes. Both bind addresses work there unchanged.
 
 A forward dies with its session: the session's ResourceScope closes it, so there
 is no orphaned listener to remember. A listing is a read and is never reviewed. On a
-session whose review mode is ON, opening and closing are reviewed: expect a 202 and
-wait rather than retrying (with review off they run immediately).`
+session whose review mode is ON, opening and closing are reviewed: the call answers
+202 with review_pending and has NOT run (the call has returned; retrying queues a
+second request — help review). With review off they run immediately.`
 
 // closeDetail states what close does to each kind of target, which is the only thing
 // that decides it.
@@ -2576,6 +2827,20 @@ A TASK IS A TARGET TOO. A transfer (a copy of a tree, a long download) answers w
 "Task:" header instead of finishing inside the call; 'close task <id>' CANCELS it, and
 'get task <id>' waits for it. Without this line the only page that named the cancel was
 'help write', which is not where a caller holding a task id looks.
+
+TWO MORE KINDS ANSWER TO THIS VERB, and each names its object after the kind or as a
+flag — close takes no positional word after a bare session:
+
+  close ext <name> [--channel <shell_id>]   give back an instance a caller asked for.
+                          The channel is the one open ext handed out. Naming none
+                          gives back every instance of that name. A RESIDENT
+                          extension's channel belongs to the reconciler, not to a
+                          caller, so that call answers 409 and names 'restart ext'.
+                          It answers to ext.get, the capability 'get ext' takes.
+  close <session> --forward-id <id>         stop one tunnel of that session. The
+                          positional 'close <session> forward <id>' is the same call
+                          (see help forward); the flag is what the tree's forward node
+                          belongs to when the session is already open.
 
 EACH TARGET IS ANSWERED SEPARATELY, in the order written, and each slot carries a
 "Batch:" header naming the address it belongs to. A target that no longer resolves
@@ -2654,9 +2919,9 @@ const hostDetail = `Actions and the flags each one uses.
   copy                      --source --name
   delete                    --name
 
-There is no export/import ACTION. The file shape below is the shape of a batch
-import/export request (the Web UI's import, and POST /api/connections/batch),
-not something this directive runs. profile --action export is refused.
+There is no export/import ACTION, and no verb by those names either: the file shape
+below is the shape of a batch import/export request (the Web UI's import, and
+POST /api/connections/batch), not something a directive runs.
 
 --source is the copy source name (copy only); every other action ignores it.
 
@@ -2676,13 +2941,13 @@ forwards to, and a jump accepts only password or private_key (there is no
 --jump-keyboard-interactive, on purpose: the callback belongs to the host at the far
 end).
 
---port and --jump-port take 1-65535 (default 22). --dial-timeout-seconds and
---jump-dial-timeout-seconds take 1-600 seconds (default 30).
+--port and --jump-port take 1-65535 (default 22); --dial-timeout-seconds takes 1-600
+seconds (default 30). The bastion's own dial timeout is a file field only.
 
 A bastion is described by --jump-host with --jump-user / --jump-port / --jump-password /
---jump-private-key / --jump-key-passphrase / --jump-known-hosts / --jump-trust-unknown-host /
---jump-proxy / --jump-dial-timeout-seconds; deeper hops are NOT expressible as flags (a
-second bastion only exists in the file shape below, nested).
+--jump-private-key / --jump-key-passphrase — those six are the whole of the jump flags,
+and anything else (a known_hosts or proxy on the bastion, a second hop) exists only in the
+file shape below, nested.
 
 --trust-unknown-host and --default-approval take no value. A password or key set
 here is write-only: it is never echoed back by list or get.

@@ -70,7 +70,7 @@ func TestGuardAllowsUnrestrictedSession(t *testing.T) {
 
 	// Tools the whitelist of a skill extension would forbid all pass here.
 	for _, tool := range []string{"file_write", "file_delete", "session_terminate"} {
-		if bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool), makeRequest(map[string]any{
+		if bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool, nil), makeRequest(map[string]any{
 			"session_id":  sid,
 			"remote_path": "/etc/shadow",
 		})); bad != nil {
@@ -87,7 +87,7 @@ func TestGuardRefusesToolsOutsideWhitelist(t *testing.T) {
 	sid := guardTestSession(t, s, []string{"file_read", "file_stat"}, []string{"~/skills/foo/"})
 
 	for _, tool := range []string{"file_read", "file_stat"} {
-		if bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool), makeRequest(map[string]any{
+		if bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool, nil), makeRequest(map[string]any{
 			"session_id":  sid,
 			"remote_path": "~/skills/foo/SKILL.md",
 		})); bad != nil {
@@ -97,7 +97,7 @@ func TestGuardRefusesToolsOutsideWhitelist(t *testing.T) {
 	}
 
 	for _, tool := range []string{"file_write", "file_delete", "shell_input", "session_terminate"} {
-		bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool), makeRequest(map[string]any{
+		bad := (toolGuard{server: s}).check(context.Background(), tool, lookupGate(tool, nil), makeRequest(map[string]any{
 			"session_id":  sid,
 			"remote_path": "~/skills/foo/SKILL.md",
 		}))
@@ -118,7 +118,7 @@ func TestGuardRefusesPathOutsideWhitelist(t *testing.T) {
 	s := newTestServer(t)
 	sid := guardTestSession(t, s, []string{"file_read"}, []string{"~/skills/foo/"})
 
-	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read"), makeRequest(map[string]any{
+	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read", nil), makeRequest(map[string]any{
 		"session_id":  sid,
 		"remote_path": "/etc/passwd",
 	}))
@@ -134,7 +134,7 @@ func TestGuardRefusesPathOutsideWhitelist(t *testing.T) {
 	}
 
 	// The same tool on an allowed path passes.
-	if bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read", nil), makeRequest(map[string]any{
 		"session_id":  sid,
 		"remote_path": "~/skills/foo/scripts/run.sh",
 	})); bad != nil {
@@ -158,13 +158,13 @@ func TestGuardResolvesByShellID(t *testing.T) {
 		t.Fatal("test session has no primary shell")
 	}
 
-	if bad := (toolGuard{server: s}).check(context.Background(), "shell_output", lookupGate("shell_output"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "shell_output", lookupGate("shell_output", nil), makeRequest(map[string]any{
 		"shell_id": shellID,
 	})); bad != nil {
 		_, msg := decodeToolError(t, bad)
 		t.Errorf("shell_output on the session's own shell was refused: %s", msg)
 	}
-	if bad := (toolGuard{server: s}).check(context.Background(), "shell_input", lookupGate("shell_input"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "shell_input", lookupGate("shell_input", nil), makeRequest(map[string]any{
 		"shell_id": shellID,
 	})); bad == nil {
 		t.Error("shell_input should be refused on a session that allows only shell_output")
@@ -185,7 +185,7 @@ func TestGuardIgnoresSessionlessTools(t *testing.T) {
 		{"ssh_config": "internal"},
 		{},
 	} {
-		if bad := (toolGuard{server: s}).check(context.Background(), "session_start", lookupGate("session_start"), makeRequest(args)); bad != nil {
+		if bad := (toolGuard{server: s}).check(context.Background(), "session_start", lookupGate("session_start", nil), makeRequest(args)); bad != nil {
 			t.Errorf("session_start with %v was refused", args)
 		}
 	}
@@ -197,7 +197,7 @@ func TestGuardIgnoresSessionlessTools(t *testing.T) {
 // sees comes from the tool with its proper code.
 func TestGuardUnknownSessionPasses(t *testing.T) {
 	s := newTestServer(t)
-	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read"), makeRequest(map[string]any{
+	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read", nil), makeRequest(map[string]any{
 		"session_id": "no-such-session",
 	}))
 	if bad != nil {
@@ -266,7 +266,7 @@ func TestGuardResolvesEverySpellingOfTheTarget(t *testing.T) {
 		{"shell_id locator", map[string]any{"shell_id": locatorShell}},
 	}
 	for _, tc := range cases {
-		if bad := (toolGuard{server: s}).check(context.Background(), "file_write", lookupGate("file_write"), makeRequest(tc.args)); bad == nil {
+		if bad := (toolGuard{server: s}).check(context.Background(), "file_write", lookupGate("file_write", nil), makeRequest(tc.args)); bad == nil {
 			t.Errorf("%s: file_write must be refused", tc.name)
 		} else if code, _ := decodeToolError(t, bad); code != CodeForbidden {
 			t.Errorf("%s: code = %q, want %q", tc.name, code, CodeForbidden)
@@ -283,7 +283,7 @@ func TestGuardResolvesEverySpellingOfTheTarget(t *testing.T) {
 			}
 			args[k] = v
 		}
-		if bad := (toolGuard{server: s}).check(context.Background(), "file_stat", lookupGate("file_stat"), makeRequest(args)); bad == nil {
+		if bad := (toolGuard{server: s}).check(context.Background(), "file_stat", lookupGate("file_stat", nil), makeRequest(args)); bad == nil {
 			t.Errorf("%s: file_stat outside the path whitelist must be refused", tc.name)
 		}
 	}
@@ -298,7 +298,7 @@ func TestGuardGatesLocalPath(t *testing.T) {
 	s := newTestServer(t)
 	sid := guardTestSession(t, s, []string{"file_read", "file_write"}, []string{"~/skills/foo/"})
 
-	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read"), makeRequest(map[string]any{
+	bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read", nil), makeRequest(map[string]any{
 		"session_id":  sid,
 		"remote_path": "~/skills/foo/SKILL.md",
 		"local_path":  "/home/someone/.ssh/id_rsa",
@@ -316,7 +316,7 @@ func TestGuardGatesLocalPath(t *testing.T) {
 
 	// Inside the whitelist it passes. A local download directory is an author's
 	// choice, so the rule must be usable rather than a blanket ban.
-	if bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "file_read", lookupGate("file_read", nil), makeRequest(map[string]any{
 		"session_id":  sid,
 		"remote_path": "~/skills/foo/SKILL.md",
 		"local_path":  "~/skills/foo/SKILL.md",
@@ -364,7 +364,9 @@ func TestGuardResolvesIndirectResourceIDs(t *testing.T) {
 		t.Fatalf("CreateDynamic: %v", err)
 	}
 
-	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward", map[string]any{
+		"action": "close", "forward_id": fw.ForwardID,
+	}), makeRequest(map[string]any{
 		"action": "close", "forward_id": fw.ForwardID,
 	})); bad == nil {
 		t.Error("forward(close) on a session that granted no forwards must be refused")
@@ -379,7 +381,9 @@ func TestGuardResolvesIndirectResourceIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDynamic: %v", err)
 	}
-	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward", map[string]any{
+		"action": "close", "forward_id": fw2.ForwardID,
+	}), makeRequest(map[string]any{
 		"action": "close", "forward_id": fw2.ForwardID,
 	})); bad != nil {
 		_, msg := decodeToolError(t, bad)
@@ -387,7 +391,9 @@ func TestGuardResolvesIndirectResourceIDs(t *testing.T) {
 	}
 
 	// An id nothing owns is the handler's not-found error, not a refusal.
-	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward"), makeRequest(map[string]any{
+	if bad := (toolGuard{server: s}).check(context.Background(), "forward", lookupGate("forward", map[string]any{
+		"action": "close", "forward_id": "fw-does-not-exist",
+	}), makeRequest(map[string]any{
 		"action": "close", "forward_id": "fw-does-not-exist",
 	})); bad != nil {
 		t.Error("an unknown forward_id should reach the handler, not be refused by the guard")
@@ -436,7 +442,7 @@ func TestGuardGatesEveryEntryOfABatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, tool := range []string{"shell_input", "shell_key"} {
-				bad := guard.check(context.Background(), tool, lookupGate(tool), makeRequest(map[string]any{
+				bad := guard.check(context.Background(), tool, lookupGate(tool, nil), makeRequest(map[string]any{
 					"shell_id": tc.ids,
 					"key":      "enter",
 					"text":     "echo nope",
@@ -453,7 +459,7 @@ func TestGuardGatesEveryEntryOfABatch(t *testing.T) {
 
 	// The unrestricted batch is untouched: the guard is invisible to callers that
 	// never opted into a whitelist.
-	if bad := guard.check(context.Background(), "shell_input", lookupGate("shell_input"), makeRequest(map[string]any{
+	if bad := guard.check(context.Background(), "shell_input", lookupGate("shell_input", nil), makeRequest(map[string]any{
 		"shell_id": plainShell + "," + plainShell,
 	})); bad != nil {
 		_, msg := decodeToolError(t, bad)
@@ -461,12 +467,12 @@ func TestGuardGatesEveryEntryOfABatch(t *testing.T) {
 	}
 
 	// session_id batches keep the behaviour they already had, single id included.
-	if bad := guard.check(context.Background(), "session_terminate", lookupGate("session_terminate"), makeRequest(map[string]any{
+	if bad := guard.check(context.Background(), "session_terminate", lookupGate("session_terminate", nil), makeRequest(map[string]any{
 		"session_id": plain + "," + locked,
 	})); bad == nil {
 		t.Error("a session_id batch naming a restricted session must be refused")
 	}
-	if bad := guard.check(context.Background(), "shell_output", lookupGate("shell_output"), makeRequest(map[string]any{
+	if bad := guard.check(context.Background(), "shell_output", lookupGate("shell_output", nil), makeRequest(map[string]any{
 		"session_id": locked,
 	})); bad != nil {
 		_, msg := decodeToolError(t, bad)
@@ -497,7 +503,7 @@ func TestGuardBatchKeepsNamespacesApart(t *testing.T) {
 	guard := toolGuard{server: s}
 
 	for _, ids := range []string{aliceShell + "," + bobShell, bobShell + "," + aliceShell} {
-		bad := guard.check(namespaceContext("alice"), "shell_input", lookupGate("shell_input"), makeRequest(map[string]any{
+		bad := guard.check(namespaceContext("alice"), "shell_input", lookupGate("shell_input", nil), makeRequest(map[string]any{
 			"shell_id": ids,
 		}))
 		if bad == nil {
@@ -510,7 +516,7 @@ func TestGuardBatchKeepsNamespacesApart(t *testing.T) {
 
 	// Alice's own batch still works, which is what makes the refusal above
 	// isolation rather than a broken feature.
-	if bad := guard.check(namespaceContext("alice"), "shell_input", lookupGate("shell_input"), makeRequest(map[string]any{
+	if bad := guard.check(namespaceContext("alice"), "shell_input", lookupGate("shell_input", nil), makeRequest(map[string]any{
 		"shell_id": aliceShell + "," + aliceShell,
 	})); bad != nil {
 		_, msg := decodeToolError(t, bad)
@@ -617,7 +623,7 @@ func TestGuardGatesEveryHandleSpelling(t *testing.T) {
 		sid + ":2",                // the short handle ps/info/pty print
 	}
 	for _, spelling := range spellings {
-		bad := (toolGuard{server: s}).check(context.Background(), "shell_input", lookupGate("shell_input"), makeRequest(map[string]any{
+		bad := (toolGuard{server: s}).check(context.Background(), "shell_input", lookupGate("shell_input", nil), makeRequest(map[string]any{
 			"shell_id": spelling,
 			"data":     "echo pwned\n",
 		}))

@@ -83,6 +83,28 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 			continue
 		}
 		shells := live.ListChildShells()
+		// A REAPED SESSION'S CHANNELS ARE IN THE SNAPSHOT, and `read <s>:<n>` serves
+		// them — so a listing that showed only the session row made `ls <s> --all`
+		// (which the page promises lists every channel, exited included) deny channels
+		// the very next call reads (dogfood round 20).
+		if len(shells) == 0 && sess.Status != api.SessionRunning {
+			// A FINISHED SESSION WHOSE CHANNELS ARE GONE STILL GETS ITS OWN ROW: the fold
+			// says "N finished session(s) not shown; `ls --all` lists them", and a session
+			// with no channels printed NOTHING — so the promise the listing made was the one
+			// thing the flag did not do (dogfood round 30).
+			rows := 0
+			for _, sh := range live.SnapshotShells() {
+				b.WriteString(fmt.Sprintf("%s\t%s\t%s\t%s\t%s\n",
+					handleOf(sess.ID, sh.Index), sh.Status, dash(string(sh.Mode)),
+					dash(sh.Name), ageOf(sh.CreatedAt)))
+				rows++
+			}
+			if rows == 0 {
+				b.WriteString(fmt.Sprintf("%s\t%s\t%s\t%s\n",
+					sess.ID, sess.Status, dash(sess.SSHConfig), ageOf(sess.CreatedAt)))
+			}
+			continue
+		}
 		if len(shells) == 0 {
 			b.WriteString(fmt.Sprintf("%s\t%s\t%s\t%s\n",
 				sess.ID, sess.Status, dash(sess.SSHConfig), ageOf(sess.CreatedAt)))
@@ -131,7 +153,11 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 		b.WriteString(fmt.Sprintf("(%d finished channel(s) not shown; `ls --all` lists them, and their output is still readable)\n", hidden))
 	}
 	if hiddenSessions > 0 {
-		b.WriteString(fmt.Sprintf("(%d finished session(s) not shown; `ls --all` lists them, and their output is still readable)\n", hiddenSessions))
+		// WHAT `ls --all` SHOWS FOR A FINISHED SESSION IS ITS CHANNELS (the rows a caller
+		// reads by), and the session row itself when it has none — so the fold names both
+		// rather than promising a row shape it does not print (dogfood round 30).
+		b.WriteString(fmt.Sprintf("(%d finished session(s) not shown; `ls --all` lists them — as their "+
+			"channels, or the session row when a session has none — and their output is still readable)\n", hiddenSessions))
 	}
 	body := b.String()
 	// PEERS ARE NODES ON THE SAME LISTING. `ls <session>` is the only place a caller
@@ -177,6 +203,28 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
+// getNodeFormRefusal answers a node word `get` has no form for, naming the verb that does.
+//
+// `get alias nosuch` answered 404 session_not_found / "Session 'alias' not found" — the
+// one 404 whose Error-Code names a collection the caller never asked about, about a node
+// `help alias` documents. It is a 400, not a 404: the address is malformed for this verb.
+func getNodeFormRefusal(target string) string {
+	sess := locator.SplitHandle(target).SessionID
+	for _, n := range []struct{ word, verb string }{
+		{"alias", "ls alias"},
+		{"forward", "ls <session> forward"},
+		{"peer", "ls <session>"},
+	} {
+		if sess != n.word {
+			continue
+		}
+		return "`get` has no " + n.word + " form: " + n.word + " is a node of the tree, and these are read " +
+			"with `" + n.verb + "`. `get` describes a session, a channel (`get <session>:<index>`), a host, " +
+			"an ext, a task, or a file — `help get` has the usage line."
+	}
+	return ""
+}
+
 // directiveInfo describes one session or channel as `key: value` lines.
 
 func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
@@ -188,6 +236,16 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 		// saved profile is a host and a host is read with the `host` keyword. `run`
 		// already says this on its own 404; the same sentence here keeps one address
 		// from having two explanations depending on which verb reached it.
+		// A NODE WORD IS NOT A SESSION NAME (dogfood round 21): `get alias nosuch` answered
+		// 404 session_not_found / "Session 'alias' not found" — the one 404 whose
+		// Error-Code names a collection the caller never asked about. `get` has no form
+		// for these nodes, so the refusal names the verb that does read them.
+		if slot.Code == 404 {
+			if msg := getNodeFormRefusal(stmt.Target); msg != "" {
+				return envelope.Slot{Code: 400, Headers: map[string]string{
+					"Path": stmt.Path, "Error-Code": CodeInvalidArgument}, Body: msg}
+			}
+		}
 		if slot.Code == 404 && stmt.Target != "" && s.sshConfigs != nil {
 			if entry, err := s.sshConfigs.Load(stmt.Target); err == nil && entry != nil {
 				slot.Body += "\nThat name IS a saved host profile: `get host " + stmt.Target +
@@ -205,13 +263,31 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 	// from a hit. That is the worst shape for an answer: it looks like confirmation.
 	if idx := locator.SplitHandle(stmt.Target).Index; idx > 0 {
 		cs, ok := sess.ShellByIndex(idx)
-		if !ok {
-			return s.slotFromFailure(ctx, stmt, &toolFailure{
-				code: CodeShellNotFound,
-				msg:  fmt.Sprintf("no channel %d on %s; it has %s", idx, sess.ID, channelSummary(sess)),
-			})
+		if ok {
+			return s.channelSlot(stmt, win, cs)
 		}
-		return s.channelSlot(stmt, win, cs)
+		// A REAPED CHANNEL IS STILL A CHANNEL: its index lives on in the snapshot, and
+		// `read <s>:<n>` serves its bytes — so "it has no channels" was a 404 about a
+		// channel the next call reads (dogfood round 20). Report the retained record
+		// instead, and say where the bytes come from.
+		if sh, ok := sess.SnapshotShellByIndex(idx); ok {
+			return s.snapshotChannelSlot(stmt, win, sess.ID, sh)
+		}
+		// ONE SENTENCE FOR AN OUT-OF-RANGE CHANNEL (dogfood round 22): this said
+		// "no channel 9 on s; it has :1" while `read s:9` said
+		// "shell index 9 out of range (session \"s\" has 1 shell(s))" — same absence, same
+		// 404, two vocabularies. Both now come from session.ShellIndexOutOfRangeError.
+		// The count is where this session keeps its channels: live ones, or the retained
+		// snapshot for a reaped session (round 21: it said "no channels" for one that had
+		// :1).
+		count := len(sess.ListChildShells())
+		if count == 0 {
+			count = len(sess.SnapshotShells())
+		}
+		return s.slotFromFailure(ctx, stmt, &toolFailure{
+			code: CodeShellNotFound,
+			msg:  session.ShellIndexOutOfRangeError(sess.ID, idx, count).Error(),
+		})
 	}
 	info := sess.Info()
 	var b strings.Builder
@@ -224,6 +300,14 @@ func (s *Server) directiveInfo(ctx context.Context, stmt directive.Statement, wi
 	// has to know whether `ls -la` means a listing or a PowerShell alias failure, and
 	// until now the only way to find out was to run something and read the error.
 	writeKV(&b, "shell_family", dash(info.DetectedShell))
+	if info.UseHost {
+		// A POOLED SESSION'S DETECTED SHELL IS THE PTY'S (dogfood round 32): its one-shot
+		// commands run through the platform's POSIX sh, so an agent reading this field
+		// alone would send PowerShell cmdlets to `run use:<host>` and collect syntax
+		// errors. Naming the difference where the field is printed is the one line that
+		// says it at the moment the question is asked.
+		writeKV(&b, "shell_family_note", "the PTY shell; `run use:<host>` one-shots run through the platform's POSIX sh (sh.exe on Windows, /bin/sh elsewhere)")
+	}
 	osVal := info.OS
 	if osVal == "" {
 		osVal = "unknown"
@@ -325,19 +409,29 @@ func (s *Server) channelSlot(stmt directive.Statement, win termArgs, cs *session
 	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
-// channelSummary names the channels a session does have, for a 404 that has to say
-// what was available instead. A bare "no channel 5" sends the caller back to `ls`.
-
-func channelSummary(sess *session.Session) string {
-	shells := sess.ListChildShells()
-	if len(shells) == 0 {
-		return "no channels"
+// snapshotChannelSlot renders a channel whose shell is no longer live: the record the
+// session retained, plus where its bytes still come from.
+func (s *Server) snapshotChannelSlot(stmt directive.Statement, win termArgs, sessID string, sh api.Session) envelope.Slot {
+	var b strings.Builder
+	writeKV(&b, "channel", handleOf(sessID, sh.Index))
+	writeKV(&b, "index", fmt.Sprint(sh.Index))
+	writeKV(&b, "name", dash(sh.Name))
+	writeKV(&b, "mode", dash(string(sh.Mode)))
+	writeKV(&b, "status", string(sh.Status))
+	if sh.ExitCode != nil {
+		writeKV(&b, "exit_code", fmt.Sprint(*sh.ExitCode))
 	}
-	parts := make([]string, 0, len(shells))
-	for _, sh := range shells {
-		parts = append(parts, fmt.Sprintf(":%d", sh.Index))
+	if s.msgMgr != nil {
+		if n, err := s.msgMgr.OutputSize(sessID, sh.ID); err == nil {
+			writeKV(&b, "bytes", fmt.Sprint(n))
+		}
 	}
-	return strings.Join(parts, ", ")
+	writeKV(&b, "created", ageOf(sh.CreatedAt))
+	b.WriteString("\nThis channel has ENDED and left the live map, so its record is the retained one. Its output is still readable: `read " + handleOf(sessID, sh.Index) + "`.\n")
+	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
+	headers := map[string]string{"Path": stmt.Path}
+	noteTruncated(headers, code, cut, total, totalLines, win)
+	return envelope.Slot{Code: code, Headers: headers, Body: body}
 }
 
 // directiveResize changes a pty's size.
@@ -638,8 +732,8 @@ func (s *Server) directiveSpan(ctx context.Context, stmt directive.Statement, wi
 			lineStartCell = fmt.Sprintf("%d", lineStart)
 		}
 		b.WriteString(fmt.Sprintf("%s\t%d\t%d-%d\tL%d-%d\t@%s\n",
-			getString(span, "s", ""),
-			int64(getFloatAny(span, "t", 0)),
+			getString(span, "status", ""),
+			int64(getFloatAny(span, "time", 0)),
 			int64(getFloatAny(span, "start", 0)), int64(getFloatAny(span, "end", 0)),
 			int64(getFloatAny(span, "from_line", 0)), int64(getFloatAny(span, "to_line", 0)),
 			lineStartCell))
@@ -973,13 +1067,8 @@ func forwardTarget(stmt directive.Statement) string {
 // forwardCapability maps a forward action onto its capability.
 
 func forwardCapability(action string) string {
-	switch action {
-	case "list":
-		return capability.ForwardList
-	case "close":
-		return capability.ForwardClose
-	}
-	return capability.ForwardOpen
+	c, _ := capability.ForCall("forward", action)
+	return c.ID
 }
 
 // directiveFile maps `file` onto the file tools, one per action.
@@ -1032,7 +1121,7 @@ func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, wi
 	if localWord != "" && modeWord != "file" {
 		if action == "write" {
 			return badRequest(stmt,
-				"`write --local-path` does not exist: bytes going INTO a session come from `--data` "+
+				"`write --local-path` is DECLARED and REFUSED, not unknown: bytes going INTO a session come from `--data` "+
 					"(text, hex:… for binary, or a pipeline `read a1f3 file /src | write b2c4 file /dst`). "+
 					"`--local-path` only names where a download LANDS, on this machine.")
 		}
@@ -1101,6 +1190,16 @@ func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, wi
 	}
 	if boolFlag(stmt, "recursive") {
 		args["recursive"] = true
+	}
+	// --dry-run PREVIEWS THE DIRECTORY BATCH AND NOTHING ELSE. Without --recursive the
+	// handler never reads it, so `write s file /x --data HELLO --dry-run` ANSWERED 200
+	// AND WROTE THE FILE — a flag whose whole promise is "nothing happened" made the
+	// mutation it was asked to preview (dogfood round 11). Refused by name instead.
+	if boolFlag(stmt, "dry-run") && !boolFlag(stmt, "recursive") {
+		return badRequest(stmt, "`--dry-run` previews the directory batch (`write <session> file <dir> "+
+			"--recursive --data '{...}' --dry-run`), and a single-file write has nothing to preview: "+
+			"it WOULD write. Nothing was written here. To check the line without running it use the "+
+			"`term` tool's `dry_run: true` argument.")
 	}
 	if boolFlag(stmt, "dry-run") {
 		args["dry_run"] = true
@@ -1418,7 +1517,7 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 	action, rest := resolveAction(stmt, "list")
 	capID, ok := extensionCapability(action)
 	if !ok {
-		return badRequest(stmt, "ext needs --action list|get|create|update|set|delete|retry, got "+quoteOrDash(action))
+		return badRequest(stmt, "ext needs --action list|get|create|update|set|delete|retry|restart|apply, got "+quoteOrDash(action))
 	}
 	if slot, refused := s.refuseAction(ctx, stmt, capID); refused {
 		return slot
@@ -1465,7 +1564,7 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 		}
 		if _, lerr := s.extensions.Store().Load(stmt.Key); lerr != nil {
 			return envelope.Slot{Code: 404, Headers: map[string]string{
-				"Path": stmt.Path, "Error-Code": CodeRuleNotFound},
+				"Path": stmt.Path, "Error-Code": CodeExtensionNotFound},
 				Body: "extension " + quoteOrDash(stmt.Key) + " not found"}
 		}
 		rep, err := s.editDocument(stmt.Key, oldText, newText)
@@ -1530,7 +1629,7 @@ func (s *Server) directiveExtension(ctx context.Context, stmt directive.Statemen
 			// would sometimes cut a handle in half. This is the same reply as the tool's,
 			// unchanged — the reason `--json` exists is that the shape was already right and
 			// only the rendering stood between the caller and it.
-			return envelope.Slot{Code: 200, Body: toolResultText(res)}
+			return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path}, Body: toolResultText(res)}
 		}
 		// The boot manifest: one extension per line, with its state and handle, so
 		// a caller that lost its context gets its toolset back in one call. Capped like
@@ -1670,7 +1769,7 @@ func (s *Server) directiveExtensionUse(ctx context.Context, stmt directive.State
 func (s *Server) directiveExtensionRelease(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
 	name := strings.TrimSpace(stmt.Key)
 	if name == "" {
-		return badRequest(stmt, "close ext needs a name: close ext <name> [<shell_id>]")
+		return badRequest(stmt, "close ext needs a name: close ext <name> [--channel <shell_id>]")
 	}
 	if slot, refused := s.refuseAction(ctx, stmt, capability.ExtGet); refused {
 		return slot
@@ -1824,6 +1923,15 @@ func unquoteWord(s string) string {
 // directiveHelp prints the directive table, or one directive's syntax.
 
 func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.Slot {
+	// `help --errors` WITH NO PAGE NAME IS THE SAME SILENT NO-OP: the index has no
+	// failure half either, and answering it with the plain index reads as "the
+	// failure notes are in here somewhere" (dogfood round 20).
+	if len(stmt.Args) == 0 && boolFlag(stmt, "errors") {
+		return envelope.Slot{Code: 400, Headers: map[string]string{
+			"Path": stmt.Path, "Error-Code": "invalid_argument"},
+			Body: "`--errors` only applies to `help best-practices` (also reachable as `help practice`): it appends " +
+				"the failure each working shape replaces. The index has no failure half; drop the flag to read it."}
+	}
 	if len(stmt.Args) > 0 {
 		// --errors BELONGS TO ONE PAGE. Accepting it everywhere meant `help run
 		// --errors` returned the same page as `help run`: a flag that silently does
@@ -1920,8 +2028,24 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				if page, ok := directive.NodeDetail(stmt.Args[0]); ok && boolFlag(stmt, "all") {
 					body += "\n" + page + "\n"
 					body += "\n(--all answered this node's reference; without it this page is the verbs above.)"
-				} else if _, ok := directive.NodeDetail(stmt.Args[0]); ok {
-					body += "\nThe flags each action uses: `help " + stmt.Args[0] + " --all`.\n"
+				} else if page, ok := directive.NodeDetail(stmt.Args[0]); ok {
+					// THE PRICE TRAVELS WITH THE POINTER: `help ext` is 5 KB and the full page
+					// is 26 KB, so "--all exists" without a number is a decision made blind —
+					// and a caller who re-issues blind hits the window again (dogfood round 19).
+					full := body + "\n" + page + "\n" +
+						"\n(--all answered this node's reference; without it this page is the verbs above.)"
+					// THE WINDOW TRAVELS WITH THE PRICE (dogfood round 22): `help ext --all` at the
+					// default window came back 206 with 17824 bytes withheld, so the price named a
+					// call that did not deliver it. Naming both numbers makes the sentence
+					// followable in one call — and round 23 found the mirror defect: a node page
+					// that FITS the default window (host) still said the default window cuts it.
+					if lines := strings.Count(full, "\n"); len(full) > defaultBytesLimit || lines > defaultLinesLimit {
+						body += fmt.Sprintf("\nThe flags each action uses: `help %s --all` — the full page is %d bytes, and the default window cuts it: pass bytes_limit=%d and lines_limit=%d with it.\n",
+							stmt.Args[0], len(full), len(full), lines)
+					} else {
+						body += fmt.Sprintf("\nThe flags each action uses: `help %s --all` — the full page is %d bytes (it fits the default window).\n",
+							stmt.Args[0], len(full))
+					}
 				}
 				return envelope.Slot{Code: 200, Headers: map[string]string{"Path": stmt.Path},
 					Body: body}
@@ -1967,9 +2091,33 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 				}
 			}
 			return envelope.Slot{Code: 400, Headers: headers,
-				Body: "unknown directive: " + stmt.Args[0]}
+				Body: "unknown directive: " + stmt.Args[0] +
+					"\n(you asked help, which also answers nodes, tool arguments and topic pages — none of them is \"" +
+					stmt.Args[0] + "\"; `help` alone lists them.)"}
 		}
 		body := op.Usage + "\n"
+		// A WORD CAN BE BOTH A VERB AND A TOOL ARGUMENT. `run` is the verb AND the
+		// one-line shortcut ({"run": …, "session": …}), which the schema names by the
+		// same word — so `help run` answered only the DSL and the shortcut, the shape most
+		// callers want, had no page reachable by the word they see in the schema.
+		//
+		// IT IS BUILT BEFORE THE PRICE IS QUOTED, because the price is for the page that
+		// `--all` returns and this footer is part of that page: `help run` quoted 17119
+		// bytes and `help run --all` at 17119 came back 206 with 164 bytes withheld —
+		// those were this footer.
+		footer := ""
+		if decl, ok := termArgDeclFor(stmt.Args[0]); ok {
+			// --all IS ONLY MENTIONED WHEN IT CHANGES THE PAGE (dogfood round 22). A verb
+			// with no flag table returns one page either way, so "(--all for the whole
+			// contract)" sent `help run` back for the page it already had — and at the
+			// default window that second call returns the same cut reply.
+			also := "."
+			if directive.HasSummaries(stmt.Args[0]) {
+				also = " (--all for the whole contract)."
+			}
+			footer = "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n" +
+				"`help " + decl.Name + "` is its own page" + also + "\n"
+		}
 		// THE FLAG LIST IS DERIVED, NOT WRITTEN. A verb with twenty-five flags cannot
 		// spell them out in a usage line, and a hand-kept list drifts the moment one is
 		// added — the check that each flag is documented somewhere then fails late and
@@ -1982,7 +2130,8 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 		// and the verbs with the longest pages are the ones with the most flags to ask
 		// about. The summary answers "which flag does what" and names the page,
 		// including its size, so spending it is a decision rather than a discovery.
-		if table := flagTable(op); table != "" && !boolFlag(stmt, "all") {
+		table := flagTable(op)
+		if table != "" && !boolFlag(stmt, "all") {
 			// The page is what the template, the flag list and the detail render to —
 			// measured from the body BEFORE the table is appended, or the summary
 			// quotes a price that includes itself.
@@ -1992,29 +2141,63 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// bill. The test only catches this when the reply under test is WHOLE — under the
 			// default lines_limit it is cut, and then the quoted size and the delivered
 			// body differ by the cut, which looks like the same off-by-one and is not.
-			pageSize := len(body) + 1 + len(op.Detail) + 1
+			page := body + "\n" + op.Detail + "\n" + footer
+			pageSize := len(page)
+			pageLines := strings.Count(page, "\n")
+			// THE WINDOW IS PART OF THE INSTRUCTION (dogfood round 22), BUT ONLY WHEN IT
+			// CUTS: the sentence quoted a call that came back 206 with the second half
+			// withheld, so an agent following it believed it had read the whole contract.
+			// Round 23 found the other half of the defect — `help host` (3568 bytes, 54
+			// lines) carried "the default window cuts it" while fitting entirely inside
+			// 8192/200. The window is named exactly when the default one would cut.
+			if pageSize > defaultBytesLimit || pageLines > defaultLinesLimit {
+				body += fmt.Sprintf("\nThe full page is %d bytes: `help %s --all`, which the default window cuts — pass bytes_limit=%d and lines_limit=%d with it.\n",
+					pageSize, op.Name, pageSize, pageLines)
+			} else {
+				body += fmt.Sprintf("\nThe full page is %d bytes: `help %s --all` (it fits the default window).\n",
+					pageSize, op.Name)
+			}
 			body += "\n" + table
 			if example, ok := directive.SummaryExample(op.Name); ok {
 				body += "\n" + example + "\n"
 			}
-			// The number is the size `--all` will actually return, not the length of
-			// op.Detail: the page is the template, the flag list and the detail, and a
-			// caller deciding whether to spend a window is being quoted a price that has
-			// to match the bill. The test asserts exactly this.
-			body += fmt.Sprintf("\nThe full page is %d bytes: `help %s --all`.\n", pageSize, op.Name)
 		} else if op.Detail != "" {
 			// The detail is a page, so it follows the one-line template instead of
 			// replacing it: the template is what a caller scans, the page is what it
 			// reads once it has decided to produce the thing.
+			//
+			// NO PRICE LINE HERE (dogfood round 21): the summary branch quotes `--all`
+			// because the two pages DIFFER (the table is only in one of them). A verb
+			// with no table has the same page either way, so a pointer added to it made
+			// the default page 49 bytes BIGGER than the "full page" it quoted — every
+			// number on the reply then disagreed with every other. What is left is the
+			// cut itself, whose advice header names the window that delivers it whole.
 			body += "\n" + op.Detail + "\n"
+			// --all ON A VERB WITH NO TABLE CHANGED NOTHING AND SAID NOTHING (dogfood
+			// round 23): `help apply --all` returned the page it already had, so a caller
+			// could not tell a no-op from a dropped flag. One line answers it.
+			if table == "" && boolFlag(stmt, "all") {
+				// --all HERE IS help's OWN FLAG, not the verb's: the rule that a verb with no
+				// --all refuses the word is about the verb, so saying whose flag it is keeps
+				// the reply from reading like an exception to it (dogfood round 24).
+				//
+				// IT SAYS "NO PER-FLAG TABLE", NOT "NO FLAG TABLE": the page above prints a
+				// `Flags:` line whenever the verb declares any, and round 33 read the old
+				// wording as contradicting the very line three rows up.
+				// AND WHEN THE VERB ITSELF TAKES --all (`ls --all` widens a listing), the
+				// note used to say the word changed nothing AT ALL — round 34 read that as
+				// contradicting the `--all MEANS "THE WHOLE COLLECTION"` section right above
+				// it. Naming whose --all it is settles which of the two the caller typed.
+				if hasOpFlag(op, "all") {
+					body += "\n(--all here is help's own flag: the page above is complete with it or without it. `" +
+						op.Name + " --all` is the VERB's flag, and the page above describes what it does.)\n"
+				} else {
+					body += "\n(--all changed nothing here: it is help's own flag, and this verb has no per-flag table to unfold, so the page above — including the `Flags:` line of the verb's own flags — is the whole page with the flag or without it.)\n"
+				}
+			}
 		}
-		// A WORD CAN BE BOTH A VERB AND A TOOL ARGUMENT. `run` is the verb AND the
-		// one-line shortcut ({"run": …, "session": …}), which the schema names by the
-		// same word — so `help run` answered only the DSL and the shortcut, the shape most
-		// callers want, had no page reachable by the word they see in the schema.
-		if decl, ok := termArgDeclFor(stmt.Args[0]); ok {
-			body += "\n`" + decl.Name + "` is ALSO an argument of the `term` tool:\n" + decl.Desc + "\n" +
-				"`help " + decl.Name + "` is its own page (--all for the whole contract).\n"
+		if footer != "" {
+			body += footer
 		}
 		capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 		headers := map[string]string{"Path": stmt.Path}
@@ -2053,7 +2236,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	var b strings.Builder
 
 	b.WriteString("termcp — a shell-like DSL controlling hosts over SSH.\n")
-	b.WriteString("Local (\"internal\", if enabled) and remote targets are treated identically.\n\n")
+	b.WriteString("Local (\"internal\", built in) and remote targets are treated identically.\n\n")
 
 	// THE SHORTEST PATH COMES FIRST. This page used to open on the whole worldview —
 	// six node kinds, two centres, nineteen verbs — which is the right reference and
@@ -2068,17 +2251,15 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// machine is a built-in entry, so it is always the answer to "which name?" — and saying
 	// so costs one parenthetical instead of one round trip.
 	b.WriteString("  connect internal             opens a channel on THIS machine; answers its\n")
-	b.WriteString("                               address (a1f3:1). `internal` is always there;\n")
-	b.WriteString("                               `ls host` lists it beside your saved profiles.\n")
+	b.WriteString("                               address (a1f3:1). `internal` is built in; --no-internal\n")
+	b.WriteString("                               refuses it. `ls host` lists it with your profiles.\n")
 	b.WriteString("  run a1f3:1 $1                types the line, presses Enter, reads what came back\n")
 	// THE SHORT-CIRCUIT FORM, one line after the channel form so the two are read
 	// together: most calls are one command whose only product is its output, and
 	// connect + run + close both costs two extra turns and leaves an archive tile.
-	b.WriteString("  run use:internal $1          or, with no session of yours: uses a pooled\n")
-	b.WriteString("                               connection, runs one command, answers with its\n")
-	b.WriteString("                               output and exit code. The pool keeps ONE session\n")
-	b.WriteString("                               per host, visible in ls and reaped when idle —\n")
-	b.WriteString("                               a container you do not manage.\n")
+	b.WriteString("  run use:internal $1          or, with no session of yours: a pooled connection\n")
+	b.WriteString("                               runs one command and answers with its output and exit\n")
+	b.WriteString("                               code — ONE session per host, in ls, reaped when idle.\n")
 	// THE ONE LINE THAT PREVENTS THE WHOLE CLASS OF `run` MISREADING: the bytes go to
 	// whoever owns the channel's input, not to a queue. A caller that thinks it is
 	// submitting a job reads an eaten command as a successful one.
@@ -2099,7 +2280,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("                               live shell that keeps cd/env).\n")
 	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
 	b.WriteString("  long-running command you want to watch between calls.\n")
-	b.WriteString("  connect when the job is interactive or long; `run use:<host>` when it is one command.\n\n")
+	b.WriteString("  connect when the job is interactive or long; `run use:<host>` (or `run <host>`) when it is one command.\n\n")
 	b.WriteString("cmd = the DSL.  run = one shell line, verbatim (the {\"run\": \"...\"} shortcut)." + "\n")
 	// THE TOOL'S OWN ARGUMENTS ARE A SURFACE TOO, AND NOTHING NAMED THE WAY IN. Each one
 	// has a page — `help run`, `help session`, `help shell`, `help args` all answer — but a
@@ -2107,8 +2288,12 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// difference between `cmd` and `run` is the one mistake this tool costs a turn on.
 	b.WriteString("An argument with no verb or node of the same name has a page of its own:\n")
 	b.WriteString("  help shell | cmd | args | vars | secrets | encoding | timeout | dry_run" + "\n")
+	b.WriteString("  help bytes_limit | lines_limit | total_bytes_limit | content | structured_content" + "\n")
+	b.WriteString("  help on_bytes_overflow | on_lines_overflow | learn_mode — the window and reply" + "\n")
+	b.WriteString("  controls; each answers with its default and its range." + "\n")
 	b.WriteString("`help run` and `help session` answer the VERB and the NODE of those names," + "\n")
-	b.WriteString("which is why they are not in that list." + "\n")
+	b.WriteString("which is why they are not in that list. A target's SHAPE has a page too:" + "\n")
+	b.WriteString("`help use` (the use:<host> form)." + "\n")
 	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
 	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")
@@ -2137,10 +2322,11 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("           mcp peers: call <peer> <tool> runs tools, args:[{…}]\n")
 	b.WriteString("           cdp peers: call <peer> speaks DevTools, frame in args\n")
 	b.WriteString("           All reach the peer through that session's network.\n")
-	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1`\n")
+	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1` or `run <host> $1`\n")
 	b.WriteString("  or `read|write use:<host> file <path>`; you get no session of your own.\n")
-	b.WriteString("  A pooled session still appears in `ls` (labelled by the host, \"no live\n")
-	b.WriteString("  channel\") and is reaped when idle — `help run` has the details.\n\n")
+	b.WriteString("  A pooled session still appears in `ls` — its profile column is the host and `get`")
+	b.WriteString("\n  prints its name as `name: use:<host>`; it carries the \"no live channel\" note")
+	b.WriteString("\n  and is reaped when idle — `help run` has the details.\n\n")
 
 	// A TASK INDEX, BECAUSE A VERB LIST ANSWERS "WHAT CAN I TYPE" AND NOT "CAN IT DO MY
 	// JOB". Driving the product with a task in hand — copy a file, read a page somebody
@@ -2160,6 +2346,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		{"read a session that is already over", "ls --all, then read <s>:<n>"},
 		{"a person must decide or type a password", "notify --level warn …  (help review)"},
 		{"a long job you should not block on", "replies carry a task: get task <id>"},
+		{"an extension is running but answering wrong", "restart ext <name>   (help restart)"},
 		{"the same command line, often", "create alias <name> '<line>'"},
 		{"know what any of these answers with", "help <page>  — every door above is one"},
 	} {
@@ -2187,14 +2374,12 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		b.WriteString("          a property of this client, not of the server (`help events`).\n")
 		b.WriteString("          Need something repeated? `create ext` or `open <session> mcp <url>` adds it.\n")
 		b.WriteString("  ls      SSH STATE & LIFECYCLE — every link, channel, forward and peer.\n")
-		b.WriteString("          Pass learn_mode:true and it expands the verbs that take the\n")
-		b.WriteString("          addresses it just printed.\n\n")
+		b.WriteString("          learn_mode:true names the verbs that take those addresses.\n\n")
 	} else {
 		b.WriteString("WHERE TO LOOK:\n")
 		b.WriteString("  ls host  every saved connection target.\n")
 		b.WriteString("  ls       SSH STATE & LIFECYCLE — every link, channel, forward and peer.\n")
-		b.WriteString("           Pass learn_mode:true and it expands the verbs that take the\n")
-		b.WriteString("           addresses it just printed.\n")
+		b.WriteString("           learn_mode:true names the verbs that take those addresses.\n")
 		b.WriteString("  ls ext   extensions (mcp servers, skills, prompts). None are installed\n")
 		b.WriteString("           yet. When a multi-step job repeats, add one: `create ext` or\n")
 		b.WriteString("           `open <session> mcp <url>` wraps it in a named tool call.\n\n")
@@ -2217,10 +2402,12 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		}
 		b.WriteString("  " + op.Usage + "\n")
 	}
-	b.WriteString("  notify <text>           reach human before sudo/password/choice, then wait\n\n")
+	// NOT "then wait": notify has no acknowledgement, so a caller that reads "then
+	// wait" blocks on an answer that never comes (dogfood round 10).
+	b.WriteString("  notify <text>           reach a human before sudo/password/choice; it does NOT wait" + "\n")
+	b.WriteString("                          for an answer (no ack) — ask in your reply too (help notify)" + "\n\n")
 
-	b.WriteString("`help <verb>` is a page; `learn_mode:true` on any call echoes its usage.\n")
-	b.WriteString("Pass learn_mode:true on any call and its usage arrives with the reply.\n")
+	b.WriteString("`help <verb>` is a page.\n")
 	// THE TWO PAGES A NEW CALLER NEEDS AND CANNOT GUESS: the human's surface, and the
 	// shapes that work. Both are on-demand, so naming them costs this line and nothing
 	// per turn — while a caller that never learns they exist describes the browser half

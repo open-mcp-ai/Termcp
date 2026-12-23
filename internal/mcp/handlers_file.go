@@ -134,6 +134,15 @@ func (s *Server) handleFileRead(ctx context.Context, request mcp.CallToolRequest
 		// question that was asked — with the entry cap and depth the caller passed, so
 		// a repository with a checked-in dependency tree does not arrive whole.
 		if errors.Is(err, filesftp.ErrIsDirectory) {
+			// --mode hex ASKS FOR BYTES, AND A DIRECTORY HAS NONE (dogfood round 25): the
+			// listing answered `read <s> file /tmp --mode hex` with 200 and a directory
+			// entry, silently dropping the mode. The listing is the answer to the path
+			// question, not to the bytes question.
+			if mode != "text" {
+				return toolError(CodeInvalidArgument, "%s",
+					"`--mode "+mode+"` reads a file's bytes and "+remotePath+" is a directory — a directory has none. "+
+						"Drop --mode for its listing."), nil
+			}
 			// ONE LEVEL BY DEFAULT, because "what is in this directory" is the question a
 			// listing answers; a SEARCH is the one that walks.
 			listing, lerr := sftpCli.ListDir(remotePath, limit, depth)

@@ -616,6 +616,23 @@ func (s *Server) enqueuePendingFrame(handle string, slot envelope.Slot) {
 	q.frames = append(q.frames, slot)
 }
 
+// parkFrame puts a frame the CALLER HAS ALREADY SEEN back on the handle's queue, so a
+// receipt that points at `read <handle> --frame` points at something (issue #407).
+//
+// The wait consumed the frame and moved the cursor past it; parking it is the only way
+// that sentence can be true. The reader gate is taken because the queue is half of one
+// read position (see frameQueue) — and it is taken with the caller's ctx, never blocked on.
+func (s *Server) parkFrame(ctx context.Context, handle string, slot envelope.Slot) {
+	reader := s.recvReader(handle)
+	select {
+	case <-reader:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { reader <- struct{}{} }()
+	s.enqueuePendingFrame(handle, slot)
+}
+
 // popPendingFrame hands back the oldest parked frame, for `read --frame`.
 func (s *Server) popPendingFrame(handle string) (envelope.Slot, bool) {
 	v, ok := s.recvPending.Load(handle)

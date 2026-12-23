@@ -134,8 +134,9 @@ func (s *Server) sessionNamedOne(name string) (*session.Session, string) {
 	sort.Strings(ids)
 	return nil, fmt.Sprintf(
 		"%d sessions are named %q, so the name does not say which one: %s. "+
-			"Address one by id, or give the next one a distinct --name (`connect <host> --name web`).",
-		len(matches), name, strings.Join(ids, ", "))
+			"Address one by id, or give the next one a distinct --name (`connect <host> --name web`). "+
+			"The POOL's session for a host is not one of them: name it with the prefix, `use:<host>` (e.g. `ls use:%s`).",
+		len(matches), name, strings.Join(ids, ", "), name)
 }
 
 // are stored with their parent, so a shell id names its container).
@@ -206,6 +207,13 @@ func (s *Server) requireSession(sessionID string) (*session.Session, *mcp.CallTo
 			}
 			return nil, toolError(CodeSessionNotFound, "%s", s.sessionNotFoundMessage(p.SessionID))
 		}
+	}
+	// `sid:0` IS A CHANNEL HANDLE WITH A ZERO INDEX, not a session name that happens
+	// to end in ":0": `read` answers it shell_not_found with the counting hint, and
+	// `get` answered the same word session_not_found — one address, two collections
+	// named by Error-Code (dogfood round 20, gap 3).
+	if prefix, ok := strings.CutSuffix(sessionID, ":0"); ok && prefix != "" && s.sessMgr != nil && s.sessMgr.Get(prefix) != nil {
+		return nil, toolError(CodeShellNotFound, "%s", s.shellNotFoundMessage(sessionID))
 	}
 	return nil, toolError(CodeSessionNotFound, "%s", s.sessionNotFoundMessage(sessionID))
 }
@@ -371,7 +379,24 @@ func (s *Server) dialerForSession(ctx context.Context, name string) (jrpc.DialFu
 // can also describe archived sessions.
 func (s *Server) infoSession(ctx context.Context, name string) (*session.Session, *mcp.CallToolResult) {
 	if host, ok := s.parseUseHost(name); ok && host != name {
-		return s.runningHostSession(ctx, host)
+		// A POOL THAT DOES NOT EXIST YET IS NOT A SESSION IN THE WRONG STATE
+		// (dogfood round 30): this answered 409 session_not_running, named the host
+		// without its prefix, and told the caller to `connect internal` — which opens
+		// a DIFFERENT session and still leaves the pool absent. `ls use:<host>` already
+		// answers 404 for the same question, and `run use:<host> $1` is what creates
+		// the pool, so the record answers the same way.
+		if c := s.sessMgr.LiveUseHost(host); c != nil {
+			return c, nil
+		}
+		// A SESSION OPENED ON THAT PROFILE IS THE SAME LINK (`resolveTunnelSession`
+		// already reads `use:<host>` that way), so it still answers while no pool exists —
+		// only the EMPTY case gets the 404 below.
+		if sess, bad := s.runningHostSession(ctx, host); bad == nil {
+			return sess, nil
+		}
+		return nil, toolError(CodeSessionNotFound, "%s", fmt.Sprintf(
+			"no session %q: there is no pooled session for %s yet. `run use:%s $1` runs one "+
+				"command and creates it; `ls use:%s` lists it once it exists.", name, host, host, host))
 	}
 	return s.requireSession(name)
 }
@@ -398,6 +423,11 @@ func (s *Server) resolveTunnelSession(ctx context.Context, name string) (*sessio
 	}
 	if sess, bad := s.requireSession(name); bad == nil {
 		return sess, nil
+	} else if f := failureFromResult(bad); f != nil && f.code == CodeInvalidArgument {
+		// AN AMBIGUOUS NAME IS NOT CURED BY LOOKING FOR A HOST NAMED THAT: the
+		// requireSession refusal names the ids, and replacing it with "no running
+		// session for X" would tell a caller to start a session it already has.
+		return nil, bad
 	}
 	return s.runningHostSession(ctx, name)
 }

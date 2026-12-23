@@ -83,6 +83,13 @@ func KeyBytes(key string, pty bool, enterCRLF bool) ([]byte, error) {
 	case "ctrl+w":
 		return []byte{0x17}, nil
 	default:
+		// A SINGLE CHARACTER IS A KEY, as the refusal and `help input` have always
+		// promised (`help key` never listed it — round 34 caught the disagreement).
+		// The ORIGINAL text is used, not the lowercased copy: a caller pressing `A`
+		// means capital A, and the vocabulary's case folding is for NAMES only.
+		if r := []rune(strings.TrimSpace(key)); len(r) == 1 {
+			return []byte(string(r[0])), nil
+		}
 		return nil, &unknownKeyError{key: key}
 	}
 }

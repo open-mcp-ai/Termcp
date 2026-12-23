@@ -238,6 +238,38 @@ func ForTool(tool string) (Capability, bool) {
 	return c, ok
 }
 
+// callActions is the action → capability map for the tools whose ACTIONS are
+// capabilities of their own: the same tool name covers a listing, a close and
+// three ways to open a port, and a template's allow list names one of them.
+//
+// IT LIVES HERE, NOT IN internal/mcp, because two readers ask it: the guard that
+// admits a call (via ForCall) and the directive that refuses one before it gets
+// that far. Two copies is how `forward.list` came to be granted by a template and
+// still refused at the door (issue #408).
+var callActions = map[string]map[string]string{
+	"forward": {
+		"list":  ForwardList,
+		"close": ForwardClose,
+	},
+}
+
+// ForCall resolves the capability one CALL names, from its tool and the action it
+// carries. `ls <session> forward` is forward.list and `close <session> forward` is
+// forward.close; the tool's own row for every action was forward.open, so a
+// listing the template had granted was refused for not holding the permission to
+// open a port (issue #408).
+//
+// An action this map does not name falls back to the tool's row, which is the
+// narrower reading of an unknown word: `forward --action local` is forward.open.
+func ForCall(tool, action string) (Capability, bool) {
+	if byAction, ok := callActions[tool]; ok {
+		if id, ok := byAction[action]; ok {
+			return Lookup(id)
+		}
+	}
+	return ForTool(tool)
+}
+
 // ToolForID reverses IDForTool: the MCP tool name a capability id belongs to.
 // It exists so a refusal can print the name a caller knows beside the id a
 // template holds. Three capabilities have two tool names each, so the reverse is

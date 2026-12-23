@@ -28,7 +28,7 @@ func (s *Server) directiveGetTask(ctx context.Context, stmt directive.Statement,
 	timeout := time.Duration(win.TimeoutSeconds * float64(time.Second))
 	v, err := s.tasks.Await(ctx, id, timeout)
 	if err != nil {
-		return notFoundSlot(stmt, CodeInvalidArgument, err.Error()+
+		return notFoundSlot(stmt, CodeTaskNotFound, err.Error()+
 			"\nA receipt is answerable for ten minutes after the transfer ends; `ls task` lists the live ones.")
 	}
 	code := 200
@@ -68,11 +68,15 @@ func (s *Server) directiveCloseTask(ctx context.Context, stmt directive.Statemen
 	}
 	stopped, err := s.tasks.Cancel(id)
 	if err != nil {
-		return notFoundSlot(stmt, CodeInvalidArgument, err.Error()+"\n`ls task` lists the live ones.")
+		// THE CODE NAMES THE COLLECTION THAT WAS SEARCHED (dogfood round 22): `get task
+		// nosuch` answers task_not_found while this answered invalid_argument, and
+		// `help reply` promises a 404's Error-Code is the collection — an agent
+		// branching on it read a missing task as a bad argument.
+		return notFoundSlot(stmt, CodeTaskNotFound, err.Error()+"\n`ls task` lists the live ones.")
 	}
 	v, gerr := s.tasks.Get(id)
 	if gerr != nil {
-		return notFoundSlot(stmt, CodeInvalidArgument, gerr.Error())
+		return notFoundSlot(stmt, CodeTaskNotFound, gerr.Error())
 	}
 	if !stopped {
 		// Already finished: the caller asked to stop something that is not running, and

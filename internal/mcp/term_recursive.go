@@ -167,7 +167,7 @@ func (s *Server) termcpForward(ctx context.Context, stmt directive.Statement, wi
 func (s *Server) termcpPeer(ctx context.Context, name string) (*jrpcHandle, envelope.Slot) {
 	ext, err := s.extensions.Store().Load(name)
 	if err != nil || ext == nil {
-		return nil, envelope.Slot{Code: 404, Headers: map[string]string{"Error-Code": CodeRuleNotFound},
+		return nil, envelope.Slot{Code: 404, Headers: map[string]string{"Error-Code": CodeExtensionNotFound},
 			Body: "no extension named " + name}
 	}
 	sessionID := s.extSessionID(ctx, name)
