@@ -632,3 +632,50 @@ func TestExtensionIdleTimeoutZeroDisablesCollectionPinsIssue227(t *testing.T) {
 		t.Fatalf("instance was reaped despite idle_timeout=0: %+v", current)
 	}
 }
+
+// TestAStateOverAGoneSessionIsDroppedOnRead pins the read that closes the gap the
+// DEAD hook can miss: the hook fires once, at the transition, so an instance
+// recorded after it — or a state whose session is simply not running any more —
+// stayed `available` and kept handing out handles to nothing (`liveness.alive:false`
+// next to a session that no longer runs). A status read drops it and says why.
+func TestAStateOverAGoneSessionIsDroppedOnRead(t *testing.T) {
+	r := startReconciler(t)
+	lazyExt(t, r, "ghost", "1m")
+	inst, err := r.Acquire("ghost", 10*time.Second)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if inst.Status != StatusAvailable || inst.ShellID == "" {
+		t.Fatalf("expected an instance to hang the test on, got %+v", inst)
+	}
+
+	// Put the state back the way the fault found it: available, naming a session
+	// that is gone. The hook is bypassed on purpose — this is the state a hook that
+	// already fired leaves behind.
+	st := r.state("ghost")
+	st.dropInstancesOnSession(inst.SessionID)
+	st.detachFrom(inst.SessionID)
+	if err := r.sessMgr.Delete(inst.SessionID); err != nil {
+		t.Fatalf("deleting the session: %v", err)
+	}
+	st.addExtra(inst.SessionID, inst.ShellID, "", "")
+	st.mark(StatusAvailable)
+
+	got, ok := r.Status("ghost")
+	if !ok {
+		t.Fatal("extension disappeared")
+	}
+	if got.Status == StatusAvailable {
+		t.Fatalf("a state over a gone session was reported available: %+v", got)
+	}
+	if got.ShellID != "" || got.SessionID != "" {
+		t.Fatalf("a handle to a session that is gone was handed out: %+v", got)
+	}
+	reason := ""
+	for _, f := range got.Failures {
+		reason += f.Stage + ":" + f.Reason + " "
+	}
+	if !strings.Contains(reason, "session") {
+		t.Errorf("the drop should say it was the session, got %q", reason)
+	}
+}

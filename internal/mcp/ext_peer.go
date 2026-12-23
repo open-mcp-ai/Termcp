@@ -125,6 +125,16 @@ func (s *Server) mountExtPeer(ctx context.Context, ext *extensions.Extension, se
 			}
 			if entry.handle != nil {
 				h := entry.handle
+				// THE REGISTRY IS THE TRUTH ABOUT A MOUNT, NOT THIS TABLE. A dead session
+				// (closePeersBySession) and `close <handle>` both delete the registry entry
+				// and leave the pointer here, so a cached entry outlived the peer it named:
+				// `open ext` kept handing back a handle that no longer existed and
+				// `call ext:<name>` failed on its dead socket for good instead of dialling
+				// a new one. Unmount and let the loop dial again.
+				if _, live := jrpcChannels.Load(peerKey(h.sessionID, h.kind, h.index)); !live {
+					s.unmountExtPeer(sessionID, name)
+					continue
+				}
 				return h, peerKey(h.sessionID, h.kind, h.index), envelope.Slot{}, true
 			}
 			return nil, "", envelope.Slot{}, true

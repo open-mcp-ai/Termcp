@@ -27,6 +27,15 @@ func (r *Reconciler) reapEnded(name string, st *extState) {
 	d := st.load()
 	sess := r.attachedSession(st)
 	if sess == nil {
+		// THE CONNECTION IT NAMES IS GONE. The DEAD hook (onSessionDead) is the push,
+		// and it fires once at the transition: a state whose instance was recorded
+		// after it — or one whose session was restored from disk already dead — sat
+		// here saying `available` over a session that no longer runs, handing out
+		// handles to nothing (`liveness.alive:false` beside `session_status:running`).
+		// The read that finds the gap closes it, the same as the shell check below.
+		if id := st.sessionOf(); id != "" {
+			r.sessionGone(id) // records the drop and notifies; nothing else to say here
+		}
 		return
 	}
 	changed := false
@@ -160,7 +169,13 @@ func (r *Reconciler) AcquireTarget(name, target string, wait time.Duration) (Sta
 	state.setIdleLimit(limit)
 	sid, shellID, _, _, err := r.bringUp(context.Background(), &view, state, true)
 	if err != nil {
-		got, _ := r.Status(name)
+		// A FAILED BRING-UP HANDS OUT NO HANDLE. The refusal is a status, not an error —
+		// the caller reads why out of failures[] — but the handle fields are cleared:
+		// returning the remembered status as it stood named the LAST instance this
+		// extension had, over a call that had just failed to build one, so `open ext`
+		// answered success with an address to something already gone.
+		got, _ := r.TargetStatus(name, targetHost)
+		got.SessionID, got.ShellID = "", ""
 		return got, nil
 	}
 	return r.instanceStatusFor(name, targetHost, sid, shellID), nil

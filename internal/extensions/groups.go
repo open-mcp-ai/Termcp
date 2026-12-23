@@ -526,8 +526,16 @@ func (r *Reconciler) closeGroup(g *extGroup) {
 // transport dropped, the far end went away — takes every extension it was serving
 // with it, and the reason is recorded so each status explains the drop instead of
 // merely showing it.
-func (r *Reconciler) onSessionDead(sessionID string) {
-	served := false
+func (r *Reconciler) onSessionDead(sessionID string) { r.sessionGone(sessionID) }
+
+// sessionGone drops every extension that a connection was serving, recording why.
+//
+// ONE BODY, TWO CALLERS: the DEAD hook (onSessionDead) is the push, and reapEnded is
+// the read that catches a session which was already dead when the state learned of
+// it — the hook runs once, at the transition, and a state whose instance was
+// recorded after that moment kept saying `available` and naming a session that no
+// longer exists. `open ext` then handed the dead handles out again.
+func (r *Reconciler) sessionGone(sessionID string) {
 	var states []*extState
 	r.states.Range(func(_, v any) bool {
 		states = append(states, v.(*extState))
@@ -557,12 +565,7 @@ func (r *Reconciler) onSessionDead(sessionID string) {
 		for _, shellID := range dropped {
 			st.recordClosed(sessionID, shellID, reason)
 		}
-		served = true
 		r.fail(st, "session", reason)
-	}
-	if served {
-		// The failure armed its own retry timer; there is no pass to wake.
-		_ = served
 	}
 	// The group keeps the dead session's id rather than clearing it: the next
 	// attempt replaces the corpse with a live connection, and resolving "does this
