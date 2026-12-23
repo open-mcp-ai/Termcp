@@ -536,11 +536,19 @@ func (s *Store) readManifest(dir string) (*api.Session, error) {
 // what the user gets is a session restored with its channel numbering restarted, so a
 // new channel collides with a locator the closed one still answers.
 //
-// Only the sharing violation is retried, because only it is a statement about timing:
-// a missing file is an answer, a corrupt one will not heal, and a permission error is
-// not going to pass. The budget is the same one the writer uses (see renameAttempts):
-// each side is waiting for the other, so a shorter window on either side is the side that
-// loses, and losing a write is worse than losing a read.
+// Only two failures are retried, both because they are statements about timing rather
+// than about the file: a sharing violation, and "not found". The second is not obvious
+// and was measured, not assumed: publishing a manifest is a rename over the old file,
+// and on Windows MoveFileEx's replace is not atomic - a reader that lands in the gap is
+// told the manifest does not exist (TestALoadDuringARewriteKeepsTheShell failed at load
+// 943 of 2000 with exactly that ENOENT). POSIX renames atomically, which is why
+// readManifestAttempts is 1 there and this costs nothing on the platforms that never
+// needed it. A manifest that is genuinely gone stays gone after the budget, and that
+// answer is what the callers already act on. A corrupt file will not heal and a
+// permission error is not going to pass: both return immediately, unchanged.
+// The budget is the same one the writer uses (see renameAttempts): each side is waiting
+// for the other, so a shorter window on either side is the side that loses, and losing a
+// write is worse than losing a read.
 func (s *Store) readManifestRetrying(dir string) (*api.Session, error) {
 	var err error
 	for attempt := 0; attempt < readManifestAttempts; attempt++ {
@@ -548,7 +556,7 @@ func (s *Store) readManifestRetrying(dir string) (*api.Session, error) {
 		if sess, err = s.readManifest(dir); err == nil {
 			return sess, nil
 		}
-		if !isSharingViolation(err) {
+		if !isSharingViolation(err) && !os.IsNotExist(err) {
 			return nil, err
 		}
 		wait := readManifestBackoff << attempt
