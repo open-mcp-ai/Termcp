@@ -18,17 +18,19 @@ const (
 	// routes: the point is that an agent can describe the human's surface without
 	// seeing it, and knows which panels are valves it must never turn.
 	uiPage = `ui — what a person sees in the browser, and which of it you can touch
+(also answers help daemon, keychain, share, activity, clients, theme, language —
+each is a row below)
 
 TEACHING A PERSON — read this part out, in their words, not yours.
 
-They never see this text and they never type a directive: a person has a browser, a mouse
-and a session list. So the whole job of teaching them is translation, and the translation
-is short. Say it in clicks and in the words printed on their screen:
+They never see this text or type a directive: a person has a browser and
+a session list. So the job is translation, and the translation is short — say it in clicks
+and in the words printed on their screen:
 
   "Open the URL your instance is on. The top bar says Hosts — click it, then Add Host.
    Fill in the address, the user, and either a password or a key, press Test, and if the
-   test passes press Save. Then click Connect on that host: a terminal opens in the
-   middle of the page, and that is the same terminal I am working in."
+   test passes press Save. Then click Connect: a terminal opens in the middle of the
+   page, and that is the same terminal I am working in."
 
 Then what they must know before the first task:
 
@@ -38,68 +40,55 @@ Then what they must know before the first task:
      (review_pending), and nothing runs until they click. That is where they supervise
      you — tell them to leave it on.
   3. THINGS ONLY THEY CAN DO, and you must ask rather than try. Four you will meet
-     first: 
-       type a password        (you are refused on purpose; use notify)
-       answer a one-time code a host asks for mid-handshake — the pending session's
-                              window shows the question and a box to type it into; you
-                              cannot answer it for them, and ` + "`auth`" + ` needs their value
+     first:
+       provide a password      (if you have none: notify, then use secrets)
+       answer a one-time code a host asks for mid-handshake — their window shows the
+                              question and a box; ` + "`auth`" + ` needs their value
        unlock a host          (Keychain in the top bar; a host encrypted at rest answers
                               you 409 host_locked until they unlock it)
        decide a queued write  (Accept / Reject — nobody else can answer it)
      And the rest are in the table below. A person's Stop is yours to undo: a NAMED
      ` + "`apply ext`" + ` / ` + "`restart ext`" + ` clears it (` + "`ls ext --json`" + ` says stopped: true; status stays idle).
 
-The panels, in the words on screen, so you can name one when they are lost (the table
-below is the whole inventory — files, share, activity and daemon/appearance have rows
-too):
-  Hosts     saved machines — add, test, connect, or tick several to act on the set
-  Extensions  the MCP servers, skills and prompts this instance can run
-  Sessions  everything running now; the terminal you and I share is one of these
-  Archive   sessions that are over; open one read-only to read what happened
-  Port Forwardings  "Add forwarding" — local, remote, SOCKS
-  Clients   who is attached: their tab, and me
-  Keychain  keys, and the hosts sealed with them
-  Review    the queue, with a count badge when something waits
+The panels, in the words on screen — the table below is the whole inventory: Hosts, Extensions, Sessions,
+Archive, Port Forwardings ("Add forwarding"), Clients, Keychain, Review (the queue, with a
+count badge when something waits).
 
 And what a refusal means to THEM, said plainly:
   409 / locked       "that machine is sealed — unlock it in Keychain"
   403 / forbidden    "whoever started this instance switched that off; I cannot"
   AI asks something  "it needs you: a password, an unlock, or a decision"
 
-Do not read them usage lines, do not paste a cmd, and do not tell them to run a command:
-every one of those is your half.
+Do not read them usage lines, do not paste a cmd, do not tell them to run a command.
 
-WHEN THEY DISAGREE ABOUT WHAT IS ON THEIR SCREEN, DO NOT GO LOOK YOURSELF. You have no
-access to their browser and must not ask for one: the Web UI is theirs (it is being locked
-behind its own authentication), and a browser you can drive is a browser whose session you
-are. The labels in this page are checked against the assets at build time, so they are the
-words on that screen — quote them, and when a person says the button is not there, ask them
-what the top bar says instead of reaching for their tab. (A CDP connection to a browser YOU
-started is a different thing, covered by help cdp; it is not a door into theirs.)
+WHEN THEY DISAGREE ABOUT WHAT IS ON THEIR SCREEN, DO NOT GO LOOK YOURSELF. The Web UI is
+theirs — a browser you drive is a browser whose session you are — so quote the words below
+and ask what their top bar says. The labels are checked against the assets at build time.
+A browser YOU started is a different thing (help cdp), not a door into theirs.
 
-The Web UI is the same instance you are talking to: one page at /. Its state is shared
-with the directives, so a change there shows up in your ` + "`ls`" + ` and vice versa. GET /api.md
-is the WHOLE REST surface behind it — the panels no directive reaches — readable without a
-token. It is an HTTP route, not a directive: ` + "`run use:internal $1`" + ` args ["curl -s <origin>/api.md"].
+The Web UI is the same instance you are talking to: one page at /, sharing state with the
+directives, so a change there shows up in your ` + "`ls`" + ` and vice versa. GET /api.md
+is the WHOLE REST surface behind it — the panels no directive reaches — readable without a token.
+It is an HTTP route, not a directive: ` + "`run use:internal $1`" + ` args ["curl -s <origin>/api.md"].
 
 PANEL              A PERSON CAN                                        YOU
 hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, get host <name>,
                    tick several and act on the set (export or share,  create|edit|rm host, connect <host>,
                    lock/unlock = encrypt at rest, activate/deactivate, run <host> $1
-                   delete), import a profile, add a jump host, keep a
-                   "Temporary host" (not saved — gone when the page is),
-                   and "Filter hosts..." to find one in a long list
+                   delete), import one, add a jump host, keep a
+                   "Temporary host" (gone when the page is), and
+                   "Filter hosts..." to find one in a long list
 extensions         create/edit/preview a template, retry a failed     ls ext, get ext <name>,
 (ext-plate)        start, Stop a running one, Enable/Disable a         create|edit|rm ext, open ext <name>,
                    package (switch writes state.toml), batch          apply|restart ext <name> (a NAMED one
                    delete/export/import, filter the list              clears a Stop), ls ext: available/
                                                                       idle/probing/unavailable/disabled
-sessions (sessdock) switch tabs, arrange panes (auto / rows / cols /  ls, connect, open, run, read,
+sessions (sessdock) switch tabs, arrange panes (auto/rows/cols/      ls, connect, open, run, read,
                    pairs), tile or float, minimize, restore, close    input, key, close
                    ticked, close archived, "Rename session", start one
                    from "Start session" (name, mode, command), open a
-                   "New shell channel" in a session (pty - interactive
-                   terminal, or pipe - run one command) and "Close shell"
+                   "New shell channel" (pty - interactive terminal, or
+                   pipe - run one command) and "Close shell"
 archive (archive-grid)  read the sessions that are OVER, export or        ls --all, read <s>:<n>,
                    delete them in bulk                               rm <s>
 forward (modal-forward)  add a local / remote / dynamic forward, with a    open <s> forward …, ls <s> forward,
@@ -115,39 +104,32 @@ review / approvals the queue of agent actions waiting for a person,  a gated cal
 keychain (config-storage-open)  add a key, write down its 24 words, insert/       NOTHING. Human-only by design
 config at rest     remove it, lock or unlock selected profiles,      (those routes answer 403 to
                    activate or deactivate them, export a public key  ` + "`X-Termcp-Role: agent`" + `; the key list
-                                                                     still answers 200. Editing a host's
-                                                                     FIELDS is create|edit host instead.
-                                                                     A locked host answers 409
-                                                                     host_locked; notify is the move)
-share              seal one profile to the recipient's public key    nothing — same road as keychain
-                   and paste the text; import what was sealed for you
-activity           what ran, when, across every session — derived   your calls are what it records; nothing
-                   from the marks your calls leave in the transcript to call
-daemon/appearance  version, stop the daemon, theme, language         help version (the same
-                                                                     string as GET
-                                                                     /api/version); stop
-                                                                     and theme are theirs
+                                                                     still answers 200; editing a host's
+                                                                     FIELDS is create|edit host. A locked
+                                                                     host answers 409 host_locked;
+                                                                     notify is the move)
+share              seal one profile to the recipient's public key    nothing — same road as
+                   and paste the text; import what was sealed for you  keychain
+activity           what ran, when, across every session — derived   your calls are what it records;
+                   from the marks your calls leave in the transcript  nothing to call
+daemon/appearance  version, stop the daemon, theme, language         help version (the string
+                                                                     GET /api/version answers);
+                                                                     stop/appearance are theirs
 
 TWO THINGS THE TABLE IMPLIES.
 
-1. A panel can say no before you can act. A host that is ENCRYPTED AT REST cannot be
-   opened until a person activates it — ` + "`ls host`" + ` prints that as the entry's own line
-   ("… is encrypted at rest and is not activated; activate it in the keychain panel"), and
-   that line is your only notice. The move is ` + "`notify --level warn`" + ` naming the host, not
-   a retry.
+1. A panel can say no before you can act. A host ENCRYPTED AT REST cannot be opened
+   until a person activates it — ` + "`ls host`" + ` prints that as the entry's own line ("… is
+   encrypted at rest and is not activated; activate it in the keychain panel"). The move
+   is ` + "`notify --level warn`" + ` naming the host, not a retry.
 
-2. A person watching your work has more context than you do, and less patience for
-   re-explanation. notify — level, sticky, title, body — is the one directive that
-   reaches them. It does NOT wait: the reply's delivered count says how many open pages
-   the toast reached, and there is no acknowledgement signal, so a blocking ask belongs
-   in your own reply as well (help notify).
+2. notify — level, sticky, title, body — is the one directive that reaches a person. It
+   does NOT wait: the reply's delivered count says how many open pages the toast reached,
+   and there is no acknowledgement signal, so a blocking ask belongs in your own reply
+   too (help notify).
 
-YOU DO NOT NEED TO SEE THEIR PAGE. Every label above is checked against this instance's own
-assets when the tests run, so the words are already verified — that is the whole point of
-the check. If you must read a DOM anyway, read the one you can make: start a browser
-yourself (open <session> cdp http://127.0.0.1:9222, then call … Page.navigate to this
-instance's own URL) and query that. Never point a browser at theirs, and never ask them for
-a debug port. The shapes for the browser you start are in help cdp.`
+To read a DOM, start a browser: open <session> cdp http://127.0.0.1:9222,
+then … Page.navigate to this instance's URL. Never target their Web UI or ask for its debug port.`
 
 	// practicePage is the shapes that WORK, first, because a caller reads this
 	// before writing a call: the successful form of each shape that a large sample
@@ -280,6 +262,11 @@ when several sessions carry that word the call is the 400 that names their ids, 
 ` + "`ls use:<host>`" + ` is the one spelling that always reaches the pool. It is
 not yours to close, and ` + "`close`" + ` on it would take the pool away from everyone.
 
+THE POOL'S SESSION EXISTS ONLY ONCE ` + "`run use:<host>`" + ` HAS MADE IT. ` + "`read`" + `, ` + "`write`" + `, ` + "`get`" + `
+and ` + "`rm`" + ` on ` + "`use:<host> file`" + ` dial the pooled transport directly and leave no session
+record, so ` + "`ls use:<host>`" + ` and ` + "`get use:<host>`" + ` answer 404 until a
+` + "`run use:<host> $1`" + ` has created it (get names the missing pool).
+
 WHEN NOT TO USE IT. Anything interactive or long: the pooled session is shared, so
 two callers typing into it interleave, and there is no handle of your own to come
 back to. Use ` + "`connect <host>`" + ` for that. A host whose profile declares
@@ -372,6 +359,11 @@ func TopicPage(name string, withFailures bool) (string, bool) {
 	// prompts" had to guess that the answer lived under a different word.
 	case "prompt", "prompts":
 		return mcpDetail, true
+	// `stdio` IS PART OF THE VOCABULARY THE PAGES USE (`help mcp`, `help call`, `help ext`
+	// all name a stdio MCP server or channel) and a caller who read them asks for it by
+	// name; the page that explains it is the mcp one.
+	case "stdio":
+		return "stdio — the stdio form of an MCP server; the mcp page below explains it\n\n" + mcpDetail, true
 	// `examples` IS THE WORD PEOPLE AND MODELS REACH FOR, and "practice" in English reads
 	// as rehearsal before it reads as "practices" — so the page answers to both, plus the
 	// names a caller would try on the way (usage, cookbook, patterns). An alias costs one

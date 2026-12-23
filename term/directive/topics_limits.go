@@ -20,7 +20,8 @@ the question instead.
 
   reply window     bytes_limit 8192 (stay under 32768; 0 = channel only; floor 4)
                    lines_limit 200 (stay under 2000; 0 = no line limit)
-                   total_bytes_limit 32768 for the whole reply
+                   total_bytes_limit 32768 for the whole reply (a budget, not a wall:
+                   raise it as high as you are willing to read)
   time             timeout 2s by default; 60 is the wait to STAY UNDER, not a wall. The
                    real one belongs to the transport in front of you: a peer call gets
                    15s here, and a client's own bridge may give up sooner

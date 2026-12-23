@@ -851,13 +851,21 @@ func (s *Server) handleFileFsOp(ctx context.Context, request mcp.CallToolRequest
 
 // handleFileGetwd returns the remote working directory via SSH/SFTP.
 func (s *Server) handleFileGetwd(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return s.withFileSession(ctx, request.GetArguments(), func(cli *filesftp.Client) (*mcp.CallToolResult, error) {
+	args := request.GetArguments()
+	_, isUse := s.parseUseHost(strings.TrimSpace(getString(args, "session_id", "")))
+	return s.withFileSession(ctx, args, func(cli *filesftp.Client) (*mcp.CallToolResult, error) {
 		dir, err := cli.Getwd()
 		if err != nil {
 			// No caller path is involved: the working directory is the server's own.
 			return fileErr(err, ""), nil
 		}
-		return jsonResult(map[string]any{"directory": dir}), nil
+		m := map[string]any{"directory": dir}
+		// THE SAME MARKER A STAT ANSWER CARRIES: this came over a `use` connection, and
+		// there is no session behind it to build a URL from (see handleFileStat).
+		if isUse {
+			m["use_host"] = true
+		}
+		return jsonResult(m), nil
 	})
 }
 

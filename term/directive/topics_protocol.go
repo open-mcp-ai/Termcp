@@ -191,7 +191,7 @@ with the profile's default_approval on it is REFUSED outright rather than held â
 
 ASKING A PERSON: notify reaches them (level, sticky, title, body) and returns at once â€”
 there is no acknowledgement to wait on, so the wait is your turn ending with the ask in
-it (see ''help notify''). A held call and a notify are two doors to the same person; the
+it (see ` + "`help notify`" + `). A held call and a notify are two doors to the same person; the
 held call is the one that does the work once it is approved.
 
 WHAT THE PERSON SEES: a pending queue with a count badge, each row naming the session,

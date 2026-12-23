@@ -225,8 +225,8 @@ var termArgDecls = []termArgDecl{
 	{
 		Name:    "total_bytes_limit",
 		Kind:    argNumber,
-		Desc:    fmt.Sprintf("Reply byte cap. Default %d (under %d).", defaultTotalBytesLimit, windowBytesMax),
-		DocNote: fmt.Sprintf("Cap for the whole reply (default %d). %d is the size to stay under, not a wall — this is YOUR budget for one reply, so set it as high as you are willing to read", defaultTotalBytesLimit, windowBytesMax),
+		Desc:    fmt.Sprintf("Reply byte cap. Default %d.", defaultTotalBytesLimit),
+		DocNote: fmt.Sprintf("Cap for the whole reply (default %d): the default is the size to stay under. Raising it is allowed — it is not a wall but YOUR budget for one reply, and only you can say what you are willing to read", defaultTotalBytesLimit),
 		Def:     defaultTotalBytesLimit,
 		DefText: strconv.Itoa(defaultTotalBytesLimit),
 		Min:     1,

@@ -2844,7 +2844,7 @@ for capture options and the event domains used by health reports.
 Two paths read `0` as "name the object, consume nothing" and answer 204 with `Content-Range: bytes */N` so the page can be priced before it is bought: a channel read, and a generated reply (a listing, `help`, `cdp protocol`).
 A FRAME IS EXEMPT FROM THE WINDOW, because half a frame is not a smaller answer: `read <peer> --frame` and `call <peer>` inline a frame when it fits and answer a receipt (`Frame: N`, decodable with `read <peer> --at N`) when it does not, with `0` meaning the default 8192 rather than none; a `mcp recv` never reads with a window under 8388608, so a smaller number is raised to it. Everywhere else this is the per-slot ceiling and a reply that exceeded it says so (`Truncated`, `Content-Range`). |
 | `lines_limit` | Lines per slot (default 200; `0` = no line limit). 2000 is the size to stay under, not a wall: a longer tail is allowed, and said so in the reply |
-| `total_bytes_limit` | Cap for the whole reply (default 32768). 32768 is the size to stay under, not a wall — this is YOUR budget for one reply, so set it as high as you are willing to read |
+| `total_bytes_limit` | Cap for the whole reply (default 32768): the default is the size to stay under. Raising it is allowed — it is not a wall but YOUR budget for one reply, and only you can say what you are willing to read |
 | `on_bytes_overflow` | `truncate` (default) or `fold` (return no bytes this time) |
 | `on_lines_overflow` | `truncate` (default) or `fold` (return no bytes this time) |
 | `learn_mode` | Attach each directive's usage line once per reply |

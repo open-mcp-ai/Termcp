@@ -26,6 +26,10 @@ func versionPage(version string) string {
 	b.WriteString(`The same string ` + "`termcp -version`" + ` prints and GET /api/version returns, so a
 screenshot, a log line and this reply agree.
 
+THERE IS NO ` + "`get version`" + `: ` + "`get`" + ` addresses nodes (a session, a host, an extension) and
+the build is not one, so that call answers 404 session_not_found. This page is the
+spelling.
+
 WHY A CALLER ASKS. Two builds of the same directive can answer differently — a page that
 appeared, a flag that changed meaning. Quoting the version with a surprise is what makes a
 report actionable; without it the answer is "the interface said so", which no changelog can

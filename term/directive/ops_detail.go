@@ -118,6 +118,17 @@ place — a git pull changes the file and not the template — needs apply ext <
 the new code can run. Nothing else would notice, which is why the comparison behind that
 verb covers the files beside config.toml and not only the document.`,
 
+	"alias": `An alias is a SAVED WORD FOR A DIRECTIVE LINE: ` + "`create alias ll 'ls a1f3'`" + `
+writes it under <data-dir>/aliases/, it survives a restart, and it expands at parse time —
+the reply's Path shows the line that actually ran. One dollar is the caller's ($1/$NAME),
+two are the shell's ($$1). ` + "`ls alias`" + ` lists them, ` + "`rm alias <name>`" + ` erases one, and
+` + "`help create`" + ` is the full page.
+`,
+	"task": `A task is the receipt for work that outlives one call: a transfer answers
+` + "`Task: <id>`" + ` and ` + "`get task <id>`" + ` waits (reporting progress when the window
+expires), ` + "`ls task`" + ` lists them, and ` + "`close task <id>`" + ` cancels one. A task belongs to the
+process, not to a session: ` + "`get task`" + ` takes no session.
+`,
 	"peer": `A peer is a conversation with another protocol, mounted on a session and reached
 through that session's network: an MCP server, Chrome DevTools, or a raw JSON-RPC endpoint.
 Three kinds, and the kind decides what a call means:
@@ -218,7 +229,7 @@ var ops = []Op{
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
 		Flags:     []string{"all", "json", "tools"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all]   |   ls host   |   ls ext [--json | --tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext [--json | --tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]   |   ls <session> cdp|mcp|jrpc[:N]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -1533,6 +1544,8 @@ const lsDetail = `List a node of the resource tree.
   ls ext                capability already configured here
   ls a1f3               a session's channels, each with its mode
   ls a1f3 forward       its tunnels
+  ls a1f3 mcp           the MCP connections on that session
+  ls a1f3 jrpc          the raw JSON-RPC ones
   ls a1f3 cdp           the browser connections on that session
   ls a1f3 cdp:1         the tabs inside one, and which are attached
 
@@ -1725,7 +1738,7 @@ has no tool table and no prompts, and the reply is the ordinary channel descript
 
 A HOST CAN BE THE TARGET, with 'get use:<host> file <path>' (or the bare profile
 name, in this file form ONLY — 'get internal' alone is a session lookup and can be the
-400 that names the sessions called internal). That reads the path's metadata over the host's pooled transport; the reply
+400 that names the sessions called internal). That reads the path's metadata over the host's pooled transport; the stat reply
 carries "use_host: true" and no session or upload/download address, because those
 URLs are routes into a session that a one-shot call does not create. Use
 'read use:<host> file <path>' when you want the bytes.
@@ -2309,10 +2322,10 @@ const extDetail = `An extension is a pinned, capability-trimmed session that sta
 code. There is no "kind" to choose: what it does is what it declares, and every key
 in the file is editable afterwards.
 
-THIS PAGE IS ABOUT 27 KB: it is a generated reply with no cursor, so read it in one
-call — bytes_limit 32768 and lines_limit 2000 (the short page's own note names the exact
-byte and line counts for THIS build) — or the middle (the channel table, the allow
-derivation) is what the default window cuts.
+THIS PAGE IS LONG: it is a generated reply with no cursor, so read it in one call — the
+short page's note ("the full page is N bytes … pass bytes_limit=N") carries THIS build's
+exact numbers — or the middle (the channel table, the allow derivation) is what the
+default window cuts.
   command + mode = "pipe"   a program on a pipe channel (a stdio MCP server)
   url                       an HTTP MCP endpoint, relayed by termcp itself
   paths                     a read-only window onto remote files (SFTP)
@@ -2920,8 +2933,8 @@ const hostDetail = `Actions and the flags each one uses.
   delete                    --name
 
 There is no export/import ACTION, and no verb by those names either: the file shape
-below is the shape of a batch import/export request (the Web UI's import, and
-POST /api/connections/batch), not something a directive runs.
+` + "`help create --all`" + ` prints is the shape of a batch import/export request (the Web UI's import,
+and POST /api/connections/batch), not something a directive runs.
 
 --source is the copy source name (copy only); every other action ignores it.
 
@@ -2947,7 +2960,7 @@ seconds (default 30). The bastion's own dial timeout is a file field only.
 A bastion is described by --jump-host with --jump-user / --jump-port / --jump-password /
 --jump-private-key / --jump-key-passphrase — those six are the whole of the jump flags,
 and anything else (a known_hosts or proxy on the bastion, a second hop) exists only in the
-file shape below, nested.
+file shape ` + "`help create --all`" + ` prints, nested.
 
 --trust-unknown-host and --default-approval take no value. A password or key set
 here is write-only: it is never echoed back by list or get.

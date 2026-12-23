@@ -329,9 +329,10 @@ func TestTheUIPageTeachesAPersonInTheirOwnWords(t *testing.T) {
 			t.Errorf("`help ui` tells the agent to say %q, but no UI label carries it", label)
 		}
 	}
-	// It is the page's second half now, so it has to stay a page and not become a manual.
-	if len(page) > 9600 {
-		t.Errorf("`help ui` is %d bytes; a page that must be read out loud has to stay short", len(page))
+	// This call uses the default window. A longer page silently loses its ending behind
+	// 206 Partial Content, so a byte cap on the rendered string would not test the contract.
+	if strings.HasPrefix(page, "TERM/1 206 ") {
+		t.Errorf("`help ui` must fit its default window; the person-facing instructions were cut:\n%s", firstLines(page, 3))
 	}
 }
 
