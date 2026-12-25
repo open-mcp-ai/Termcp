@@ -169,7 +169,7 @@ func TestAShellLineIsNeverWrittenAroundAHole(t *testing.T) {
 			t.Errorf("%s was accepted; a shell line is a value, not a template", c.cmd)
 			continue
 		}
-		if !strings.Contains(err.Error(), "cannot sit inside a shell line") {
+		if !strings.Contains(err.Error(), "cannot sit inside a payload") {
 			t.Errorf("%s: refusal does not say what is wrong: %v", c.cmd, err)
 		}
 	}

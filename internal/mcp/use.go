@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/open-mcp-ai/termcp/internal/session"
@@ -38,6 +39,50 @@ func (s *Server) parseUseHost(raw string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// useHostRecord resolves `use:<host>` to the records the pool keeps for a host: the
+// LIVE container when there is one, else EVERY retained record that still carries the
+// pool's marker for that host (dogfood round 13).
+//
+// THE NAME OUTLIVES THE CONTAINER. `close use:internal` ends the container but keeps
+// the record (close stops, rm erases), and `ls --all` lists its channels while `get
+// <id>` prints `name: use:internal` — yet `ls use:internal` and `get use:internal`
+// answered 404 "no pooled session yet", because this looked only at LiveUseHost.
+// A caller read that as "never made" about records it could see, and the page had
+// promised `use:<host>` is the one spelling that always reaches the pool.
+//
+// Several matches is the same ambiguity every other name gets: the caller is told the
+// ids rather than given an arbitrary record (dogfood round 27's one-target-one-link
+// rule). The live container answers alone when there is one — the pool reuses it.
+func (s *Server) useHostRecords(host string) []*session.Session {
+	if c := s.sessMgr.LiveUseHost(host); c != nil {
+		return []*session.Session{c}
+	}
+	var out []*session.Session
+	for _, info := range s.sessMgr.ListAll() {
+		if !info.UseHost || info.SSHConfig != host {
+			continue
+		}
+		if sess := s.sessMgr.Get(info.ID); sess != nil {
+			out = append(out, sess)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Info().CreatedAt > out[j].Info().CreatedAt })
+	return out
+}
+
+// useHostAmbiguity is the refusal for several retained pool records under one host's
+// locator: the ids, and the two ways forward.
+func useHostAmbiguity(host string, matches []*session.Session) string {
+	ids := make([]string, 0, len(matches))
+	for _, m := range matches {
+		ids = append(ids, m.Info().ID)
+	}
+	sort.Strings(ids)
+	return fmt.Sprintf("%d records carry the name %q, so it does not say which one: %s. "+
+		"Address one by id (`ls %s` lists its channels), or `run use:%s $1` starts a fresh container.",
+		len(matches), session.UseHostSessionName(host), strings.Join(ids, ", "), ids[0], host)
 }
 
 // Acquire acquires an SSH client for a session or a `use` host.

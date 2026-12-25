@@ -173,8 +173,10 @@ func (s *Server) revivePeer(ctx context.Context, stmt directive.Statement, sessi
 func (s *Server) reviveExtPeer(ctx context.Context, stmt directive.Statement, spec *peerSpec, addr string) (*jrpcHandle, *envelope.Slot) {
 	ext, err := s.extensions.Store().Load(spec.extName)
 	if err != nil || ext == nil {
+		// EXTENSION_NOT_FOUND names the collection that is empty: the template this address
+		// was mounted from (dogfood round 12, wrong 4 — a bare not_found named nothing).
 		return nil, &envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "not_found",
+			"Path": stmt.Path, "Error-Code": CodeExtensionNotFound,
 			"Hint": "`ls ext` lists the templates that exist; an address is not a way to keep a deleted one alive",
 		}, Body: addr + " was " + spec.extName + "'s endpoint, and that template is gone, so the address cannot be brought back"}
 	}

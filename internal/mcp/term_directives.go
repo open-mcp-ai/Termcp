@@ -375,7 +375,7 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		}
 		return []envelope.Slot{s.directiveNotify(ctx, stmt, win)}
 	case "help":
-		return []envelope.Slot{s.directiveHelp(stmt, win)}
+		return []envelope.Slot{s.directiveHelp(ctx, stmt, win)}
 
 	// --- connect: a new SSH link ---
 	case "connect":

@@ -1922,7 +1922,7 @@ func unquoteWord(s string) string {
 
 // directiveHelp prints the directive table, or one directive's syntax.
 
-func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.Slot {
+func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, win termArgs) envelope.Slot {
 	// `help --errors` WITH NO PAGE NAME IS THE SAME SILENT NO-OP: the index has no
 	// failure half either, and answering it with the plain index reads as "the
 	// failure notes are in here somewhere" (dogfood round 20).
@@ -1961,7 +1961,9 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 			// value belongs to this process, and a constant page would go stale the first
 			// time a binary was rebuilt.
 			if name := stmt.Args[0]; name == "version" || name == "about" {
-				body := versionPage(s.version)
+				// THE ADDRESS IS PER-REQUEST, so the page is built where the request is
+				// (dogfood round 12: nothing in the interface ever filled `<origin>` in).
+				body := versionPage(s.version, s.originFor(ctx))
 				capped, code, cut, total, totalLines := capGeneratedCounted(body, win)
 				headers := map[string]string{"Path": stmt.Path}
 				noteTruncated(headers, code, cut, total, totalLines, win)
@@ -2209,6 +2211,12 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 		b.WriteString(op.Usage)
 		b.WriteByte('\n')
 	}
+	// HOW TO GET THE GUIDE BACK IS ON THE INDEX (dogfood round 13): the guide is printed
+	// once, by a call with NO `cmd`, and a reader whose window clipped it had no page to
+	// ask — `help guide` and `cmd: "{}"` are both unknown directives. The guide itself
+	// is at its byte budget, so the sentence lives where a lost reader looks next.
+	b.WriteString("\nCall term with no `cmd` to print the guide again; a `cmd` of `{}` is read as a " +
+		"directive.\n")
 	// THE PAGE LIST IS PART OF THE INDEX. `help <verb>` is discoverable by reading a
 	// usage line; a topic page has no such line, so an index that lists only verbs is an
 	// index of one of the two kinds of page this answers.
@@ -2220,6 +2228,15 @@ func (s *Server) directiveHelp(stmt directive.Statement, win termArgs) envelope.
 	b.WriteString(versionLine + strings.Repeat(" ", 2+len("help ")+directive.TopicNameWidth()+2-len(versionLine)) +
 		"which build this instance is serving\n")
 	b.WriteString(directive.TopicList() + "\n")
+	// THE NODE PAGES ARE PAGES TOO (dogfood round 12). `help channel` answers, and nothing
+	// told a reader so: the index named the topic pages, and the node pages are the words
+	// a caller actually holds (the ones printed in a refusal, in `ls`, in a column name).
+	// The list is DERIVED from the directive package, so a node added there appears here
+	// the day it exists rather than the day someone remembers this line.
+	b.WriteString("\nnode pages — a node is not a verb; help <word> lists the verbs that act on it:\n")
+	b.WriteString("  " + strings.Join(directive.NodeNames(), " ") + "\n")
+	b.WriteString("  (help daemon | keychain | share | activity | clients | theme | language answer too:\n")
+	b.WriteString("  each is a row of the ui page, which `help ui` prints.)\n")
 	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
 	noteTruncated(headers, code, cut, total, totalLines, win)
@@ -2258,8 +2275,8 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	// together: most calls are one command whose only product is its output, and
 	// connect + run + close both costs two extra turns and leaves an archive tile.
 	b.WriteString("  run use:internal $1          or, with no session of yours: a pooled connection\n")
-	b.WriteString("                               runs one command and answers with its output and exit\n")
-	b.WriteString("                               code — ONE session per host, in ls, reaped when idle.\n")
+	b.WriteString("                               runs one command; the reply has its output and exit\n")
+	b.WriteString("                               code — ONE session per host, in ls until you close it.\n")
 	// THE ONE LINE THAT PREVENTS THE WHOLE CLASS OF `run` MISREADING: the bytes go to
 	// whoever owns the channel's input, not to a queue. A caller that thinks it is
 	// submitting a job reads an eaten command as a successful one.
@@ -2267,10 +2284,9 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("                               reads it (a program waiting for an answer TAKES your line).\n")
 	// State the missing signal, then the practical reading: a pty reports bytes,
 	// while pipe mode also reports process exit.
-	b.WriteString("                               A terminal has no exit signal for the command\n")
-	b.WriteString("                               inside it, so its reply is an output sample:\n")
-	b.WriteString("                               read it as you would a screen, or use a pipe\n")
-	b.WriteString("                               (--argv) when you need an observable exit.\n")
+	b.WriteString("                               A terminal has no exit signal, so its reply is an\n")
+	b.WriteString("                               output sample: read it as a screen, or use a pipe\n")
+	b.WriteString("                               (--argv) for an observable exit.\n")
 	b.WriteString("  args: [\"make && test\"]\n")
 	// THE ONE-KEY SHORTCUT, named where the shortest path is named: a single shell line
 	// is the most common request a caller has, and the DSL shape for it costs a
@@ -2278,9 +2294,9 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("  {" + "\"run\": \"df -h\", \"session\": \"a1f3\"}       skips the DSL: one shell line,\n")
 	b.WriteString("                               verbatim, no placeholders/flags (shell: <ch> for a\n")
 	b.WriteString("                               live shell that keeps cd/env).\n")
-	b.WriteString("  input/key/read are the same three steps taken separately, for a TUI or a\n")
-	b.WriteString("  long-running command you want to watch between calls.\n")
-	b.WriteString("  connect when the job is interactive or long; `run use:<host>` (or `run <host>`) when it is one command.\n\n")
+	b.WriteString("  input/key/read are those steps separately, for a TUI or a long-running\n")
+	b.WriteString("  command you watch between calls.\n")
+	b.WriteString("  connect when the job is interactive; `run <host>` when it is one command.\n\n")
 	b.WriteString("cmd = the DSL.  run = one shell line, verbatim (the {\"run\": \"...\"} shortcut)." + "\n")
 	// THE TOOL'S OWN ARGUMENTS ARE A SURFACE TOO, AND NOTHING NAMED THE WAY IN. Each one
 	// has a page — `help run`, `help session`, `help shell`, `help args` all answer — but a
@@ -2289,13 +2305,20 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("An argument with no verb or node of the same name has a page of its own:\n")
 	b.WriteString("  help shell | cmd | args | vars | secrets | encoding | timeout | dry_run" + "\n")
 	b.WriteString("  help bytes_limit | lines_limit | total_bytes_limit | content | structured_content" + "\n")
-	b.WriteString("  help on_bytes_overflow | on_lines_overflow | learn_mode — the window and reply" + "\n")
-	b.WriteString("  controls; each answers with its default and its range." + "\n")
-	b.WriteString("`help run` and `help session` answer the VERB and the NODE of those names," + "\n")
-	b.WriteString("which is why they are not in that list. A target's SHAPE has a page too:" + "\n")
-	b.WriteString("`help use` (the use:<host> form)." + "\n")
-	b.WriteString("cmd is parsed by the directive grammar, so shell text reaches it as one\n")
-	b.WriteString("value through args ($1, $2) or vars ($NAME), for the remote shell to parse.\n")
+	b.WriteString("  help on_bytes_overflow | on_lines_overflow | learn_mode — each answers with" + "\n")
+	b.WriteString("  its default and its range." + "\n")
+	b.WriteString("`help run` and `help session` answer the VERB and the NODE of those names. A" + "\n")
+	b.WriteString("target's SHAPE has a page too: `help use` (the use:<host> form)." + "\n")
+	// THE RULE A CALLER CANNOT DERIVE, because both halves look like `$` substitution:
+	// a `$` written in cmd is termcp's reference (or the shell's), and a `$` written
+	// INSIDE a value is a character the remote shell sees as typed.
+	b.WriteString("Shell text reaches the shell as ONE value via args ($1, $2) or vars\n")
+	b.WriteString("($NAME); a $ INSIDE a value is DATA, sent as typed, never substituted.\n")
+	// THE OTHER HALF, AND THE ONE A READER CANNOT DERIVE (dogfood round 9 §6.5): a `$`
+	// in cmd is a reference ONLY WHILE ITS OWN TABLE IS IN USE, so the same line means
+	// two things depending on whether the caller passed a table at all.
+	b.WriteString("In cmd a $ is a reference only while its own table holds something; with no\n")
+	b.WriteString("table the word passes through as typed ($HOME) — `help args` has the rules.\n")
 	b.WriteString("cmd supports &&, ||, ;, and &.\n")
 	// State where each value flows: the server log records the DSL call, while the
 	// remote process may echo its input into the channel transcript.
@@ -2322,11 +2345,10 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("           mcp peers: call <peer> <tool> runs tools, args:[{…}]\n")
 	b.WriteString("           cdp peers: call <peer> speaks DevTools, frame in args\n")
 	b.WriteString("           All reach the peer through that session's network.\n")
-	b.WriteString("  Copy addresses from `ls`; for a channel-free one-shot, use `run use:<host> $1` or `run <host> $1`\n")
-	b.WriteString("  or `read|write use:<host> file <path>`; you get no session of your own.\n")
-	b.WriteString("  A pooled session still appears in `ls` — its profile column is the host and `get`")
-	b.WriteString("\n  prints its name as `name: use:<host>`; it carries the \"no live channel\" note")
-	b.WriteString("\n  and is reaped when idle — `help run` has the details.\n\n")
+	b.WriteString("  Copy addresses from `ls`; `run use:<host> $1` or `read|write use:<host> file`" + "\n")
+	b.WriteString("  needs no session of your own. While the pool's session runs, `ls` prints its row:" + "\n")
+	b.WriteString("  the profile column is the host plus the \"no live channel\" note once its channels" + "\n")
+	b.WriteString("  fold away; `get` prints `name: use:<host>` in any state; it stays until closed.\n\n")
 
 	// A TASK INDEX, BECAUSE A VERB LIST ANSWERS "WHAT CAN I TYPE" AND NOT "CAN IT DO MY
 	// JOB". Driving the product with a task in hand — copy a file, read a page somebody
@@ -2364,15 +2386,8 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	if ext.Code >= 200 && ext.Code < 300 && !strings.Contains(ext.Body, "no extensions") {
 		b.WriteString("TWO CENTRES:\n")
 		b.WriteString("  ls ext  CAPABILITY HUB — start here. Lists resident, capability-trimmed\n")
-		b.WriteString("          extensions: mcp servers, skills (read-only SFTP), prompts.\n")
-		b.WriteString("          Notes inside an extension are its operating manual.\n")
-		// AN EXTENSION'S EVENTS ARE NOT ON THIS SURFACE, and the one place that said so was
-		// `help events` — a page a caller only opens after it has already gone looking for
-		// `subscribe` and found nothing. The row is where the capability hub is described,
-		// so the boundary belongs here, next to the thing that has it.
-		b.WriteString("          Its EVENTS are MCP-endpoint-only: `term` cannot subscribe, that is\n")
-		b.WriteString("          a property of this client, not of the server (`help events`).\n")
-		b.WriteString("          Need something repeated? `create ext` or `open <session> mcp <url>` adds it.\n")
+		// ITS LENGTH IS PART OF THE 8192-BYTE BUDGET: with an extension installed the\n		// guide was 8398 B and answered 206 over its own first page (measured with\n		// the extension fixture). The event boundary stayed (it is the one place\n		// saying `term` cannot subscribe) and the repetition of `help events` went.\n		b.WriteString("          extensions: mcp servers, skills (SFTP), prompts; notes in one are\n")
+		b.WriteString("          its operating manual. EVENTS are MCP-endpoint-only.\n")
 		b.WriteString("  ls      SSH STATE & LIFECYCLE — every link, channel, forward and peer.\n")
 		b.WriteString("          learn_mode:true names the verbs that take those addresses.\n\n")
 	} else {
@@ -2415,16 +2430,36 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("`help ui` — what a person sees in the browser, and which of it is human-only.\n")
 	b.WriteString("`help reply` — what a status code or header means; `help review` — a call a person decides;\n")
 	b.WriteString("`help events` — extension events, and what a term-only surface cannot call.\n")
-	b.WriteString("`help best-practices` — the shapes that work, with three whole jobs; `--errors` adds\n")
-	b.WriteString("                  the counted failures behind each rule.\n")
+	b.WriteString("`help best-practices` — the shapes that work; `--errors` adds the counted\n")
+	b.WriteString("                  failures behind each rule.\n")
 	// Live state: ps listing
 	ps := s.directivePS(ctx, directive.Statement{Op: "ls", Path: "ls"}, win)
 	b.WriteString("\nrunning now (from ls):\n")
 	if strings.TrimSpace(ps.Body) == "" {
 		b.WriteString("  (nothing — `connect internal` opens a local shell; `ls host` shows targets)\n")
 	} else {
-		for _, line := range strings.Split(strings.TrimRight(ps.Body, "\n"), "\n") {
+		// THIS BLOCK IS BOUNDED BECAUSE IT IS THE ONE PART OF THE PAGE WHOSE LENGTH IS
+		// NOT A CONSTANT. `ls` output grows with the instance — every channel, every
+		// fold notice — and the guide is priced at the default window, so an unbounded
+		// block ends with the empty call answering 206 over its own first page (dogfood
+		// round 9: one finished session, +76 bytes, 8250 total). Fixed budget, cut on a
+		// line boundary, the rest is one `ls` away.
+		// The value leaves ~110 bytes of slack under the 8192-byte window for a head
+		// that grows (measured: 8082 worst case with 12 sessions, 8032 with extensions).
+		const stateBudget = 128
+		lines := strings.Split(strings.TrimRight(ps.Body, "\n"), "\n")
+		used := 0
+		more := 0
+		for i, line := range lines {
+			if used+len(line)+3 > stateBudget {
+				more = len(lines) - i
+				break
+			}
+			used += len(line) + 3
 			b.WriteString("  " + line + "\n")
+		}
+		if more > 0 {
+			b.WriteString(fmt.Sprintf("  … %d more line(s) of this instance's `ls` did not fit: call `ls`\n", more))
 		}
 	}
 	body, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)

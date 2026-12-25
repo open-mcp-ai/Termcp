@@ -23,18 +23,16 @@ func TestRegionsTheParserAlreadyKnows(t *testing.T) {
 		wantErr string
 	}{
 		{
-			// Stmt.Semicolon is documented as "position of ';', '&', or '|&'", and trimming
-			// it the way a ';' is trimmed dropped the backgrounding: the shell ran the
-			// command in the foreground and the call blocked until it finished.
-			//
-			// IT IS NO LONGER THE SHELL'S `&`, and that is the point of the var payload:
-			// the payload is one reference, so a `&` after it can only be this
-			// language's "run concurrently". A shell-level background job goes in the
-			// value — args ["sleep 100 &"] — where the shell reads it.
+			// `&` IS TERMCP'S SEPARATOR, NOT THE SHELL'S (dogfood round 9 §2): it ends
+			// the statement and runs it concurrently, so it is in neither the payload
+			// nor the Path. A shell-level background job goes in the value —
+			// args ["sleep 100 &"] — where the shell reads it. The space before the
+			// `&` is the separator's too: the payload is exactly the value (dogfood
+			// round 10 §4).
 			name: "a backgrounding ampersand is termcp's, not the shell's",
 			src:  "run s1:1 $1 &",
 			sub:  Subst{Pos: []string{"sleep 100"}},
-			want: "sleep 100 &",
+			want: "sleep 100",
 		},
 		{
 			// The `;` ends the termcp statement, so it is termcp's punctuation and never the
@@ -52,25 +50,25 @@ func TestRegionsTheParserAlreadyKnows(t *testing.T) {
 			name:    "an arithmetic expansion is not a payload any more",
 			src:     "run s1:1 echo $(( $1 + 1 ))",
 			sub:     Subst{Pos: []string{"2"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 		{
 			name:    "a named value in arithmetic is not either",
 			src:     "run s1:1 echo $(( $N * 2 ))",
 			sub:     Subst{Named: map[string]string{"N": "21"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 		{
 			name:    "a here-document body is not a payload any more",
 			src:     "run s1:1 cat <<EOF\n$1\nEOF\n",
 			sub:     Subst{Pos: []string{"echo C"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 		{
 			name:    "the tab-stripping here-document too",
 			src:     "run s1:1 cat <<-EOF\n\t$1\n\tEOF\n",
 			sub:     Subst{Pos: []string{"echo C"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 		{
 			// A QUOTED DELIMITER IS THE CALLER SAYING "EXPAND NOTHING HERE", and a payload
@@ -84,7 +82,7 @@ func TestRegionsTheParserAlreadyKnows(t *testing.T) {
 			name:    "a reference beside a word in a shell line is refused",
 			src:     "run s1:1 echo $1",
 			sub:     Subst{Pos: []string{"a; b"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 		{
 			name:    "an escaped dollar is not a reference",
@@ -105,7 +103,7 @@ func TestRegionsTheParserAlreadyKnows(t *testing.T) {
 			name:    "a reference in a redirect target is refused",
 			src:     "run s1:1 echo hi > $1",
 			sub:     Subst{Pos: []string{"/tmp/a b"}},
-			wantErr: "cannot sit inside a shell line",
+			wantErr: "cannot sit inside a payload",
 		},
 	}
 
@@ -151,15 +149,16 @@ func TestTheAmpersandReachesTheTerminal(t *testing.T) {
 		t.Fatalf("payload %q lost the `&` the caller put in the value", payload)
 	}
 
-	// And outside the value it is the statement's own operator, not shell text. The
-	// payload keeps it: a backgrounding `&` after a payload verb is documented as part
-	// of the line the shell gets, and with the payload being one reference there is
-	// nothing left for it to be confused with.
+	// And outside the value it is the statement's own operator, not shell text: the
+	// payload does not carry it, and no `--argv` word does either.
 	f, err = ParseWithSubst("run s1:1 $1 &", Subst{Pos: []string{"sleep 100"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !f.Statements[0].Background {
 		t.Error("the statement did not become concurrent")
+	}
+	if strings.Contains(f.Statements[0].Payload, "&") {
+		t.Errorf("the payload kept the operator: %q", f.Statements[0].Payload)
 	}
 }

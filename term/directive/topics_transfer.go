@@ -98,6 +98,11 @@ USE THIS ONE WHEN:
   the value is a real network stack: a site that fails behind your proxy works here.
   you need the tab to stay open between calls — a session outlives your turn.
 
+WHEN NOTHING ANSWERS THERE: the reply is 500 connection_failed carrying the URL and the
+far end's own dial error (dial tcp 127.0.0.1:9222: connect: connection refused) — the
+same wording every peer door uses (help mcp) — so a browser that is not listening names
+the port to check rather than blaming ssh.
+
 WHAT THIS IS NOT: a door into the person's Web UI. The UI is theirs, it is going behind
 its own authentication, and a browser you can drive is a browser whose session you are.
 Never ask for their debug port, and never treat "read the page they are looking at" as a
@@ -116,11 +121,13 @@ THE SHAPE THAT WORKS — the arguments ARE the frame, with no name and no quotin
   call <s> cdp:1@<id>   vars:{"method":"Runtime.evaluate",
                               "params":{"expression":"document.title","returnByValue":true}}
 
-A call that writes no $ and gets exactly one object in args takes that object as the
-frame; one object in vars is turned into the frame key by key. That is the whole reason
-the rule exists: a DevTools call is JSON, and JSON inside a shell line has to be escaped
-against a grammar that also owns $ and |. Write the arguments a client would send and
-stop there.
+A call that writes no $ at all takes the table AS the frame, in ONE of two spellings: one object in
+args is the frame itself (args:[{…}]), or the named entries (args as an
+object, vars) merge into the frame key for key. They do not combine: an args array
+holding one object IS the frame, so a name beside it has nowhere to go and is refused as
+unreferenced. That is the whole reason the rule exists: a DevTools call is JSON, and JSON inside
+a shell line has to be escaped against a grammar that also owns $ and |. Write the
+arguments a client would send and stop there.
 
   call <s> cdp:1@<id> $F  vars:{"F":{…}}    the same, with a NAME — for one table reused
                                             across calls

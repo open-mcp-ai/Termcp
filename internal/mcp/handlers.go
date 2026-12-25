@@ -16,6 +16,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/ns"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sftp"
+	"github.com/open-mcp-ai/termcp/internal/sshclient"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
 	"github.com/open-mcp-ai/termcp/pkg/api"
 	"github.com/open-mcp-ai/termcp/term/locator"
@@ -172,12 +173,30 @@ func (s *Server) requireSession(sessionID string) (*session.Session, *mcp.CallTo
 	// name that never existed. The name a session carries defaults to its profile name,
 	// which is what makes this the same lookup as `sessionByName`.
 	if host, ok := s.parseUseHost(sessionID); ok && host != sessionID {
+		// THE POOL'S SESSION IS ADDRESSED BY THIS PREFIX TOO (dogfood round 12): `ls
+		// use:<host>` and `get use:<host>` resolve the live container, but this lookup
+		// only asked sessionByName — and the container's display name is `use:<host>`,
+		// so `close use:internal` answered 404 "no session is running for host
+		// internal" about a session `ls use:internal` was listing one call earlier.
+		// A CLOSED CONTAINER KEEPS ITS RECORD (dogfood round 13), so the prefix reaches
+		// it after the close too — the same answer `close <id>` gives.
+		matches := s.useHostRecords(host)
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+		default:
+			return nil, toolError(CodeInvalidArgument, "%s", useHostAmbiguity(host, matches))
+		}
 		if sess, bad := s.sessionByName(host); bad != nil || sess != nil {
 			return sess, bad
 		}
+		// `connect` OPENS A SESSION OF YOUR OWN; THE POOL'S IS MADE BY `run use:<host>`.
+		// Naming only the first sent a caller holding a use prefix at a session that
+		// still leaves the pool absent.
 		return nil, toolError(CodeSessionNotFound,
-			"no session is running for host %q, so there is nothing to address yet: `connect %s` starts one, "+
-				"and `ls` shows what is already live", host, host)
+			"no session is running for host %q, so there is nothing to address yet: `run use:%s $1` creates the pool's "+
+				"session, `connect %s` opens one of your own, and `ls` shows what is already live", host, host, host)
 	}
 	// A NAME ADDRESSES A SESSION (issue #247), and an ambiguous name is refused
 	// rather than guessed: Name defaults to the profile name, so "internal" names
@@ -369,7 +388,7 @@ func (s *Server) dialerForSession(ctx context.Context, name string) (jrpc.DialFu
 		// deadlineFreeConn for why that is dropped rather than propagated.
 		conn, err := cli.Dial(network, addr)
 		if err != nil {
-			return nil, err
+			return nil, sshclient.UnwrapChannelError(err)
 		}
 		return jrpc.NoDeadlineConn(conn), nil
 	}, nil
@@ -385,8 +404,16 @@ func (s *Server) infoSession(ctx context.Context, name string) (*session.Session
 		// a DIFFERENT session and still leaves the pool absent. `ls use:<host>` already
 		// answers 404 for the same question, and `run use:<host> $1` is what creates
 		// the pool, so the record answers the same way.
-		if c := s.sessMgr.LiveUseHost(host); c != nil {
-			return c, nil
+		//
+		// A CLOSED CONTAINER'S RECORD ANSWERS TOO (dogfood round 13): `get <id>` printed
+		// `name: use:internal` for a container that `get use:internal` called absent.
+		matches := s.useHostRecords(host)
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+		default:
+			return nil, toolError(CodeInvalidArgument, "%s", useHostAmbiguity(host, matches))
 		}
 		// A SESSION OPENED ON THAT PROFILE IS THE SAME LINK (`resolveTunnelSession`
 		// already reads `use:<host>` that way), so it still answers while no pool exists —
@@ -554,11 +581,15 @@ func notRunningMessage(id string, status api.SessionStatus) string {
 // exists and is addressable, so 404 ("there is no such object") is the wrong answer
 // at the exact moment a caller is trying to do what the page told it to: 409 says the
 // object is there in the wrong state, which is what waiting for an answer is.
-func notRunningCode(status api.SessionStatus) string {
-	if status == api.SessionAwaitingAuth {
-		return CodeSessionNotRunning
-	}
-	return CodeSessionNotFound
+//
+// A DEAD SESSION IS THE SAME SHAPE, AND IT ANSWERED BOTH (dogfood round 12, wrong 3):
+// the status check here returned session_not_found (404) while requireRunningSession
+// and the Web UI answered session_not_running (409) for the very same session, and
+// `help reply` promised 409. The session IS found — it is retained, listed and
+// readable — so "there is no such object" was the one thing that was not true. There
+// is one non-running state, and the object exists in the wrong state for both cases.
+func notRunningCode(api.SessionStatus) string {
+	return CodeSessionNotRunning
 }
 
 // requireShell looks up a shell by shell_id for terminal I/O (never session_id).
@@ -613,7 +644,15 @@ func (s *Server) requireShell(shellID string) (*session.ChildShell, *mcp.CallToo
 		if err != nil {
 			// Surface the closed-session hint from sessionFromParsed instead of a
 			// generic "shell not found".
-			return nil, toolError(CodeSessionNotFound, "%s", err.Error())
+			//
+			// A CLOSED SESSION IS 409, NOT 404 (dogfood round 12, wrong 3): the same
+			// session answered session_not_running from every other door, and this one
+			// answered session_not_found for an object the registry still holds.
+			code := CodeSessionNotFound
+			if live := s.sessMgr.Get(p.SessionID); live != nil && live.Info().Status != api.SessionRunning {
+				code = CodeSessionNotRunning
+			}
+			return nil, toolError(code, "%s", err.Error())
 		}
 		cs, err := s.shellFromIndex(sess, p.Index)
 		if err != nil {

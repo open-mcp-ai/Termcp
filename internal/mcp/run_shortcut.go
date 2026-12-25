@@ -116,9 +116,14 @@ func (s *Server) runShortcut(ctx context.Context, args map[string]any, win termA
 // echoed so the caller can see what WOULD run, masked the way the DSL masks its Expanded
 // header: a preview is a reply, and a reply must not be where a credential appears.
 func shortcutDryRun(target, line string, secrets map[string]string) envelope.Slot {
+	// THE STATEMENT IS THE PATH, the same `run <target> <line>` a real shortcut reply
+	// carries (`runOnce` / `runInShell`): a preview that answered every other header
+	// and not this one left a caller checking `Path` to confirm what ran with nothing
+	// to read (dogfood round 12).
 	return envelope.Slot{
 		Code: 200,
 		Headers: map[string]string{
+			"Path":     maskSecrets("run "+target+" "+line, secrets),
 			"Dry-Run":  "true",
 			"Verdict":  "valid-syntax",
 			"Target":   maskSecrets(target, secrets),

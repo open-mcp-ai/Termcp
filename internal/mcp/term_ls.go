@@ -153,10 +153,20 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 	}
 	switch len(matches) {
 	case 0:
+		msg := fmt.Sprintf("no session %q, so there is nothing to list for it. `ls` lists every live "+
+			"link, `ls --all` includes the ones that have exited.", stmt.Target)
+		// A POOL CONTAINER IS NOT ONE OF THE SESSIONS OPENED ON A PROFILE (dogfood
+		// round 13): `ls internal` used to 400 naming the pool's own containers, while
+		// the page said the pool's session is not one of them. Now the word names no
+		// session of the caller's — so say where the pool's own record IS addressable.
+		if host, ok := s.parseUseHost(stmt.Target); ok && host == stmt.Target {
+			if recs := s.useHostRecords(host); len(recs) > 0 {
+				msg += fmt.Sprintf(" The pool's own container is a session of its own: `ls use:%s`.", host)
+			}
+		}
 		return []envelope.Slot{s.slotFromFailure(ctx, stmt, &toolFailure{
 			code: CodeSessionNotFound,
-			msg: fmt.Sprintf("no session %q, so there is nothing to list for it. `ls` lists every live "+
-				"link, `ls --all` includes the ones that have exited.", stmt.Target),
+			msg:  msg,
 		})}
 	case 1:
 		return []envelope.Slot{s.directivePS(ctx, withFlags(stmt, map[string]string{
@@ -189,10 +199,19 @@ func (s *Server) lsTargetSessions(target string) ([]api.Session, string) {
 	// gets listed. A locator with no live pool session is no session at all, which is the
 	// 404 below; the bare host name still means the profile's sessions.
 	if host, ok := s.parseUseHost(target); ok && host != target {
-		if c := s.sessMgr.LiveUseHost(host); c != nil {
-			return []api.Session{c.Info()}, ""
+		// THE LOCATOR REACHES THE POOL'S RECORD, NOT ONLY ITS LIVE CONTAINER (dogfood
+		// round 13): a closed container keeps its record, and the page promised this is
+		// the spelling that always reaches the pool. Several retained records is the
+		// ambiguity 400 that names their ids, the same rule every other name gets.
+		matches := s.useHostRecords(host)
+		switch len(matches) {
+		case 0:
+			return nil, ""
+		case 1:
+			return []api.Session{matches[0].Info()}, ""
+		default:
+			return nil, useHostAmbiguity(host, matches)
 		}
-		return nil, ""
 	}
 	if sess, err := s.resolveSessionRef(target); err != nil {
 		return nil, err.Error()
@@ -201,7 +220,12 @@ func (s *Server) lsTargetSessions(target string) ([]api.Session, string) {
 	}
 	var out []api.Session
 	for _, sess := range s.sessMgr.ListAll() {
-		if sess.SSHConfig == target {
+		// A POOL CONTAINER IS NOT A SESSION OPENED ON THAT PROFILE (dogfood round
+		// 13). `ls internal` listed the pool's `use:internal` container as if the
+		// caller had opened a session on internal — and when two closed containers
+		// were on record, the word went ambiguous and the 400 named them as the
+		// caller's sessions. The pool is addressed by `use:<host>` only.
+		if sess.SSHConfig == target && !sess.UseHost {
 			out = append(out, sess)
 		}
 	}

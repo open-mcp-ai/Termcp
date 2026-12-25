@@ -39,11 +39,18 @@ type poolEntry struct {
 	close   sync.Once
 }
 
+// DefaultTransportLinger is how long an idle pooled SSH transport stays warm. It is
+// exported because `help limits` states this number, and a page of numbers is checked
+// against the constant that enforces it (dogfood round 12: the page said the pooled
+// session was "reaped when idle" with no number and no reaper — the ONLY idle timer in
+// the tree is this one, and it closes the CONNECTION, not the session row).
+const DefaultTransportLinger = 15 * time.Second
+
 // NewTransportPool creates a pool with the given idle linger. Non-positive
-// values select the default 15 seconds.
+// values select DefaultTransportLinger.
 func NewTransportPool(linger time.Duration) *TransportPool {
 	if linger <= 0 {
-		linger = 15 * time.Second
+		linger = DefaultTransportLinger
 	}
 	return &TransportPool{linger: linger}
 }

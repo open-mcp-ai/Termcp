@@ -269,16 +269,16 @@ func (s *Server) handleTerm(ctx context.Context, request mcp.CallToolRequest) (*
 func (s *Server) Term(ctx context.Context, cmd string, args map[string]any) envelope.Reply {
 	args, aliasHint, derr := normalizeCmdAlias(args)
 	if derr != nil {
-		return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath(derr.Msg)}}
+		return envelope.Reply{Slots: []envelope.Slot{dryRunStamp(args, badRequestNoPath(derr.Msg))}}
 	}
 	if fromArgs, present, derr := readCmd(args); derr != nil {
-		return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath(derr.Msg)}}
+		return envelope.Reply{Slots: []envelope.Slot{dryRunStamp(args, badRequestNoPath(derr.Msg))}}
 	} else if present {
 		cmd = fromArgs
 	}
 	win, derr := parseTermArgs(args)
 	if derr != nil {
-		return envelope.Reply{Slots: []envelope.Slot{badRequestNoPath(derr.Msg)}}
+		return envelope.Reply{Slots: []envelope.Slot{dryRunStamp(args, badRequestNoPath(derr.Msg))}}
 	}
 	// A CALL THAT ASKED TO BE WATCHED REPORTS WHILE IT RUNS (issue #327). The wrapper is
 	// a no-op for every call that sent no `_meta.progressToken`, which is all of them
@@ -796,7 +796,7 @@ func statusFor(code string) int {
 		return 403
 	case CodeSessionNotFound, CodeShellNotFound, CodeForwardNotFound,
 		CodeSSHConfigNotFound, CodeRuleNotFound, CodeExtensionNotFound, CodeTaskNotFound, CodeHistoryNotFound,
-		CodeReaderNotRegistered, CodeFileNotFound:
+		CodeReaderNotRegistered, CodeFileNotFound, CodePeerNotFound, CodeFrameNotFound, CodeToolNotFound:
 		return 404
 	case CodeConflict, CodeSessionNotRunning, CodeHostLocked:
 		return 409

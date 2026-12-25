@@ -98,7 +98,7 @@ func TestAMissingHostIsNotReportedAsAMissingSession(t *testing.T) {
 func TestHelpAnswersForAnArgument(t *testing.T) {
 	s := newTestServer(t)
 	for _, name := range []string{"args", "vars", "secrets"} {
-		slot := s.directiveHelp(directive.Statement{Op: "help", Args: []string{name}}, aWindow())
+		slot := s.directiveHelp(context.Background(), directive.Statement{Op: "help", Args: []string{name}}, aWindow())
 		if slot.Code != 200 {
 			t.Fatalf("help %s = %d, want 200; body: %s", name, slot.Code, slot.Body)
 		}
@@ -116,7 +116,7 @@ func TestHelpAnswersForAnArgument(t *testing.T) {
 		}
 	}
 	// A word that is neither a verb, a node nor an argument keeps its 400.
-	if slot := s.directiveHelp(directive.Statement{Op: "help", Args: []string{"nosuchword"}}, aWindow()); slot.Code != 400 {
+	if slot := s.directiveHelp(context.Background(), directive.Statement{Op: "help", Args: []string{"nosuchword"}}, aWindow()); slot.Code != 400 {
 		t.Fatalf("help nosuchword = %d, want 400", slot.Code)
 	}
 }

@@ -91,7 +91,7 @@ func ParseWithSubst(src string, sub Subst) (*File, error) {
 func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 	if strings.TrimSpace(src) == "" {
 		if names := unusedNames(sub, usage{}); len(names) > 0 {
-			return nil, &Error{Msg: unusedMessage(sub, names, true)}
+			return nil, &Error{Msg: unusedMessage(names, true)}
 		}
 		return &File{Empty: true}, nil
 	}
@@ -112,7 +112,7 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 		return nil, &Error{Msg: "cannot parse cmd: " + err.Error()}
 	}
 	if names := unusedNames(sub, used); len(names) > 0 {
-		return nil, &Error{Msg: unusedMessage(sub, names, false)}
+		return nil, &Error{Msg: unusedMessage(names, false)}
 	}
 	src = substituted
 	parser := syntax.NewParser()
@@ -162,8 +162,14 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 					// success answer with the same header (`help reply`). Filled here
 					// rather than at each return, because a parse failure has exactly
 					// one way out and this is it.
+					//
+					// EXPANDED, NOT SPELLED: this header is the line as it reads after
+					// substitution on every other reply, and the table's placeholder
+					// is this parser's bookkeeping — a refusal that echoed
+					// `{"text":__hole_9f3c_0__}` showed a string the caller never
+					// typed and could not match against their own cmd.
 					if derr.Path == "" {
-						derr.Path = statementPath(src, part.stmt)
+						derr.Path = sentinels.expand(statementPath(src, part.stmt))
 					}
 				}
 				return nil, err
@@ -182,7 +188,7 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 					if derr, ok := err.(*Error); ok {
 						derr.Parsed = len(out.Statements)
 						if derr.Path == "" {
-							derr.Path = parsed.Path
+							derr.Path = sentinels.expand(parsed.Path)
 						}
 					}
 					return nil, err
@@ -717,25 +723,22 @@ func leadCall(cmd syntax.Command) *syntax.CallExpr {
 }
 
 // commandEnd is the source offset where a statement's command text ends,
-// excluding the `;` separator that stmt.End() counts as part of the statement.
+// excluding the separators that stmt.End() counts as part of the statement.
 //
 // A payload is sliced to this offset so the caller's sequencing punctuation stays
 // out of the bytes sent to the shell: `run h echo hi;` must send `echo hi`, not
 // `echo hi;`. Everything else about the statement is unchanged — a pipeline or an
 // `&&` chain is still one command, and its text still ends at its last word.
+//
+// A BACKGROUNDING `&` IS TERMCP'S SEPARATOR TOO (dogfood round 9 §2). It used to be
+// kept, because a literal shell line could carry the shell's own backgrounding and
+// trimming it turned `run h:1 sleep 100 &` into a foreground call that blocked. That
+// reason is gone with the literal payload: `&` ends a termcp statement, so the `&`
+// belongs to neither the payload, nor the `Path` the reply echoes, nor an `--argv`
+// value — a shell that should background a job is told in the value
+// (`args: ["sleep 100 &"]`).
 func commandEnd(stmt *syntax.Stmt) int {
 	if stmt.Semicolon.IsValid() {
-		// A BACKGROUNDING `&` IS PART OF THE LINE, and the AST says where it is:
-		// `Stmt.Semicolon` is documented as "position of ';', '&', or '|&'".
-		//
-		// Trimming it the way a `;` is trimmed silently changed what the caller asked
-		// for: `run h:1 sleep 100 &` sent `sleep 100 `, so the shell ran it in the
-		// FOREGROUND and the call blocked until it finished — a 200 that did the
-		// opposite of the line as written. The `;` is different in kind: it ends the
-		// termcp statement, so it is termcp's punctuation and never the shell's.
-		if stmt.Background {
-			return int(stmt.Semicolon.Offset()) + 1
-		}
 		return int(stmt.Semicolon.Offset())
 	}
 	return int(stmt.End().Offset())
@@ -1152,12 +1155,14 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 				Op: op.Name,
 				Msg: "a frame is ONE value, and this one has a reference spliced into it: " +
 					strconv.Quote(holes.spell(raw)) +
-					". The payload of a call is sent to the peer as written — JSON, not a shell word — " +
-					"so a $ inside it is either substituted raw (and the quotes in the value break the JSON) " +
+					". THIS PAYLOAD IS THE LINE, which the grammar reads before anything is sent: " +
+					"so a $ written here is either substituted raw (and the quotes in the value break the JSON) " +
 					"or left as literal text (and the peer receives $1). Both are the same mistake. " +
-					"Pass the frame as data instead: cmd \"call <peer>\" with " +
+					"Put the frame in a value instead: cmd \"call <peer>\" with " +
 					"vars:{\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"6*7\"}}, " +
-					"or cmd \"call <peer> $F\" with vars:{\"F\":{…}}.",
+					"or cmd \"call <peer> $F\" with vars:{\"F\":{…}}. " +
+					"A $ INSIDE a value is DATA — the grammar reads cmd and never the values, so a literal " +
+					"$TEXT or ${A} there is sent as those characters.",
 				Usage: op.Usage,
 			}
 		}
@@ -1275,14 +1280,6 @@ func checkPayloadType(st Statement, holes *sentinelTable, op Op) error {
 		return nil
 	}
 	raw := strings.TrimSpace(st.Payload)
-	// A TRAILING `&` IS TERMCP'S OPERATOR, NOT THE SHELL'S. `commandEnd` keeps it in the
-	// payload on purpose — for a literal shell line `sleep 100 &` it is the shell's
-	// backgrounding — but a var payload cannot carry shell punctuation any more, so the
-	// only thing a trailing `&` can mean is "run this statement concurrently". A shell
-	// level `&` goes in the value: args ["sleep 100 &"].
-	if st.Background {
-		raw = strings.TrimSpace(strings.TrimSuffix(raw, "&"))
-	}
 	// TWO SPELLINGS ARE THE SAME ANSWER. A substituted source holds this call's
 	// stand-in token where the reference was; an un-substituted one (`Parse`, and the
 	// usage lines a caller reads) still holds `$1`. Both mean "one variable", and the
@@ -1841,7 +1838,13 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 				Usage: op.Usage,
 			}
 		}
-		out.Payload = payloadText(src[start:end], op)
+		// THE SPACE BEFORE A SEPARATOR IS THE SEPARATOR'S, NOT THE PAYLOAD'S (dogfood
+		// round 10 §4). `src[start:end]` runs to the `&` or `;`, so `run h:1 $1 &`
+		// handed the terminal `echo hi ` — a byte the caller wrote to separate two
+		// directives, arriving as payload. An end-of-line statement already trims it
+		// (the parser's End offset stops at the last word), so the separator case has
+		// to trim it too or the same value has two lengths.
+		out.Payload = payloadText(strings.TrimRight(src[start:end], " \t"), op)
 
 	case KindFlags:
 		for i := 0; i < len(rest); i++ {
@@ -2011,7 +2014,19 @@ func trailingFlagInPayload(op Op, payloadWords []word) string {
 	if len(payloadWords) == 0 {
 		return ""
 	}
-	last := payloadWords[len(payloadWords)-1]
+	// A REFERENCE AT THE TAIL IS A VALUE, NOT THE LAST WORD THE CALLER WROTE (dogfood
+	// round 10 §1). The bag appends its `$1`/`$__frame` AFTER the line, so
+	// `call <peer> <tool> --json` + args:[{…}] arrives here as [tool --json hole]:
+	// the misplaced flag is one word before the end, and looking only at the last word
+	// let the splice refusal answer instead, quoting a `$1` nobody typed.
+	end := len(payloadWords)
+	for end > 0 && isWholeReference(payloadWords[end-1].text) {
+		end--
+	}
+	if end == 0 {
+		return ""
+	}
+	last := payloadWords[end-1]
 	if !strings.HasPrefix(last.text, "--") {
 		return ""
 	}

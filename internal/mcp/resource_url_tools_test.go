@@ -524,8 +524,11 @@ func TestDeadSessionShellLookupIsRefusedConsistently(t *testing.T) {
 			continue
 		}
 		code, msg := decodeToolError(t, bad)
-		if code != CodeSessionNotFound {
-			t.Errorf("requireShell(%q) error_code = %q, want %q", id, code, CodeSessionNotFound)
+		// 409, NOT 404 (dogfood round 12, wrong 3): the closed session is still held and
+		// readable, and every other door (get … file, the Web UI) already answered
+		// session_not_running for it.
+		if code != CodeSessionNotRunning {
+			t.Errorf("requireShell(%q) error_code = %q, want %q", id, code, CodeSessionNotRunning)
 		}
 		if !strings.Contains(msg, "closed") || !strings.Contains(msg, "read") {
 			t.Errorf("requireShell(%q) message should name the state and the way out, got %q", id, msg)
@@ -542,8 +545,8 @@ func TestDeadSessionShellLookupIsRefusedConsistently(t *testing.T) {
 			t.Errorf("shell_input(%q) wrote into a closed session", id)
 			continue
 		}
-		if code, _ := decodeToolError(t, res); code != CodeSessionNotFound {
-			t.Errorf("shell_input(%q) error_code = %q, want %q", id, code, CodeSessionNotFound)
+		if code, _ := decodeToolError(t, res); code != CodeSessionNotRunning {
+			t.Errorf("shell_input(%q) error_code = %q, want %q", id, code, CodeSessionNotRunning)
 		}
 	}
 

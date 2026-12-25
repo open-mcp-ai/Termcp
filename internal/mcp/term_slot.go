@@ -186,6 +186,28 @@ func badRequestNoPath(body string) envelope.Slot {
 	return envelope.InvalidArgument(body)
 }
 
+// dryRunStamp adds the two headers a dry_run refusal owes even when the refusal was
+// raised BEFORE a statement existed (dogfood round 10 §7).
+//
+// THE ARGUMENT SCREEN AND THE `$` TABLE ARE SCREENED FIRST, so a name in two tables
+// or a digit key came back as a plain 400 carried by no preview, while `help dry_run`
+// promises every statement reports `Verdict: invalid`. The flag is read straight off the
+// caller's object because parseTermArgs did not return a window — it returned this
+// refusal — and a caller who asked to preview must still be told this WAS the preview's
+// answer, not the answer to a real call.
+func dryRunStamp(args map[string]any, slot envelope.Slot) envelope.Slot {
+	dry, _ := args["dry_run"].(bool)
+	if !dry {
+		return slot
+	}
+	if slot.Headers == nil {
+		slot.Headers = map[string]string{}
+	}
+	slot.Headers["Dry-Run"] = "true"
+	slot.Headers["Verdict"] = "invalid"
+	return slot
+}
+
 // ptrSlot is the address of a slot, for the helpers whose caller must return a
 // *envelope.Slot rather than a value.
 func ptrSlot(s envelope.Slot) *envelope.Slot { return &s }

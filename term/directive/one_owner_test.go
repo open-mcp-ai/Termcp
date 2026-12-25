@@ -122,7 +122,7 @@ func TestWhatCountsAsAReference(t *testing.T) {
 		{name: "an undefined name is left for the shell when vars is empty", src: `run s1:1 $N`,
 			want: `$N`},
 		{name: "and named as a mistake when vars is in use", src: `run s1:1 $NOPE`,
-			sub: Subst{Named: map[string]string{"N": "a"}}, err: "vars does not define $NOPE"},
+			sub: Subst{Named: map[string]string{"N": "a"}}, err: "no named table defines $NOPE"},
 		{name: "an out-of-range positional is refused", src: `run s1:1 $3`,
 			sub: Subst{Pos: []string{"a"}}, err: "args has 1 element"},
 		{name: "$0 has no argument to name", src: `run s1:1 $0`,
@@ -133,15 +133,15 @@ func TestWhatCountsAsAReference(t *testing.T) {
 		// insertion that leaves the caller's statement intact. The refusal names the shape
 		// to write instead, so the next attempt gets the real answer.
 		{name: "a reference beside a word is refused", src: `run s1:1 echo $1`,
-			sub: Subst{Pos: []string{"a"}}, err: "cannot sit inside a shell line"},
+			sub: Subst{Pos: []string{"a"}}, err: "cannot sit inside a payload"},
 		{name: "a braced one too", src: `run s1:1 echo ${1}`,
-			sub: Subst{Pos: []string{"a"}}, err: "cannot sit inside a shell line"},
+			sub: Subst{Pos: []string{"a"}}, err: "cannot sit inside a payload"},
 		{name: "and a named one", src: `run s1:1 echo $N`,
-			sub: Subst{Named: map[string]string{"N": "a"}}, err: "cannot sit inside a shell line"},
+			sub: Subst{Named: map[string]string{"N": "a"}}, err: "cannot sit inside a payload"},
 		{name: "even glued to a word", src: `run s1:1 echo x$N`,
-			sub: Subst{Named: map[string]string{"N": "a"}}, err: "cannot sit inside a shell line"},
+			sub: Subst{Named: map[string]string{"N": "a"}}, err: "cannot sit inside a payload"},
 		{name: "a reference in a redirect is refused too", src: `run s1:1 echo hi > $1`,
-			sub: Subst{Pos: []string{"/tmp/x"}}, err: "cannot sit inside a shell line"},
+			sub: Subst{Pos: []string{"/tmp/x"}}, err: "cannot sit inside a payload"},
 
 		// A SINGLE-QUOTED DOLLAR IN A SHELL REGION IS THE SHELL'S LITERAL, and that is the
 		// answer rather than a special case: the parser reports no node there, so there is no

@@ -993,8 +993,10 @@ func (s *Server) pageFrame(stmt directive.Statement, h *jrpcHandle, n int64, off
 	latest := h.ch.Latest()
 	rec, ok := h.ch.Frame(n)
 	if !ok {
+		// FRAME_NOT_FOUND names the collection searched — the frame log — instead of the
+		// bare not_found the page says should never appear (dogfood round 12, wrong 4).
 		return envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "not_found", "Latest": fmt.Sprint(latest),
+			"Path": stmt.Path, "Error-Code": CodeFrameNotFound, "Latest": fmt.Sprint(latest),
 		}, Body: fmt.Sprintf("frame %d is not in the log (the newest frame is %d).", n, latest)}
 	}
 	body := []byte(rec.Data)

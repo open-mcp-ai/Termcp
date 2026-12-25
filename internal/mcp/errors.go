@@ -80,7 +80,17 @@ const (
 	// CodeTaskNotFound is a task id with no receipt. It answered invalid_argument,
 	// which is a 400 code on a 404 and named nothing about which collection was
 	// searched (dogfood round 20).
-	CodeTaskNotFound     = "task_not_found"
+	CodeTaskNotFound = "task_not_found"
+	// CodePeerNotFound is a peer address (cdp:N, an mcp channel, an extension's
+	// endpoint) with no open connection behind it. It answered a bare `not_found`,
+	// which names no collection at all — the page promises the collection searched is
+	// in Error-Code (dogfood round 12, wrong 4).
+	CodePeerNotFound = "peer_not_found"
+	// CodeFrameNotFound is a frame number that is not in a peer's log (--at). Same
+	// reason as CodePeerNotFound: the collection is the frame log.
+	CodeFrameNotFound = "frame_not_found"
+	// CodeToolNotFound is a name that is not in a peer's tool table (get <peer> tools).
+	CodeToolNotFound     = "tool_not_found"
 	CodeConflict         = "conflict"
 	CodeNotConfigured    = "not_configured"
 	CodeConnectionFailed = "connection_failed"

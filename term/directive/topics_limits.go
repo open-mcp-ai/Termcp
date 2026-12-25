@@ -40,6 +40,9 @@ the question instead.
   frames           the last 2048 frames or 8 MiB per peer, whichever fills first
   task receipts    a finished transfer stays answerable for 10 minutes
   close --grace    a session waits 5s by default; the range is 0–60
+  pooled conn      15s: an idle pooled SSH transport (behind 'use:<host>') closes after
+                   this, and the next call dials again. Nothing reaps the 'use:<host>'
+                   SESSION row — it stays in 'ls' until you close it
   names            64 bytes for a host, extension, alias or caller namespace
   nesting          an extension that calls termcp back: 8 hops
 

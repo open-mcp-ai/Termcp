@@ -12,11 +12,12 @@ import "testing"
 // fix had to keep working.
 //
 // THE PAYLOAD IS NOW EXACTLY ONE REFERENCE, which changes what "the line" means: the
-// shell text is the VALUE, so there is nothing beside the reference for a `&` or a `|`
-// to belong to. The punctuation cases below therefore split in two — the ones that are
-// this language's own (`&`, `;`, `&&`, `||`) still end or sequence the statement, and the
-// ones that are the shell's (`|`, `>`) are refused, because with a literal payload gone
-// there is no way left to tell which language wrote them.
+// shell text is the VALUE, so there is nothing beside the reference for a `|` or a `&`
+// to belong to. `&` is termcp's separator like `;` — it ends the statement, so it reaches
+// neither the payload nor the Path (dogfood round 9 §2) — and the ones that are the
+// shell's (`|`, `>`) are refused, because with a literal payload gone there is no way
+// left to tell which language wrote them. The SPACE in front of a separator is the
+// separator's as well: the payload is the value and nothing else (dogfood round 10 §4).
 func TestAPayloadBeforeASeparatorIsStillTheCommandLine(t *testing.T) {
 	cases := []struct {
 		name string
@@ -25,8 +26,8 @@ func TestAPayloadBeforeASeparatorIsStillTheCommandLine(t *testing.T) {
 		// want is the payload of each statement, in order.
 		want []string
 	}{
-		{"background", `run h:1 $1 &`, []string{"echo C"}, []string{"echo C &"}},
-		{"separator", `run h:1 $1 ; ls host`, []string{"echo D"}, []string{"echo D ", ""}},
+		{"background", `run h:1 $1 &`, []string{"echo C"}, []string{"echo C"}},
+		{"separator", `run h:1 $1 ; ls host`, []string{"echo D"}, []string{"echo D", ""}},
 		{"and chain", `run h:1 $1 && run h:1 $2`, []string{"echo A", "echo B"}, []string{"echo A", "echo B"}},
 		{"or chain", `run h:1 $1 || run h:1 $2`, []string{"echo A", "echo B"}, []string{"echo A", "echo B"}},
 	}

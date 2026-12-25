@@ -335,6 +335,19 @@ func NodeDetail(name string) (string, bool) {
 // IsNodeName reports whether a word names a node of the tree.
 func IsNodeName(name string) bool { return nodeNames[name] }
 
+// NodeNames lists the node words, sorted, so an index can print the ones it answers
+// without keeping a second copy of the list (dogfood round 12: the bare `help` index
+// named the topic pages and not the node pages, so a reader who had `channel` in a
+// refusal had no way to learn that `help channel` is a page).
+func NodeNames() []string {
+	out := make([]string, 0, len(nodeNames))
+	for name := range nodeNames {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func NodeNote(name string) (string, bool) {
 	note, ok := nodeNotes[name]
 	return note, ok
@@ -756,25 +769,22 @@ func unusedNames(sub Subst, used usage) []string {
 }
 
 // unusedMessage explains a refusal whose mirror image this check has always made:
-// `vars does not define $X` fires when a `$` has no value, and this fires when a value
-// has no `$`. Both are reported before anything runs, because a command that has already
+// an undefined `$X` fires when a `$` has no value, and this fires when a value has
+// no `$`. Both are reported before anything runs, because a command that has already
 // executed cannot be un-run and the caller has already acted on a table it believed had
 // been applied.
-func unusedMessage(sub Subst, names []string, emptyCmd bool) string {
-	kind := "args and vars"
-	switch {
-	case len(sub.Named) == 0:
-		kind = "args"
-	case len(sub.Pos) == 0:
-		kind = "vars"
-	}
+//
+// THE TABLE IS NOT NAMED (dogfood round 9 §1). Named values live under three keys —
+// `vars`, `secrets`, and `args` as an object — and this check sees only the merged
+// table, so "the vars you passed" was false for a caller whose table was `args`. The
+// rule is stated instead of the table.
+func unusedMessage(names []string, emptyCmd bool) string {
 	lead := "cmd never references "
 	if emptyCmd {
 		lead = "cmd is empty, so it cannot reference "
 	}
-	return lead + strings.Join(names, ", ") + " -- the " + kind +
-		" you passed hold values nothing names, and a value nothing names is dropped without a trace. " +
-		"args and vars are substituted only where the grammar reports a reference, so pass exactly the values cmd names " +
+	return lead + strings.Join(names, ", ") + " -- a value nothing in cmd names is dropped without a trace. " +
+		"A value is substituted only where the grammar reports a reference, so pass exactly the values cmd names " +
 		"(a table shared across several calls has to be trimmed per call), or reference this one"
 }
 

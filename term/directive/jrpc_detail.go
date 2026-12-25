@@ -35,6 +35,12 @@ parse, and the first is the one to reach for:
 An object in args is substituted as its JSON text, so nothing is ever escaped twice,
 and the string "2.0" stays a string. An id is filled in for you when the frame has none.
 
+A PORT WITH NOTHING ON IT IS THE COMMON FAILURE, and it is reported as that: the reply
+carries 500 connection_failed with the URL and the far end's own dial error
+(dial tcp 127.0.0.1:18806: connect: connection refused), so the port or process in the
+URL is what to check. It speaks about ssh only when the reason really is ssh
+(forwarding refused on that host).
+
 EVENTS. Frames that arrive while a call is waiting and do not carry its id are
 kept, not dropped: a peer that interleaves events with answers (DevTools does)
 does not lose them. read takes one. On a SOCKET they accumulate between calls; on
@@ -87,6 +93,10 @@ browser while the reply says it worked is the failure this avoids.
 NO HANDSHAKE. DevTools is not MCP and answers initialize with "method not found";
 this door never sends one. There is also no session header: CDP's sessionId goes
 INSIDE the frame, and a frame without one is addressed to the browser process.
+
+AN UNREACHABLE ENDPOINT IS REPORTED AS THAT — 500 connection_failed with the URL and
+the far end's own dial error (help mcp says the same for every peer door), so a
+browser that is not listening names the port to check rather than blaming ssh.
 
 START A BROWSER, then open it:
 

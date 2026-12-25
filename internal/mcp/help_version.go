@@ -14,7 +14,7 @@ import "strings"
 // The placeholder is stated plainly: a build that carries no version is `dev`, which
 // means "nobody injected one", not "this is a git checkout". A caller quoting `dev` in a
 // bug report should know it identifies nothing.
-func versionPage(version string) string {
+func versionPage(version, origin string) string {
 	version = strings.TrimSpace(version)
 	if version == "" {
 		version = "dev"
@@ -22,7 +22,24 @@ func versionPage(version string) string {
 	var b strings.Builder
 	b.WriteString("version — which build this instance is serving\n\n  termcp ")
 	b.WriteString(version)
-	b.WriteString("\n\n")
+	b.WriteString("\n")
+	// THE ADDRESS LIVES HERE BECAUSE NO OTHER PAGE HAS ROOM FOR IT (dogfood round 12):
+	// `help ui` tells the reader to curl `<origin>/api.md` and to tell the person "open the
+	// URL your instance is on", and no page or reply ever filled `<origin>` in. `help ui`
+	// sits at its window (8179 of 8192 bytes), while this page is a third of that and is
+	// already the page a caller opens to ask a question about THIS PROCESS rather than
+	// about the grammar. The origin is per-request (a LAN IP, a proxy name, a tunnel), so
+	// it is resolved where the request is, not written as a constant.
+	if origin != "" {
+		b.WriteString("\nTHIS INSTANCE'S ADDRESS: " + origin + "\n")
+		b.WriteString("  The address THIS call reached the instance on — what `help ui` writes as\n")
+		b.WriteString("  `<origin>` and where GET /api.md and the Web UI are served. It changes with\n")
+		b.WriteString("  --host/--port and with the proxy in front, so no page can print it once.\n")
+	} else {
+		b.WriteString("\nTHIS INSTANCE'S ADDRESS IS NOT IN THIS REQUEST: it carried no Host header (an\n")
+		b.WriteString("  in-process call). Ask the person, or read the daemon's start line.\n")
+	}
+	b.WriteString("\n")
 	b.WriteString(`The same string ` + "`termcp -version`" + ` prints and GET /api/version returns, so a
 screenshot, a log line and this reply agree.
 
@@ -49,6 +66,11 @@ pseudo-version, built by ` + "`go build`" + ` inside the repository, where the m
 the commit's timestamp and the last is its hash. A ` + "`+dirty`" + ` suffix means the tree had
 uncommitted changes, so the hash names the commit it started from and NOT the code that
 ran. Neither is a release: nothing published carries either form.
+
+THE SAME SUFFIX ON A RELEASE TAG IS THE SAME FACT (dogfood round 13): ` + "`v0.2.11-rc.1+dirty`" + `
+is that rc's tag plus uncommitted changes, so it names the tag it started from and is
+NOT what the tag published — report the dirty build, and expect the published rc to
+behave differently.
 
 The Web UI shows the same value in its header, and the daemon's own start line prints it.
 `)

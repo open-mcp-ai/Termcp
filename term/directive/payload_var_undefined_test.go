@@ -9,7 +9,7 @@ import (
 //
 // `put daily $MISSING` with NO vars table was accepted and stored the eight characters
 // `$MISSING`; the same line with a table that simply lacked that name was refused with
-// "vars does not define $MISSING". One behaviour depended on whether the TABLE was
+// "no named table defines $MISSING". One behaviour depended on whether the TABLE was
 // empty instead of on whether the NAME had a value — the same call, two answers.
 //
 // The exemption that made it possible is a real one: with no table, `grep $HOME` is
@@ -43,7 +43,7 @@ func TestAValueRegionIsNotALiteralDollar(t *testing.T) {
 			if err == nil {
 				t.Fatalf("$MISSING was stored as the payload's literal bytes")
 			}
-			if !strings.Contains(err.Error(), "vars does not define $MISSING") {
+			if !strings.Contains(err.Error(), "no named table defines $MISSING") {
 				t.Errorf("the refusal must name the variable:\n%v", err)
 			}
 		})
@@ -163,7 +163,7 @@ func TestHalfADeclarationFailsTowardRefusal(t *testing.T) {
 			t.Errorf("%q was accepted and stored the reference's literal bytes", line)
 			continue
 		}
-		if !strings.Contains(err.Error(), "vars does not define $MISSING") {
+		if !strings.Contains(err.Error(), "no named table defines $MISSING") {
 			t.Errorf("%q must be refused by naming the variable:\n%v", line, err)
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // dialOpError builds the transport-level error shape every classifier matches
@@ -100,5 +102,39 @@ func TestDialErrorHint_RealDialTimeout(t *testing.T) {
 	got := DialErrorHint(err)
 	if got == "" {
 		t.Fatalf("expected a hint for real dial error %v", err)
+	}
+}
+
+// ONLY `connect failed` IS REWRITTEN: a prohibition is genuinely about ssh, and flattening
+// it into a dial error would send the next reader in the wrong direction (issue #410).
+func TestUnwrapChannelErrorRewritesOnlyTheDialFailure(t *testing.T) {
+	for _, tc := range []struct {
+		reason  ssh.RejectionReason
+		message string
+	}{
+		{ssh.ConnectionFailed, `dial tcp 127.0.0.1:18806: connect: connection refused`},
+		{ssh.Prohibited, "administratively prohibited: open failed"},
+		{ssh.UnknownChannelType, "unknown channel type"},
+	} {
+		in := &ssh.OpenChannelError{Reason: tc.reason, Message: tc.message}
+		got := UnwrapChannelError(fmt.Errorf("ssh: %w", in)).Error()
+		if tc.reason == ssh.ConnectionFailed {
+			if got != tc.message {
+				t.Errorf("connect failed: got %q, want the dial error %q", got, tc.message)
+			}
+			continue
+		}
+		if !strings.Contains(got, "ssh:") || !strings.Contains(got, tc.message) {
+			t.Errorf("reason %v was rewritten: %q", tc.reason, got)
+		}
+	}
+	// AN ERROR THAT IS NOT A CHANNEL REJECTION IS UNTOUCHED, and an empty message still
+	// says something rather than rendering as nothing.
+	plain := errors.New("i/o timeout")
+	if UnwrapChannelError(plain) != plain {
+		t.Errorf("an ordinary error was rewritten: %v", UnwrapChannelError(plain))
+	}
+	if got := UnwrapChannelError(&ssh.OpenChannelError{Reason: ssh.ConnectionFailed}).Error(); got == "" {
+		t.Error("an empty rejection message rendered as an empty error")
 	}
 }

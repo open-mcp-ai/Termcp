@@ -91,16 +91,6 @@ func splitToolCallAt(stmt directive.Statement, payload, shape string) (string, m
 	}
 	args := map[string]any{}
 	if rest != "" {
-		// THE SAME RULE AS A FRAME: tool arguments are DATA, and a `$` inside them is not
-		// spliced — the payload is sent as written. Refused here as well so the two shapes
-		// a caller can write (a frame, and a tool's arguments) answer the same way when a
-		// reference is mixed into them; the object form carries the same bytes untouched.
-		if ref := firstSpliceShape(rest); ref != "" {
-			return "", nil, ptrSlot(badRequest(stmt, "the arguments have "+ref+" spliced into them, and they "+
-				"are sent to the peer as written: nothing is substituted here. Pass them as data instead — "+
-				"cmd call <peer> with args:[{…}] — which also removes the quoting problem the splice was "+
-				"trying to solve."))
-		}
 		// UseNumber for the same reason the frame path does (see parseJRPCFrame): these
 		// arguments are forwarded to the peer, and a float64 round-trip rewrites an
 		// 18-digit id into a different number. See also the `args`/`vars` route, which is
@@ -355,8 +345,10 @@ func renderToolTable(stmt directive.Statement, tools []toolEntry, addr, ref, too
 		for _, t := range tools {
 			names = append(names, t.Name)
 		}
+		// TOOL_NOT_FOUND names the collection: the peer's tool table (dogfood round 12,
+		// wrong 4).
 		return envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "not_found",
+			"Path": stmt.Path, "Error-Code": CodeToolNotFound,
 		}, Body: "no tool named " + tool + " on " + addr + ". It lists: " + strings.Join(names, ", ")}
 	}
 

@@ -118,6 +118,27 @@ place — a git pull changes the file and not the template — needs apply ext <
 the new code can run. Nothing else would notice, which is why the comparison behind that
 verb covers the files beside config.toml and not only the document.`,
 
+	// A CHANNEL IS THE ONE NODE WHOSE VERBS CANNOT BE DERIVED: three of them spell the
+	// target as the pair <session> <index>, so no usage line puts the word "channel" in
+	// front of them, and `help channel` sent a reader off without `read`, `reader` or
+	// `close` (dogfood round 8 §5). The handle and the pair are the same address, and
+	// EVERY verb folds the pair — not three (dogfood round 10 §3/§10).
+	"channel": `A CHANNEL IS ONE SHELL INSIDE A SESSION, and it has TWO spellings: the handle
+<session>:<index> (a1f3:1) and the PAIR of words <session> <index> (a1f3 1). The pair is
+folded into the handle before any verb reads it, and EVERY verb that takes a channel
+accepts both — read, reader, close, run, input, key, resize and span alike:
+
+  read <session> <index> […]      the bytes it produced; read <channel> … is the same call
+  reader <session> <index>        the readers on it (reader <channel> …), --drop <id> drops one
+  close <session> [<index>]       the channel alone; the session stays
+
+run <session> <index> $1, input <session> <index> $1, key <session> <index> enter,
+resize <session> <index> <rows> <cols> and span <session> <index> all fold the pair too,
+and so do get <session> <index> and call <session> <index> $FRAME. ls <session> <index> folds
+too and then refuses the handle it folded to (help ls).
+
+connect makes a session, open adds a channel to it, and every I/O verb in this page names
+the channel, not the session.`,
 	"alias": `An alias is a SAVED WORD FOR A DIRECTIVE LINE: ` + "`create alias ll 'ls a1f3'`" + `
 writes it under <data-dir>/aliases/, it survives a restart, and it expands at parse time —
 the reply's Path shows the line that actually ran. One dollar is the caller's ($1/$NAME),
@@ -307,7 +328,7 @@ var ops = []Op{
 	// it cannot change which object the statement acts on — unlike a kind, a flag name or
 	// a channel index, which is what this boundary exists for.
 	{Name: "key", Core: true, Kind: KindFlags, Target: true, MinArgs: 1, DataArgs: 1, Flags: []string{"repeat:number"}, TargetKind: TargetChain,
-		Usage: "key <channel> <key> [--repeat N]", Detail: keyDetail},
+		Usage: "key <channel> <key|$NAME> [--repeat N]", Detail: keyDetail},
 	{Name: "resize", Kind: KindFlags, Target: true, MinArgs: 2, MaxArgs: 2, DataArgs: 2, TargetKind: TargetChain,
 		Usage: "resize <channel> <rows> <cols>", Detail: resizeDetail},
 	{Name: "span", Kind: KindFlags, Target: true, TargetKind: TargetChain,
@@ -530,7 +551,12 @@ N times, which is how a list is walked (down --repeat 3) without three round tri
 
 Ctrl+C is how a stuck program is interrupted. Closing the channel is the other way,
 and it loses the output already buffered, so prefer the key when the process is the
-thing that needs to stop.`
+thing that needs to stop.
+
+The channel may also be spelled as the pair <session> <index> (key a1f3 1 enter) —
+see help channel. The key may be a reference like any other word: key a1f3:1 $NAME with
+vars:{"NAME":"enter"} sends enter. With no table in use the word is taken literally, so a $FOO nobody filled is
+refused as an unknown key rather than sent as those five characters.`
 
 // spanDetail decodes the one-letter statuses, which are terse by design (they are
 // written to log.jsonl for every status change) and unreadable without this.
@@ -563,6 +589,9 @@ only handle you will get, so keep it.`
 const spanDetail = `Session output index: one line per span, tab-separated, in this order:
 
   status <TAB> time <TAB> byte range <TAB> line range <TAB> @line start
+
+The channel may also be spelled as the pair <session> <index> (span a1f3 1) — see
+help channel.
 
 e.g. o 1797961699454 0-546 L1-26 @0 — status first, then the time in epoch
 milliseconds. A window can then be read by position instead of by streaming.
@@ -677,7 +706,7 @@ walked. Omit a flag for its default. Whatever the sizes
 withheld is COUNTED in the reply, because "nothing is there" and "you are not being
 shown" have to read differently.
 
-SEARCHING A TREE IS THE SAME CALL (#357). --grep searches FILE CONTENTS and --name
+SEARCHING A TREE IS THE SAME CALL. --grep searches FILE CONTENTS and --name
 searches FILE NAMES, on one file or on a directory:
 
   read a1f3 file /srv/app --grep 'ERROR|FATAL'          every match, path:line:text
@@ -765,8 +794,8 @@ you something (a folded window advances nothing).
 A CLOSED CHANNEL IS A CURSOR TOO: it keeps the same default reader a live one does, so
 the first plain ` + "`read`" + ` after it exited hands back what the cursor had not seen (usually
 the whole history) and the SECOND plain ` + "`read`" + ` of an unchanged channel answers 204 —
-which is not "it is gone", it is "nothing new since the read you already had" (round 33
-read the 204 as silence because the page used to promise the same bytes every time).
+which is not "it is gone", it is "nothing new since the read you already had" — the same
+bytes are not repeated, only what arrived after the cursor.
 --offset 0 is the full replay every time, and --tail N is always a tail.
 
 A PIPELINE IS A COPY, AND THE COPY IS THE ONE PIPELINE THAT MOVES BYTES HERE.
@@ -776,8 +805,9 @@ A PIPELINE IS A COPY, AND THE COPY IS THE ONE PIPELINE THAT MOVES BYTES HERE.
 A HOST CAN BE THE TARGET WITHOUT A SESSION. 'read use:<host> file <path>' (or
 'read <host> file <path>' for a saved profile) uses the pooled SSH transport and
 returns the bytes directly; you open no session of your own and leave no archive tile.
-(The pool keeps ONE session per host for these calls — it appears in 'ls' as
-the host in column 3 and is reaped when idle, 'help use'.) Use
+A file call leaves no session record of its own: the pool keeps ONE session per host
+for ` + "`run use:<host> $1`" + ` (that one creates it, and it stays until you close it —
+'help use')). Use
 'connect <host>' first only when you need a channel, a terminal, or the file URLs
 that belong to a session.
 
@@ -852,7 +882,7 @@ windows-1252, utf-16 (utf-16le / utf-16be).
 UTF-16 IS NOT A CORNER CASE ON WINDOWS: PowerShell 5.1 redirects with it (a BOM and
 UTF-16LE) unless told otherwise, so a log produced by the redirection this tool
 recommends comes back as a BOM followed by every ASCII byte and a zero — mode: text,
-and unreadable (issue #177). utf-16 reads the BOM to decide the byte order, which is
+and unreadable. utf-16 reads the BOM to decide the byte order, which is
 the form to prefer: the caller usually cannot see how the file was written, and the
 file says.
 The read names it for the caller too — a window of UTF-16 bytes that is not valid
@@ -1111,8 +1141,8 @@ guard and --force changes nothing.
 A reply that ends mid-output is not a lost command: the bytes are still in the
 stream. THIS REPLY ADVANCES THE READ CURSOR to the end of what it showed: read has
 its own cursor, so a plain 'read <channel>' after it continues after the window
-rather than replaying it (help read --all); the rest of the output is read by position, at the offset
-Content-Range ends on, and the whole window again from Input-At. An empty reply
+rather than replaying it (help read --all); the rest of the output is read by position, at
+end+1 of the Content-Range, and the whole window again from Input-At. An empty reply
 means nothing arrived inside the window at all.
 
 Content-Range on this reply numbers the CHANNEL's stream, not the reply: bytes
@@ -1123,7 +1153,8 @@ across reads and tells you whether you are behind.
 Input-At IS WHERE THIS COMMAND'S OUTPUT BEGINS, and it is the one number that makes
 the sample usable on its own:
 
-  run a1f3:1 $1 make       -> 200, Input-At: 4096, Content-Range: bytes 4096-5231/5231
+  run a1f3:1 $1            -> 200, Input-At: 4096, Content-Range: bytes 4096-5231/5231
+                               (args: ["make"] — the payload is ONE reference)
   read a1f3:1 --offset 4096    the same bytes back, and then it follows the stream
 
 It is present even when the reply is empty, which is the case that needs it most: a
@@ -1159,18 +1190,22 @@ connection and answers with its output:
 
 The transport comes from the pool, so a host whose session you closed a moment ago
 answers without a new handshake, and the record it leaves is SMALLER, not absent:
-ONE internal session per host holds these commands as channels, and it is reaped when
-it goes idle. That session DOES appear in ls — its 3rd column is the host it was pooled
-for, and get prints its name as "name: use:<host>" — and with every channel folded away
-it carries the note ` + "`(no live channel; `open` still works)`" + `. The reply's Channel header
+ONE internal session per host holds these commands as channels, and it stays until you
+close it or the instance restarts — nothing reaps it while it sits idle. WHILE THAT
+SESSION RUNS, ls prints its row: its 3rd column is the host it was pooled for, get
+prints its name as "name: use:<host>", and with every channel folded away the row
+carries the note ` + "`(no live channel; `open` still works)`" + `. Once the container
+itself has exited, plain ls folds the row away and ls --all prints its channels
+as ` + "`<id>:<n>  exited  pipe  ...`" + ` rows instead (column 3 there is the mode, and no
+row carries the note) — get still prints the name (dogfood round 13). The reply's Channel header
 names the channel this command owns, so 'read <that channel>' still returns its output
 while the session lives. What you do not
-get is a handle of your own that outlives that reap.
-Callers address it as use:<host>: 'ls use:<host>' lists that one session's channels,
-'get use:<host>' reads its record. 'ls <host>' without the prefix is about the sessions
-opened on that profile, and the pool's session is not one of them — and when several
-sessions carry that word the call is the 400 that names their ids, so 'ls use:<host>' is
-the one spelling that always reaches the pool.
+get is a handle of your own: the container is the pool's, shared with every caller.
+Callers address it as use:<host>: 'ls use:<host>' lists that session's channels and
+'get use:<host>' reads its record — the live container, or the retained records
+after it exited (several of those is the 400 that names their ids).
+'ls <host>' without the prefix is about the sessions
+opened on that profile — the pool's session is not one of them.
 That is the point: connect + run + close is three calls and leaves a session you have
 to remember to close, and most of what a caller runs is one line whose only product is
 its output.
@@ -1246,9 +1281,10 @@ shell's own ; goes inside the value:
   cmd: "run h:1 $1; run h:1 $2; ps"   args: ["make build", "make test"]
 
 THE STATEMENT'S OWN PUNCTUATION STILL WORKS, because it is termcp's and it ends
-the statement rather than the line:
+the statement rather than the line. The & is termcp's too: it ends the statement and
+runs it concurrently, and it reaches neither the payload nor the value:
 
-  run h:1 $1 &                       run this concurrently
+  run h:1 $1 &                       run this concurrently, payload untouched
   run h:1 $1 ; ls host               this directive, then another
   run h:1 $1 && run h:1 $2           two directives with a condition between
   run h:1 $1 | write h:2 file /p     REFUSED: a payload verb owns the rest of the line,
@@ -1267,8 +1303,8 @@ secrets records the names alone.
 
 EVERY VALUE YOU PASS HAS TO BE NAMED SOMEWHERE IN cmd, and this is checked before
 anything runs. A value nothing references is refused rather than dropped: the
-other direction is an error too (a $NAME with no value is "vars does not
-define $X"), and a table that is wrong by one entry is invisible if the extra
+other direction is an error too (a $NAME with no value is "no named table defines
+$X"), and a table that is wrong by one entry is invisible if the extra
 value simply never arrives. The cost is that a table shared across several calls
 has to be trimmed per call — the cheaper mistake, since a refused call says which
 value it never found a use for and nothing has run yet.
@@ -1387,8 +1423,8 @@ reaches that page without the caller pasting an opaque id into the JSON. With on
 connection open the number may be left out; with two it may not, because guessing
 would drive the wrong browser while the reply said it worked.
 
-TO CONNECT TO A HOST, use connect — AND open <host> DOES IT TOO, WHICH THE WORDING HERE
-USED TO DENY (round 35). open's target is resolved the same way connect's is: a live
+TO CONNECT TO A HOST, use connect — AND open <host> DOES IT TOO. open's target is
+resolved the same way connect's is: a live
 session is reused (a channel added to it), and a name that is not one is resolved as a
 saved host profile and a NEW session is dialled for it — the ` + "`open internal --argv`" + ` and
 ` + "`open mybox cdp http://…`" + ` examples in this page are that case. connect is the word when you
@@ -1471,8 +1507,8 @@ const connectDetail = `Start a session: one SSH link to a host.
 TWO WAYS IN, AND THE CHOICE CHANGES WHAT YOU GET. ` + "`connect`" + ` is the live link: a channel
 to type into now, read now, and read again later. When the job is ONE non-interactive
 command, ` + "`run use:<host> $1`" + ` answers with its output and exit code in a single call and
-leaves you no session to look after (the pooled one it used is not yours and is reaped
-when idle) — use it when the command line is the whole job, and connect when the job is
+leaves you no session to look after (the pooled one it used is not yours and stays
+until it is closed) — use it when the command line is the whole job, and connect when the job is
 interactive, long, or worth reading twice.
 
 EVERY CALL IS A NEW LINK. There is no "reuse if one is running" rule, because that
@@ -1535,7 +1571,10 @@ answer, so the toast must go out. There is no channel yet but there IS an id, an
 pair points ` + "`--on`" + ` at that id. The reply carries both halves — the 202 first, then
 what the notify did (` + "`help notify`" + `).
 
-The host must already be configured: ls host lists them, create host adds one.`
+The host must already be configured: ls host lists them, create host adds one — except
+` + "`internal`" + `, which is built in and needs no profile. It is refused only on an instance
+started with --no-internal (that is a daemon flag, not a connect flag): the answer is
+then 409 with "the internal profile is disabled on this instance".`
 
 const lsDetail = `List a node of the resource tree.
 
@@ -1551,7 +1590,9 @@ const lsDetail = `List a node of the resource tree.
 
 THE NOUN IS PART OF THE ADDRESS, not a separate flag: what hangs off a session is
 addressed <session> <kind> <key>. Omitting the kind means channels, whose key is the
-index — so a1f3:1 and a1f3 1 are the same node.
+index — so a1f3:1 and a1f3 1 are the same node, and BOTH ARE REFUSED HERE: ls a1f3:1
+answers "ls a1f3 lists every channel; for one of them use get a1f3:1" — a listing names
+a COLLECTION, and one channel is get, not ls.
 
 --json AND --tools BELONG TO 'ls ext' ALONE: the flat flag table cannot say so, because
 a flag is declared for the verb and not for one of its nodes. Any other listing
@@ -1581,7 +1622,11 @@ is no header line, so read them from the shape:
                 help ext names (available/idle/probing/unavailable/disabled) and the
                 address is the handle it names
 A session row can carry a FIFTH field, a note: ` + "`(no live channel; `open` still works)`" + `
-is what a pooled ` + "`use:<host>`" + ` container shows once its commands have exited.
+is what a pooled ` + "`use:<host>`" + ` container shows in a plain ls while the container
+itself still runs and its channels are all folded away. A container that has exited
+prints as its CHANNEL row in ` + "`ls --all`" + ` (` + "`<id>:<n>  exited  pipe  ...`" + `) — no
+session row is printed for it, so the note is not there either; ` + "`get use:<host>`" + `
+names the record in both states.
 A dash is a fact rather than a blank: it means there is nothing of that kind to report.
 On ` + "`ls ext`" + ` an extension that is not mounted has no address, so its column is a dash
 and its next call is ` + "`open ext <name>`" + ` — the row that does carry an address is the one
@@ -1658,7 +1703,7 @@ difference between a table that is stored and one that is working. 'get ext <nam
 is that extension's whole reference instead of its summary, which is the one thing --all
 does on this verb: it belongs to 'get ext', and no other node widens.
 
---op sha256 HASHES THE BYTES ON THE HOST (#357): get <session> file <path> --op
+--op sha256 HASHES THE BYTES ON THE HOST: get <session> file <path> --op
 sha256 [--offset N] [--length N] answers with the digest, the byte count it covered
 and the path, streamed rather than read into memory — the question "is the file over
 there the file I have" answered in one call instead of by comparing lengths, which is
@@ -1737,11 +1782,14 @@ ordinary channel (a command's output) there are none of these words at all: a by
 has no tool table and no prompts, and the reply is the ordinary channel description.
 
 A HOST CAN BE THE TARGET, with 'get use:<host> file <path>' (or the bare profile
-name, in this file form ONLY — 'get internal' alone is a session lookup and can be the
-400 that names the sessions called internal). That reads the path's metadata over the host's pooled transport; the stat reply
+name, in this file form ONLY). That reads the path's metadata over the host's pooled transport; the stat reply
 carries "use_host: true" and no session or upload/download address, because those
 URLs are routes into a session that a one-shot call does not create. Use
 'read use:<host> file <path>' when you want the bytes.
+
+A NAME THAT IS A SAVED PROFILE BUT NO SESSION answers 404 session_not_found with a
+hint to ` + "`get host <name>`" + `; ` + "`ls <name>`" + ` is the call that answers the 400
+naming the sessions opened on that profile (when several are).
 
 WHY THE PROTOCOL IS ASKED FOR rather than remembered: a hardcoded method table is a
 second truth, and it drifts silently the moment the browser updates — a caller fills
@@ -1765,7 +1813,8 @@ failing. A receipt stays answerable for ten minutes after the transfer ends.`
 // page was measurable — `help resize` answered 64 bytes, the usage line alone.
 const resizeDetail = `Tell a pty how big it is. Rows and columns, not pixels.
 
-  resize a1f3:1 40 120
+  resize a1f3:1 40 120        the pair spelling is the same call: resize a1f3 1 40 120
+                             (help channel)
 
 A terminal that never hears its size assumes 80x24, and a full-screen program draws inside
 that assumption: a TUI comes back wrapped at 80 columns while the caller's window is wider,
@@ -1820,8 +1869,12 @@ STANDARD USAGE:
                                           "params":{"expression":"document.title"}}}
     {"cmd":"call internal cdp:1 $F", "vars":{"F":{"method":"Page.navigate"}}}  named
   The first two need NO reference at all: when a call writes no $, the table IS the
-  frame — key for key, so the person-side call is exactly the arguments a client would
-  send. Name it with $F when one table serves several calls. Anything else (a verb that
+  frame, and ONE of two spellings carries it — one object in args is the frame itself
+  (args:[{…}], the mcp tool-args form), or the named entries (args as an object, vars)
+  merge into the frame key for key. The two do not combine: an args array
+  holding one object is the whole frame, so any name beside it has nowhere to go and
+  is refused as unreferenced. So the person-side call is exactly the
+  arguments a client would send. Name it with $F when one table serves several calls. Anything else (a verb that
   is not a call) still refuses an unreferenced value, because there it really would be
   dropped. A string is sent verbatim; every other JSON value as its compact JSON.
 
@@ -2005,7 +2058,7 @@ to make a running extension read it again. edit ext <name> --old-text does both.
 A RELATIVE path is resolved by the server against its own working directory, not yours,
 and there is no way to ask the wire for the caller's cwd: name the absolute path.
 
---verify MAKES THE FAR SIDE ANSWER (#357). The receipt already carries the sha256 of
+--verify MAKES THE FAR SIDE ANSWER. The receipt already carries the sha256 of
 the bytes that were sent; --verify reads them back and compares, so "the copy arrived
 intact" stops being an assumption. The comparison covers the range that was written, so
 a --offset write verifies its own block rather than the whole file, and the hash is
@@ -2686,16 +2739,37 @@ http://localhost:8080 opened through prod-box is prod-box's own loopback: a serv
 running there needs no tunnel and no published port. The same URL on two sessions
 reaches two different servers, and neither is the machine you are typing on.
 
+A PORT WITH NOTHING ON IT IS THE COMMON FAILURE, and it is reported as that: the
+reply carries 500 connection_failed with the URL and the far end's own dial error
+(dial tcp 127.0.0.1:18806: connect: connection refused), so the port or process
+in the URL is what to check. It speaks about ssh only when the reason really is ssh
+(forwarding refused on that host).
+
 MOUNTING AN MCP PEER:
   open <session> mcp http://host:port/mcp      mount an HTTP SSE endpoint
   open <session> mcp ws://host:port/mcp        mount a WebSocket endpoint
-  open <session> --argv my-mcp-server        run a stdio MCP server
+
+A STDIO SERVER IS NOT MOUNTED THIS WAY — open <session> --argv my-mcp-server starts a
+PLAIN CHANNEL, so it carries raw frames only (no handshake, no tool table, no tool NAME
+form: read further down). An extension that declares an MCP server in its document is
+the one exception, and its channel answers get <channel> tools and call <channel> <tool>
+because the declaration says so.
 
 CALLING TOOLS (preferred):
   get  <session> mcp:<n> tools                 list tools offered by this peer
   get  <session> mcp:<n> tools <tool>          inspect parameters for one tool
   call <session> mcp:<n> <tool>                invoke tool, arguments in args:[{…}]
   call <session> mcp:<n> --json <tool>         the same, keeping the raw JSON reply
+
+A CALL THAT WRITES NO $ AT ALL — over any door, mcp | cdp | jrpc | a channel — takes the
+table AS the frame, in ONE of two spellings: one object in args is the frame itself
+(args:[{…}]), or the named entries (args as an object, vars) merge into the frame key
+for key. They do not combine — an args array holding one object IS the frame, so a name
+beside it has nowhere to go and is refused as unreferenced. So 'call internal cdp:1' with
+vars:{"method":"Runtime.evaluate"} needs no $NAME at all; name it ($F) when one table
+serves several calls. On mcp:<n> the tool NAME is a positional word and the frame rides in
+args:[{…}] — the one-object form — or out of vars the same way: the tool name is not a
+reference, so neither table is consumed by it.
 
 WHERE A FLAG SITS: after the target, before the payload. 'call <peer> --json <tool>'
 is legal; 'call <peer> <tool> --json' is refused with "flags come before the payload,

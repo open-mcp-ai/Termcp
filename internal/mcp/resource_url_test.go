@@ -343,8 +343,11 @@ func TestRequireShellArchivedLocator(t *testing.T) {
 			t.Fatalf("%s: expected an error for a closed session", id)
 		}
 		code, got := decodeToolError(t, bad)
-		if code != CodeSessionNotFound {
-			t.Errorf("%s: error_code = %q, want %q", id, code, CodeSessionNotFound)
+		// 409 AND NOT 404 (dogfood round 12, wrong 3): the session is still held, listed
+		// and readable, so "there is no such object" is the one thing that is untrue —
+		// every other door (get … file, the Web UI, requireRunningSession) answers 409.
+		if code != CodeSessionNotRunning {
+			t.Errorf("%s: error_code = %q, want %q", id, code, CodeSessionNotRunning)
 		}
 		if !strings.Contains(got, "closed") || !strings.Contains(got, "read") {
 			t.Errorf("%s: error should mention closed + the read directive, got %q", id, got)

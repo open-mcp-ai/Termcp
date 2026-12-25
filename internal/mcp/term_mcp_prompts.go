@@ -15,9 +15,9 @@ package mcp
 // exactly what prompts/get is.
 //
 // ARGUMENTS RIDE IN THE SAME POSITION A TOOL'S DO. `get <addr> prompts greet {"name":"x"}`
-// splits the third word off the payload and decodes it as one object, with the same
-// refusal a tool's arguments get when a `$` is spliced into them: they are sent to the
-// peer as written, so nothing here is substituted.
+// splits the third word off the payload and decodes it as one object, by the same
+// splitToolCallAt a tool call uses: the arguments are DATA, sent to the peer as written,
+// and nothing in them is substituted (a `$NAME` inside them is a literal).
 
 import (
 	"context"

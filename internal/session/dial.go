@@ -210,11 +210,14 @@ func buildChainClient(ctx context.Context, r *RemoteSSH, auth sshclient.Keyboard
 	if err != nil {
 		return nil, nil, err
 	}
+	// THE BASTION'S REFUSAL IS THE TARGET'S DIAL FAILURE. Behind a jump host this comes
+	// back as x/crypto/ssh's unclear channel-rejection sentence; see
+	// sshclient.UnwrapChannelError (issue #410).
 	conn, err := bastion.Dial("tcp", addr)
 	if err != nil {
 		bastion.Close()
 		sshclient.DrainClosers(subClosers)
-		return nil, nil, fmt.Errorf("bastion dial %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("bastion dial %s: %w", addr, sshclient.UnwrapChannelError(err))
 	}
 	client, err := sshclient.Handshake(ctx, conn, addr, cfg)
 	if err != nil {

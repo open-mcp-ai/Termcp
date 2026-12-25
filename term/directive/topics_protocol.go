@@ -46,19 +46,24 @@ CODES
                       carries no Error-Code either, exactly like a live silent success)
          Still-Running: true (no Status)
                       the window ended while it was still going
-       So Error-Code is what marks a FAILURE; its absence on a 204 with Exit-Code 0 is the
-       silent success, which is why the exit status is a fact about the slot either way.
-       Read Status and Exit-Code whenever you need to know which of these it is.
+       So Error-Code marks a FAILURE, and its absence on a 204 with Exit-Code 0 is the
+       silent success: read Status and Exit-Code to tell which of these it is.
   206  PARTIAL: Content-Range says which bytes or lines this slot carries, and the rest
        is still in the log — it was not dropped, and you fetch it BY POSITION
-       (--cursor at the range's end, or the offset the Content-Range ends on): a
-       window that was SHOWN also moves the default read cursor to its end, so a
-       plain read continues after it (help read --all). A GENERATED reply (a help
-       page, a listing, a tool table) is the exception: it is assembled on demand and has
-       no log behind it, so the advice to raise the window travels in the Truncated header
-       — re-issue with a bigger bytes_limit/lines_limit. Its Content-Range carries the
-       'bytes */N' form, which says only how big the whole reply was: N is the whole size,
-       nothing is parked for you, and that is also what a zero-byte window answers (204).
+       (--cursor at end+1 of the range, the byte its last one is followed by): a
+       window that was SHOWN also moves the default read cursor to its end, so a plain
+       read continues after it (help read --all). A GENERATED reply (a help page, a
+       listing, a tool table) is the exception: it is assembled on demand and has no log
+       behind it, so the advice to raise the window travels in the Truncated header —
+       re-issue with a bigger bytes_limit/lines_limit. Its Content-Range carries the
+       'bytes */N' form, which says only how big the whole reply was: N is the whole
+       size, nothing is parked, and a zero-byte window answers the same form (204).
+  208  NOT RUN — a && or || branch the chain skipped still answers as its own slot
+       (Error-Code: short_circuited): slots are addressed by position, so a cmd whose
+       second statement did not run must not come back one slot shorter. && runs the
+       next statement while every slot of the last was below 300, || while one was not.
+       A semicolon or a newline starts a fresh chain and never skips. A SKIPPED BRANCH
+       IS NOT A FAILURE SLOT: it carries no Idempotent header.
   400  a statement was refused. WHICH ONE MATTERS, and the reply says: a PARSE error
        (an unknown verb, a flag that verb does not have) refuses the whole cmd before
        anything runs, so the slot is the only one; a statement that parsed and was
@@ -67,13 +72,13 @@ CODES
        kinds carry Error-Code: invalid_argument — a flag the parser does not know and a
        word the verb would not act on share the one code, so read the body to tell them
        apart. An UNKNOWN VERB is the third kind: Error-Code: unknown_directive (help
-       names the same absence the same way, Hint says the closest match).
-  401  the REQUEST was not authenticated — this instance was started with --auth-token
-       or --auth-hash, and this is
-       the transport speaking, not a directive. Resend with the credential the operator
-       gave you (Authorization: Bearer, or Basic with the token as password). A separate
-       session can also answer 401 for a missing encrypt header: that one is about
-       writing a sealed profile, and the header it names is the fix.
+       names the same absence the same way; a Hint names the closest verb when one is
+       that close, and stays silent otherwise).
+  401  the REQUEST was not authenticated — start this instance with --auth-token or
+       --auth-hash. Resend with the credential the operator gave you (Authorization:
+       Bearer, or Basic with the token as password). A session can also answer 401 for a
+       missing encrypt header: that one is about writing a sealed profile, and the
+       header it names is the fix.
   403  a capability or a human valve said no.
   404  the object named does not exist; which collection was searched is in Error-Code.
   409  the object exists in the wrong state (already closing, sealed, busy). The
@@ -88,27 +93,23 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
                          arriving (200), or none had arrived yet (204). read again; do not
                          re-run, the command is still executing.
   Waited / Input-At      how long this window looked, and where its bytes start.
-  Completion             a named fact about the end of the line. ONLY PRESENT WHEN
-                         THERE IS EVIDENCE TO NAME, and the value is the evidence:
-                         matched (your --until pattern was seen), exit (the end was
-                         observed WITH A STATUS - a shell's OSC 133 report on a pty, or
-                         a one-shot's process exit), quiet (a read that ended on the
-                         quiet window). A pty has no exit signal of its own, so a pty
-                         run WITHOUT shell integration and WITHOUT --until never
-                         produces it; with a shell that emits OSC 133 the report is
-                         read whether or not you asked (help run). A ONE-SHOT puts its
-                         end in Status / Exit-Code, and adds Completion: exit ONLY when
-                         you passed --until and it did not match but the exit code was
-                         seen (help run) — a plain one-shot run has NO Completion header,
-                         and its end is the Status line. Its ABSENCE says the state
-                         is unknown, not that the command is running: the run page
-                         says what to do about that.
+  Completion             a named fact about the end of the line, present ONLY WHEN
+                         there is evidence to name: matched (your --until pattern was
+                         seen), exit (observed WITH A STATUS — a shell's OSC 133 report
+                         on a pty, or a one-shot's process exit), quiet (a read that
+                         ended on the quiet window). A pty has no exit signal, so a pty
+                         run without shell integration and without --until never has
+                         one; a shell that emits OSC 133 reports whether or not you
+                         asked (help run). A ONE-SHOT's end is its Status line, and it
+                         adds Completion: exit ONLY when --until did not match but the
+                         exit code was seen. Its ABSENCE says the state is UNKNOWN.
   Status / Exit-Code     how a channel ended (exited, error) and its code. A pty has no
-                         exit signal, so a reply from one carries no Exit-Code, and its
-                         absence is not a claim that the command succeeded.
-  Expanded               what a dry_run call WOULD have sent, after variables and redirects
-                         were resolved: the reply that proves the line was read before it
-                         was refused.
+                         exit signal, so a reply from one carries no Exit-Code — absence
+                         is not a claim that the command succeeded.
+  Expanded               what a dry_run call WOULD have sent, after variables and
+                         redirects were resolved: the reply that proves the line was
+                         read. Present only where dry_run ACCEPTED the statement
+                         (Verdict: valid-syntax); a refusal shows no payload.
   Content-Range          bytes a-b/N of this slot, or */N for a generated reply and a
                          zero-byte window: N is the whole size, nothing is parked.
   Truncated / Folded /   the window or a limit cut the body; the reply says by how much
@@ -121,11 +122,20 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
                          may have acted before the failure. Read state before retrying.
                          It rides EVERY failure slot, a read's 404 included — there it is
                          about retrying safely, not a claim that something changed.
-  Hint                   why this reply looks the way it does (cancel, deadline, alt screen).
+  Hint                   why this reply looks the way it does: cancel, deadline, alt
+                         screen, the closest verb on an unknown_directive, or the flags a
+                         verb does take on a flag it does not.
   Verdict                dry_run's answer: valid-syntax or invalid.
+  Target                 a dry_run answer to WHERE, and only there: the address the
+                         statement acts on, with the pair folded into the handle —
+                         a1f3 1 and a1f3:1 both answer Target: a1f3:1. Present
+                         whether or not it differs from what was written. No refusal
+                         and no real reply carries it; Path names the statement there.
   Warning                an inference, not a rule: the line was sent and this is the doubt.
   Matches / Until        a --grep count, and which completion marker ended the wait.
-  Batch                  which address a slot belongs to in a multi-target reply.
+  Batch / Count          Batch says which address a slot belongs to in a multi-target
+                         reply; Count how many objects an answer covered (rm --dead
+                         --dry-run counts what it would erase).
 
 HEADERS ON EVERY REPLY OR EVERY REFUSAL
   Path                   the statement this slot belongs to, as EXPANDED (an alias or a
@@ -134,15 +144,18 @@ HEADERS ON EVERY REPLY OR EVERY REFUSAL
                          cmd the shell parser will not read — has no statement to name
                          and carries none.
   Dry-Run: true          the call was validated and not executed (Verdict: valid-syntax
-                         or invalid, Usage/Example beside it on a refusal).
-  Target                 the object the call resolved to, when it differs from what was
-                         written.
+                         or invalid; Usage/Example only where the refusal carries them,
+                         and a refusal the HANDLER makes only a real call answers —
+                         help dry_run).
   Usage / Example        on a refusal the PARSER raised: the shape, and the shape already
                          filled in. EITHER CAN BE ABSENT, and the absence is the honest
                          answer: a refusal about the ` + "`file`" + ` form carries no Example, because
                          the verb's example is a channel read (a different statement to
                          reconcile), and a refusal a verb makes about a word it did parse
-                         (` + "`help --errors`" + ` with no page) carries neither.
+                         (` + "`help --errors`" + ` with no page) carries neither. A verb's OWN
+                         refusal in its own slot (help ls host --json) appends its Example:
+                         as the LAST LINE OF THE BODY instead — a header pair is the
+                         parser's mark that the whole cmd is the one slot.
   Trimmed / Sampled /    what a window dropped, and how the remainder was sampled.
   Folded / Omitted
 

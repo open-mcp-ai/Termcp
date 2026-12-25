@@ -165,8 +165,11 @@ func (s *Server) peerConn(ctx context.Context, stmt directive.Statement, session
 		}
 		hint += " An extension that was closed and opened again comes back under a NEW number " +
 			"(`close ext <name>`, then `open ext <name>`, then copy the address it answers with)."
+		// PEER_NOT_FOUND, NOT NOT_FOUND (dogfood round 12, wrong 4): the page promises the
+		// collection searched is in Error-Code, and a bare not_found names none — the
+		// caller branching on it cannot tell a missing connection from a missing task.
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "not_found",
+			"Path": stmt.Path, "Error-Code": CodePeerNotFound,
 			"Hint": hint,
 		}, Body: body}
 		return nil, &slot
@@ -185,7 +188,7 @@ func (s *Server) peerConn(ctx context.Context, stmt directive.Statement, session
 		return found, nil
 	case 0:
 		slot := envelope.Slot{Code: 404, Headers: map[string]string{
-			"Path": stmt.Path, "Error-Code": "not_found",
+			"Path": stmt.Path, "Error-Code": CodePeerNotFound,
 			"Hint": "`ls ext` prints the address of an installed extension, and `open ext <name>` starts one",
 		}, Body: "this session has no " + kind + " connection, so `" + kind + "` names nothing. " +
 			"Open one first: `open <session> " + kind + " <url>` (a browser's devtools endpoint is http://host:port)."}

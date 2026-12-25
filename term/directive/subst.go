@@ -186,6 +186,19 @@ func anyValueRegion(spans []span) bool {
 // spanRegion is spanAt with the third question the resolver asks: is this region a VALUE
 // the directive demanded, rather than text something reads?
 func spanRegion(spans []span, src string, start, end int) (mode SpanMode, raw bool, value bool) {
+	s, ok := spanContaining(spans, start, end)
+	if !ok {
+		return SpanMode(-1), false, false
+	}
+	mode, raw = s.admits(src, start, end)
+	return mode, raw, s.value
+}
+
+// spanContaining is the innermost span that holds [start,end), which is the one
+// spanRegion answers from and the one a refusal asks about to tell a misplaced flag
+// (`$1 --until done`, where the reference is the payload's first word) from a
+// reference that merely ends a word list (`notify price $1`).
+func spanContaining(spans []span, start, end int) (span, bool) {
 	best := -1
 	for i, s := range spans {
 		if start < s.start || end > s.end {
@@ -196,10 +209,9 @@ func spanRegion(spans []span, src string, start, end int) (mode SpanMode, raw bo
 		}
 	}
 	if best < 0 {
-		return SpanMode(-1), false, false
+		return span{}, false
 	}
-	mode, raw = spans[best].admits(src, start, end)
-	return mode, raw, spans[best].value
+	return spans[best], true
 }
 
 // occ is one parameter expansion found by scanSubstitutions.
@@ -310,7 +322,24 @@ func resolve(src string, sub Subst, spans []span, refs []ref) ([]occ, usage, err
 		return nil, usage{}, r.failed
 	}
 	if len(r.missing) > 0 {
-		return nil, usage{}, fmt.Errorf("vars does not define %s; pass it in the `vars` argument, or drop the $ so the shell expands it",
+		// NO "OR DROP THE $" HERE. This message only fires when the shell is NOT
+		// the expander — either `vars` is in use, or the `$` sits in a region no shell
+		// reads (`call h cdp:1 $F`) — so dropping the `$` does not hand it back to a
+		// shell, it just changes the line (dogfood round 7: a reader who followed the
+		// advice got `call h cdp:1` and no error).
+		// NO "NO SHELL EXPANDS A $" HERE ANY MORE (dogfood round 8 §3): with no table a
+		// `$` in a payload position is passed through to the shell, so the universal claim
+		// was only true of the two states THIS message fires in. It now says what is true
+		// of this reference: it is being read as a reference, and its value is missing.
+		// NO TABLE IS NAMED HERE (dogfood round 9 §1). The named table is ONE table
+		// under three spellings — vars, secrets, an object args — and this refusal
+		// cannot tell which one the caller filled, so naming `vars` was false for a
+		// caller whose table was `args`. The remedy names all three instead.
+		return nil, usage{}, fmt.Errorf("no named table defines %s: add it to the one you "+
+			"passed (`vars`, `secrets`, or `args` as an object). "+
+			"This $ IS a reference — a named table is in use, or the $ sits in a region no "+
+			"shell reads — so an undefined name is a missing value, not shell text. To send a "+
+			"literal $ to a shell, put the shell line in the value (`args`) instead",
 			"$"+strings.Join(r.missing, ", $"))
 	}
 	sort.Slice(r.occs, func(i, j int) bool { return r.occs[i].start < r.occs[j].start })
@@ -386,12 +415,51 @@ func (r *resolver) blind() {
 	}
 }
 
+// wordAt returns the whitespace-delimited word of src that holds [start,end).
+//
+// IT EXISTS SO A REFUSAL CAN QUOTE WHAT THE CALLER WROTE. `run h:1 $1a` was reported
+// as `1`, the name the scanner read out of the text — a token the caller never wrote at
+// all — and there was no way to see which characters were the problem.
+func (r *resolver) wordAt(start, end int) string {
+	s, e := start, end
+	for s > 0 && !isSpaceByte(r.src[s-1]) {
+		s--
+	}
+	for e < len(r.src) && !isSpaceByte(r.src[e]) {
+		e++
+	}
+	return r.src[s:e]
+}
+
 // one resolves a single reference, or explains why it cannot.
 func (r *resolver) one(start, end int, name string, positional bool) error {
 	mode, raw, valueRegion := spanRegion(r.spans, r.src, start, end)
 	// A shell region is one the parser read as a command line or a word list; everything
 	// else — a frame, a target, a flag value, a heredoc body — is bytes.
 	shell := mode == SpanCommandLine || mode == SpanWords
+
+	// IS THIS `$` A REFERENCE AT ALL? ITS OWN TABLE DECIDES (dogfood round 10 §2).
+	//
+	// The guide and `help args` state the rule per table: a `$` in cmd is a reference
+	// only while ITS table holds something — `$1` needs args, `$NAME` needs vars or
+	// secrets — and with that table empty the word passes through as typed. The code
+	// said the same thing, but only AFTER the shell-region refusal below, so
+	// `notify "build $5 done"` with `vars:{"A":"1"}` and NO args was told a variable
+	// cannot sit inside a payload: true of the scan, false of the request, and a caller
+	// who had read the rule could not see why it had failed.
+	//
+	// The gate reads the table that would hold this name, exactly as the two "return
+	// nil" paths below read it, plus the declared value region (#298), which is one
+	// reference whether or not a table is present.
+	if !valueRegion {
+		if positional {
+			if len(r.sub.Pos) == 0 {
+				return nil
+			}
+		} else if len(r.sub.Named) == 0 {
+			return nil
+		}
+	}
 
 	// DSL AND SHELL ARE NEVER MIXED.
 	//
@@ -407,10 +475,59 @@ func (r *resolver) one(start, end int, name string, positional bool) error {
 	// The distinction is the REGION, not the spelling — which is why this reads `mode`
 	// rather than testing the text for a `$`.
 	if mode == SpanCommandLine && !raw {
-		return fmt.Errorf("a variable cannot sit inside a shell line: %s is mixed with other shell text. "+
-			"termcp keeps DSL and shell apart — the whole shell command is a VALUE, so put it in the variable and "+
-			"leave the reference alone in cmd. Put run flags before the reference:\n"+
-			`  cmd: "run a1f3:1 --until done $1"   args: ["echo done"]`, name)
+		// THE WORD IS QUOTED, NOT THE BARE NAME (dogfood round 8 §9). `run h:1 $1a`
+		// answered "1 is mixed with other shell text" — naming a character the caller
+		// never wrote as a reference — and then offered a flag-order example that has
+		// nothing to do with a glued reference.
+		word := strings.Trim(r.wordAt(start, end), `"'`)
+		// `$10` IS NOT A GLUED REFERENCE (dogfood round 9 §4). `paramAt` reads one
+		// digit deliberately, so `$10` arrived here as `$1` glued to `0` and got the
+		// splice refusal — true of the scan, useless as an answer, and silent about
+		// `${10}`, which is the spelling the caller meant.
+		if positional && len(word) > 2 && word[0] == '$' && word[1] >= '0' && word[1] <= '9' && allDigits(word[2:]) {
+			return fmt.Errorf("a positional reference is ONE digit: %s is $%c followed by %s. "+
+				"Write ${%s} for ten or more, or pass fewer values",
+				strconv.Quote(word), word[1], word[2:], word[1:])
+		}
+		// TWO SHAPES LAND HERE and they need different remedies. A reference that IS
+		// the payload's first word with more words after it is a misplaced FLAG (`$1
+		// --until done`); anything else is a reference glued to literal text.
+		//
+		// THE FLAG REMEDY TAKES THE SECOND TEST TOO (dogfood round 9 §3). `whole`
+		// alone was true for `notify price $1` — a whole word at the end — so a toast
+		// got the example of a `run` whose flags come before the payload.
+		sp, inSpan := spanContaining(r.spans, start, end)
+		whole := (start == 0 || isSpaceByte(r.src[start-1])) &&
+			(end == len(r.src) || isSpaceByte(r.src[end]))
+		remedy := "A reference ($1, $2, $NAME) has to be the WHOLE word it sits in — never glued to\n" +
+			"literal text, because a word made of two languages is read twice.\n"
+		// A WHOLE-WORD REFERENCE BESIDE OTHER WORDS IS THE *OTHER* MISTAKE (dogfood round
+		// 11 §1): the payload is ONE value, so the words beside the reference belong in
+		// it. Flags are the one case with a reordering to offer, and the reordering is
+		// the caller's OWN line — the old text quoted an example that named a `--until
+		// done` flag, so a `run h:1 $1 make` caller was told to move a flag their line
+		// never carried.
+		if whole && inSpan && start == sp.start && end < sp.payloadEnd {
+			prefix := strings.TrimRight(r.src[:sp.start], " \t")
+			ref := r.src[start:end]
+			if tail := strings.TrimSpace(r.src[end:sp.payloadEnd]); strings.HasPrefix(tail, "-") {
+				remedy = "Put the flags before the reference:\n" +
+					"  cmd: " + strconv.Quote(prefix+" "+tail+" "+ref) + "\n"
+			} else if tail != "" {
+				remedy = "The payload is ONE value — the words beside the reference belong in it:\n" +
+					"  cmd: " + strconv.Quote(prefix+" "+ref) + "\n"
+			}
+		}
+		// THE WORDING IS VERB-NEUTRAL (dogfood round 9 §3). `notify "price is $5"`
+		// reached this refusal and was told about a shell line when the body is a
+		// toast nobody shells — a reason the caller could not even map onto its own
+		// request. What holds for every payload verb is the rule, so it is all this
+		// says.
+		return fmt.Errorf("a variable cannot sit inside a payload: %s is mixed with other text. "+
+			"termcp keeps a reference whole — the text it stands for is a VALUE you pass in args or vars, "+
+			"never written around the reference in cmd. "+remedy+
+			"A $ INSIDE a value is DATA: the grammar reads cmd and never the values, so a literal $TEXT or ${A} "+
+			"there arrives as those characters.", strconv.Quote(word))
 	}
 
 	// INSERTION IS A PROPERTY OF THE DESTINATION, NOT OF THE QUOTES.
@@ -455,8 +572,10 @@ func (r *resolver) one(start, end int, name string, positional bool) error {
 			return nil
 		}
 		if n > len(r.sub.Pos) {
-			return fmt.Errorf("cmd references $%s but args has %d element(s); "+
-				"args is 1-based and has no trailing sentinel slot", name, len(r.sub.Pos))
+			// THE CALLER'S OWN SPELLING, not `$`+name (dogfood round 9 §4): `${10}`
+			// was quoted back as `$10`, the one spelling that reads as `$1` and `0`.
+			return fmt.Errorf("cmd references %s but args has %d element(s); "+
+				"args is 1-based and has no trailing sentinel slot", r.src[start:end], len(r.sub.Pos))
 		}
 		r.usedPos[n] = true
 		r.occs = append(r.occs, occ{

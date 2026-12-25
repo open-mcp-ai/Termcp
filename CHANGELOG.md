@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+- **狗粮第十三轮：`use:<host>` 池会话的定位与三页说明恢复一致。** 关闭后的池容器会留下记录
+  （`ls --all` 能看到、 `get <id>` 打印 `name: use:internal`），但 `ls use:internal` 与
+  `get use:internal` 只查**活着的**容器，因此答 404 “还没有池会话”；现在两个定位词也能找到
+  留存记录（多个留存记录与其它名字一样，答 400 并点名 id）。`ls internal`（不带前缀）曾把池
+  容器当成调用者在该 profile 上开的会话列进 400 的 id 表，而 `help use` 说它不属于其中；现在
+  列目录时跳过池容器，若该 host 只有池容器则在 404 里指向 `ls use:<host>`。页面侧：`help read`/
+  `help run`/`help use`/`help ls` 与空调用指南都把池会话的 `ls` 行说成一直存在且第 3 列是 host——
+  实际只有在**容器活着且通道全被折叠**时才会打印那一行（`ls --all` 打印的是通道行，第 3 列是
+  mode）；`help version` 补上 `vX.Y.Z-rc.N+dirty` 的归类；`help get` 写明「名字是已存 profile
+  但无会话」答 404、`ls <名字>` 才是点名该 profile 上会话的 400；`help` 索引说明空调用重新打印
+  指南、`cmd: "{}"` 是指令。
+
+- **工具参数里的 `$` 是数据，不再被当成替换语法。** `call <peer> <tool>` 带上 `args:`/`vars:` 时，
+  参数值里出现的 `$TEXT`、`${A}` 以前会被 mcp 层当成「混进文字里的引用」拒掉（400，还叫一个
+  已经在用 `args` 的调用者「改用 `args`」）。分层看错了地方：该拒的是**调用者自己那一行**里的
+  拼接（`call h tool {"x":"$1"}`），那由指令层在代入之前就拒；到了 mcp 层的文本已经代入完，
+  那里的 `$` 只可能是某个值携带的字节。现在参数按原样送到对端，行内拼接照旧被拒。
+
+- **网关端口没人听，报的是端口，不是 ssh。** 会话内的 MCP 端点连不上时，回复带着 Go ssh 包的
+  `ssh: rejected: connect failed ("dial tcp 127.0.0.1:18806: connection refused")`，把排查指向 ssh
+  与隧道；实际只是那个端口没有进程在听。现在 `connect failed` 这一种被换成底层那句 dial 错误，
+  地址仍在回复里；`administratively prohibited` 之类真正关于 ssh 的原因原样保留。
+
+- **界面文字按新一轮狗粮修正。** `help cmd` 曾把 `&&`/`||` 说成「在一条 shell 行里，不是指令链」，
+  实际两条指令相连就是两条语句（`help run` 和指南一直这么说）；现在它照实说。`$` 什么时候是引用
+  一直没写在任何一页上——它只在**对应的那张表**被使用时才是引用（`$NAME` 看 `vars`/`secrets`/
+  对象形 `args`，`$1` 看数组形 `args`），表是空的就原样交给 shell；`help args` 现在写明这条。
+  `help channel` 少了 `read`/`reader`/`close`（它们的用法行把通道写成 `<session> <index>`，派生
+  不出来），现在有了。无 `$` 时「整张表就是帧」这条简写在四个页面各说各话，现在统一，并且写明
+  `args` 对象与 `vars` **按 key 合并**。引用被黏在文字里时，拒绝信息引用调用者写的那个词
+  （`"$1a"`）而不是内部名字 `1`，也不再给它一条只适用于旗标顺序的建议。
+
+- **狗粮第十二轮的界面与行为修正。** 这一轮里页面和回复对不上的地方按「哪一端是缺陷就改哪一端」
+  处理：`help reply` 曾说 `Usage/Example` 只属于解析层拒绝，却又有一条插槽式拒绝（`ls host --json`）
+  在邻居照跑的情况下带着 `Example:`——现在页面写明动词自己的拒绝把示例放在**正文最后一行**，头部那
+  一对才是「整条 cmd 是唯一插槽」的解析层标记；`Target:` 被说成每个点名地址的回复都带，实际只有
+  `dry_run` 带，现在不再谎报；`Count:` 这个会出现的头部没进普查表，现在和 `Batch` 一起列上。
+  `help` 索引列了主题页却没列它同样应答的节点页（`help channel` 此前只能从 `help span` 的一句话里
+  找到），现在有 `node pages` 一节并且名单由 directive 包派生，`ui` 页自己的别名也一并点名。
+  指南尾部那句 `… N more line(s)` 一直没人解释，现在写清它是实例当前 `ls` 里没放下的行。
+  「池里的 `use:<host>` 会话空闲就被回收」在三个页面里都是假的（代码里唯一的空闲计时器是 ssh 传输
+  的 15 秒 linger，它关的是**连接**不是会话行），现在页面照实说会话留到你 `close`，`help limits`
+  也给出 15s 这个数。实例地址 `<origin>` 从来没有哪一页或回复填过，而 `help ui` 唯一的 `/api.md`
+  配方就是 `curl -s <origin>/api.md`——现在 `help version`（讲这个进程自己的那一页，也还有空间）
+  打印本次请求到达实例用的地址，`help ui` 指向它。行为侧三处：DEAD 会话的通道一律 409
+  `session_not_running`（`reader` 曾答 404 `session_not_found`，同一个会话的 `get … file` 却答
+  409）；找不到的 peer 键改答 `peer_not_found` / `frame_not_found` / `tool_not_found`，不再是哪个
+  集合都说不出的 `not_found`；`{"run": …}` 捷径的 `dry_run` 回复现在带上真实回复也有的 `Path:`；
+  `close use:<host>` / `rm use:<host>` 不再对着 `ls use:<host>` 刚列出的会话答 404。
+
+- **狗粮第十一轮的界面修正。** 页面与回复对不上的地方再对齐一批：`help run` 自己给的示例行
+  `run a1f3:1 $1 make` 被解析器拒掉，而那拒绝还劝调用者「把旗标放到引用前面：`--until done $1`」——
+  一个那行里从未出现的旗标；现在示例是能跑的形状，旗标重排引用的是**调用者自己那一行**（`notify $1
+  --title hi` 得到 `notify --title hi $1`），引用旁边跟着普通词时则说明载荷是一个值。`help ls` 说
+  句柄与 `<session> <index>` 写法是同一个节点，而 `ls <句柄>` 是 400 并让你用 `get`——页面现在照实说。
+  `help mcp` 说工具调用里 `vars` 是空的，实际它照常合并进帧；同一页还把 `open … --argv` 列在
+  「挂载 MCP peer」下面，与它自己写的「普通通道只走原始帧、没有握手」矛盾，现在写明 stdio 服务
+  不是这么挂的。`Target:` 两个页面各说一套（「你写什么就回显什么」/「与写法不同才出现」），实际是
+  **折叠后**的地址（`key a1f3 1 enter` → `a1f3:1`）且与写法无关地总在。`--cursor` 一页说 `end+1`、
+  另一页说「范围结束处」，现在统一为 `end+1`；`help reply` 的 `Dry-Run: true` 不再承诺每个拒绝都带
+  `Usage/Example`。补上几处漏写：`Hint` 还会给出最接近的动词和某个动词真正接受的旗标；`help channel`
+  点名 `ls`/`get`/`call` 也折叠两种写法，`help key`/`resize`/`span` 也给出成对写法；208 跳过分支
+  不是失败槽，因此**不带** `Idempotent`；`help dry_run` 写明它答应的是解析层的拒绝，处理层的拒绝
+  （`close <handle> --all`、`rm --dead --force`）只有真调用才答复。
+
+- **狗粮第十轮的界面修正。** 几个地方页面和实际行为不一致，现在两边对齐：
+  旗标位置放错时（`call <peer> <tool> --json`）即使表里带了帧，也仍然得到那句
+  「flags come before the payload」的拒绝，而不是引用「调用者从没写过的 `$1`」的拼接拒绝；
+  空表里的 `$` 是文字（`notify "build $5 done"` 加上无关的 `vars` 不再被当成引用）；
+  `help channel` 把通道的两种写法（句柄与 `<session> <index>`）写成对**每一个**动词成立，
+  不再只点名三个；载荷不再带上分隔符前的空格（`run h:1 $1 &` 的 Expanded 是 `echo hi`）；
+  「无 `$` 时整张表就是帧」的两种写法写明**不能混用**，`help vars` 也写明这个例外；
+  `help reply` 不再承诺每个未知动词都带 `Hint`（只有接近某个真动词时才带）；dry-run 在参数层
+  被拒时（同名两张表、数字 key、未引用的值）也带上 `Dry-Run: true` 与 `Verdict: invalid`。
+  补上几处漏写的规则：跳过的分支答 208 / `Error-Code: short_circuited`（`help reply`）；
+  `dry_run` 不解析也不求值任何地址与条件；未引用值的拒绝不再误称「args and vars」。
+
+- **`&` 是指令自己的分隔符，不再落进载荷和 `--argv`。** 以前 `run h:1 $1 &` 的载荷末尾带着
+  `&`（`--argv sleep 100 &` 的参数里也带），而 `help run` 说它是 termcp 的标点——两个读者都能
+  看见同一个 `&`。现在它和 `;` 一样只是分隔符：载荷和 Path 里都没有它，想让 shell 后台执行就写
+  进值里（`args: ["sleep 100 &"]`），`help cmd` 的语法段也把它和 `;`、换行列在一起。
+
+- **引用出错时的几句话不再说错。** `$NAME` 没有值时不再说「`vars` 没定义它」——表只有一张、
+  三个拼法（`vars`、`secrets`、对象形 `args`），回应看不出是哪张；没被引用的值也不再称
+  「你传的 vars」。「引用只能单独成词」的拒绝不再把 `notify` 的正文叫 shell 行，也不再把只有
+  `run` 适用的旗标建议印给别的动词；`$10` 不再被当成拼接引用，而是直说一位数字这条规则和
+  `${10}`；`key` 的用法行写出 `<key|$NAME>`，`help connect` 提到 `--no-internal`，`help args`
+  把「表在用才当引用」也用到旗标值上（`--grep $FOO` 在没传命名表时就是字面量）。**指南首页**也
+  写上了这条规则，并给随状态变长的「running now」块限了长（有扩展时仍超 8192 字节的那段一起
+  修了），默认窗口下不再把自己截断成 206。
+
 
 ## v0.2.11-rc.1 — 2026-12-23
 

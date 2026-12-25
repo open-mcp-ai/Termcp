@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // DialErrorHint returns a short diagnostic hint for a failed TCP dial, or ""
@@ -50,6 +52,30 @@ func DialErrorHint(err error) string {
 		return "connection reset by peer: the target or a middlebox (firewall/proxy) tore down the connection mid-handshake."
 	}
 	return ""
+}
+
+// UnwrapChannelError turns an SSH channel rejection back into the dial failure it carries.
+//
+// A TUNNELLED DIAL NAMES A PORT, NOT AN SSH OPERATION. When the dial runs through a link
+// — a session's direct-tcpip channel, or a hop behind a ProxyJump bastion — and nothing is
+// listening on the far end, x/crypto/ssh reports the channel-open refusal as
+// `ssh: rejected: connect failed ("dial tcp 127.0.0.1:18806: connect: connection refused")`.
+// That is the ssh library's wording for a channel rejection, and a reader followed it into
+// ssh and forwarding when the answer was the port in the address (issue #410). The far
+// end's own dial error is what can be acted on, so that is what is returned.
+//
+// ONLY ConnectionFailed IS REWRITTEN. `administratively prohibited` really is about ssh
+// (forwarding is disabled there), and flattening it would trade one wrong direction for
+// another. Anything that is not a channel rejection is returned unchanged.
+func UnwrapChannelError(err error) error {
+	var oce *ssh.OpenChannelError
+	if !errors.As(err, &oce) || oce.Reason != ssh.ConnectionFailed {
+		return err
+	}
+	if msg := strings.TrimSpace(oce.Message); msg != "" {
+		return errors.New(msg)
+	}
+	return errors.New("connection failed: nothing accepted the connection at the far end")
 }
 
 // DescribeDialError returns the error string extended with a diagnostic hint

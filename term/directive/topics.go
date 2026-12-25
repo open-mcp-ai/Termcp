@@ -50,7 +50,7 @@ Then what they must know before the first task:
      And the rest are in the table below. A person's Stop is yours to undo: a NAMED
      ` + "`apply ext`" + ` / ` + "`restart ext`" + ` clears it (` + "`ls ext --json`" + ` says stopped: true; status stays idle).
 
-The panels, in the words on screen — the table below is the whole inventory: Hosts, Extensions, Sessions,
+The panels, in the words on screen — the table below is the inventory: Hosts, Extensions, Sessions,
 Archive, Port Forwardings ("Add forwarding"), Clients, Keychain, Review (the queue, with a
 count badge when something waits).
 
@@ -59,17 +59,18 @@ And what a refusal means to THEM, said plainly:
   403 / forbidden    "whoever started this instance switched that off; I cannot"
   AI asks something  "it needs you: a password, an unlock, or a decision"
 
-Do not read them usage lines, do not paste a cmd, do not tell them to run a command.
+Do not read them usage lines, do not paste a cmd, do not tell them to run one.
 
 WHEN THEY DISAGREE ABOUT WHAT IS ON THEIR SCREEN, DO NOT GO LOOK YOURSELF. The Web UI is
 theirs — a browser you drive is a browser whose session you are — so quote the words below
-and ask what their top bar says. The labels are checked against the assets at build time.
+and ask what their top bar says. The labels are checked against the assets.
 A browser YOU started is a different thing (help cdp), not a door into theirs.
 
 The Web UI is the same instance you are talking to: one page at /, sharing state with the
 directives, so a change there shows up in your ` + "`ls`" + ` and vice versa. GET /api.md
 is the WHOLE REST surface behind it — the panels no directive reaches — readable without a token.
-It is an HTTP route, not a directive: ` + "`run use:internal $1`" + ` args ["curl -s <origin>/api.md"].
+It is an HTTP route, not a directive: ` + "`run use:internal $1`" + ` args ["curl -s <origin>/api.md"]
+(<origin>: help version prints it).
 
 PANEL              A PERSON CAN                                        YOU
 hosts (nethub)     add/edit/delete a profile, test it before saving,  ls host, get host <name>,
@@ -229,7 +230,8 @@ Counts are from the same 4625 calls.
 
   a JSON frame that stopped being JSON                          53
     written literally, wrapped in single quotes, or with $1 spliced into the middle
-    ({"text":$1}). The reply names the byte it choked on. Use the object form above.
+    ({"text":$1}). The reply names the byte it choked on. Use the object form above —
+    there the object IS the frame and a $ inside a value is just a character.
 
   an upstream tool or field name that does not exist            66
     Two thirds of peer-call failures. ` + "`get … tools`" + ` is one call and answers it.
@@ -253,14 +255,22 @@ that host, for the calls that need no channel of yours.
 WHY IT EXISTS. connect + open + read + close is four calls for one file, and most of
 what a caller does with a host is one line whose only product is its output. The pool
 holds ONE session per host, reused across callers (so a second call skips the
-handshake) and reaped when idle. That session's name is ` + "`use:<host>`" + ` (get prints it
-as ` + "`name: use:<host>`" + `; its profile column is the host), and with its channels folded
-away it carries the note ` + "`(no live channel; `open` still works)`" + `. ` + "`ls use:<host>`" + ` and
-` + "`get use:<host>`" + ` address it by that name; ` + "`ls <host>`" + ` without the prefix is about
-the sessions opened on that profile, and the pool's session is not one of them — and
-when several sessions carry that word the call is the 400 that names their ids, so
-` + "`ls use:<host>`" + ` is the one spelling that always reaches the pool. It is
-not yours to close, and ` + "`close`" + ` on it would take the pool away from everyone.
+handshake) and it stays until you close it or the instance restarts — no timer reaps
+it. What IS idled out is the connection behind a one-shot ` + "`read`/`write use:<host> file`" + `:
+the pooled transport lingers 15s after the last call and the next one dials again. That session's name is ` + "`use:<host>`" + ` (get prints it
+as ` + "`name: use:<host>`" + `; its profile column is the host), and WHILE IT RUNS its
+` + "`ls`" + ` row carries the note ` + "`(no live channel; `open` still works)`" + ` once its channels
+are folded away — the one-line session row ` + "`ls`" + ` prints (its 3rd column is the
+host); ` + "`ls --all`" + ` prints its channels instead (` + "`<id>:<n>  exited  pipe  ...`" + `,
+where column 3 is the mode) and a container that has exited prints only as those rows.
+` + "`ls use:<host>`" + ` and ` + "`get use:<host>`" + ` address the record by that name in every
+state — the live container, or the retained record(s) after it exited; several
+retained records are the 400 that names their ids. ` + "`ls <host>`" + ` without the prefix
+is about the sessions opened on that profile, and
+the pool's session is not one of them. ` + "`close use:<host>`" + `
+(or ` + "`close`" + ` on its id) DOES close it — the container is shared, so it ends for every
+caller at once and the next ` + "`run use:<host>`" + ` makes a fresh one (dogfood round 12: it
+answered 404 about a session ` + "`ls use:<host>`" + ` was listing).
 
 THE POOL'S SESSION EXISTS ONLY ONCE ` + "`run use:<host>`" + ` HAS MADE IT. ` + "`read`" + `, ` + "`write`" + `, ` + "`get`" + `
 and ` + "`rm`" + ` on ` + "`use:<host> file`" + ` dial the pooled transport directly and leave no session
