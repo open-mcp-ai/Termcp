@@ -57,11 +57,12 @@ jobs:
         # races that -race cannot see. See docs/agents/testing.md.
         #
         # The TIMEOUT is the one flag that deliberately differs from `make test`.
-        # -timeout is a hang detector, not a budget, and 600s was tuned against
-        # this desk (internal/mcp alone measures 168-196s here, issue #189). A
+        # -timeout is a hang detector, not a budget, and the local number is tuned
+        # against this desk (internal/mcp alone measures 401-497s here now, over a
+        # thousand tests; 600s was tuned when it was 168-196s, issue #189). A
         # shared runner is several times slower under -race — two vCPUs, a cold
         # page cache and three OSes' worth of neighbours — so the same package can
-        # cross 600s while still making progress, and the run dies with
+        # cross the local number while still making progress, and the run dies with
         # "panic: test timed out" that names no failing test. 1800s is still a hang
         # detector (a real hang sits there doing nothing); the job-level
         # timeout-minutes is what stops a wedged runner.

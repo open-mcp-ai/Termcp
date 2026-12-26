@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ONE SHELL LINE, NO DSL (issue #319).
@@ -59,7 +60,17 @@ func TestRunSessionReportsAnExitCode(t *testing.T) {
 // the difference the two spellings exist to make.
 func TestRunShellKeepsStateAndClaimsNoExitCode(t *testing.T) {
 	s := newTestServer(t)
-	h := openPty(t, s)
+	// A WIDE CONSOLE, because the answer being asserted is a PATH: at the default 80
+	// columns PowerShell's table formatter cuts the value to the width of the console
+	// (…\run-shortcu…), so a t.TempDir() path — 84 chars on the Windows runner — was
+	// truncated out of the reply and this asserted on the PROMPT line instead, which
+	// arrives whenever the prompt happens to land inside the same window. Widening the
+	// pty is the honest fix: the shell prints its answer, and the answer fits.
+	text := termText(t, s, map[string]any{"cmd": "connect internal --cols 200"})
+	if !strings.HasPrefix(text, "TERM/1 200 OK") {
+		t.Fatalf("connect internal --cols 200 failed:\n%s", text)
+	}
+	h := handleFrom(t, text)
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
 	awaitPtyReady(t, s, h)
 
@@ -78,9 +89,22 @@ func TestRunShellKeepsStateAndClaimsNoExitCode(t *testing.T) {
 	quoted := `"` + filepath.ToSlash(dir) + `"`
 
 	termText(t, s, map[string]any{"run": "cd " + quoted, "shell": h, "timeout": 10})
-	got := termText(t, s, map[string]any{"run": "pwd", "shell": h, "timeout": 10})
-	if !strings.Contains(got, "run-shortcut-state") {
-		t.Fatalf("the second line did not run in the shell the first one changed:\n%s", got)
+	// POLL, BECAUSE A PTY GIVES NO COMPLETION SIGNAL. `run` on a shell waits until the
+	// stream goes quiet, and on a loaded runner the shell is still between the echo of the
+	// line and its answer when that happens: CI's first reply was `204 No Content`,
+	// `Sampled: true`, `Content-Range: bytes */768` — bytes arrived, none of them the
+	// answer. The state asserted is "a reply names the directory", so the loop waits for
+	// that state and the deadline only bounds how long a failure takes to report.
+	deadline := time.Now().Add(30 * time.Second)
+	var got string
+	for {
+		got = termText(t, s, map[string]any{"run": "pwd", "shell": h, "timeout": 10})
+		if strings.Contains(got, "run-shortcut-state") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the second line did not run in the shell the first one changed:\n%s", got)
+		}
 	}
 	// A TERMINAL NEVER REPORTS THAT A COMMAND INSIDE IT FINISHED, so claiming an exit code
 	// here would be a measurement the server cannot make.

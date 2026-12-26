@@ -3,7 +3,7 @@
 Every test lands in `.github/workflows/test.yml`, which runs
 `go test ./... -count=1 -shuffle=on -race` on **ubuntu, macos and
 windows** runners, on every PR — the same flags `make test` runs, so
-the two must change together. The one exception is `-timeout`: locally it is 600s,
+the two must change together. The one exception is `-timeout`: locally it is 1200s,
 on CI 1800s, because a shared runner under `-race` is several times slower and a
 run killed by `-timeout` panics with no failing test named. Both are hang
 detectors, not budgets. A test that passes on your machine and flakes in
@@ -209,7 +209,7 @@ exact CI symptom — `204 No Content`, `Waited: 2000ms`. If slowing the producer
 makes your test slower rather than just differently-timed, it is waiting on a
 duration; if it fails, it never had a way to wait at all.
 
-Absolute timeouts are the same trade. `-timeout 1800s` on CI and `600s` in
+Absolute timeouts are the same trade. `-timeout 1800s` on CI and `1200s` in
 `make test` are not "CI is three times slower" as a fact about the world; they
 are two different points past which a run is assumed wedged, chosen wide enough
 that a legitimately slow runner is not mistaken for a hang.

@@ -69,12 +69,14 @@ endef
 test:
 	$(call race_notice,make test)
 	# -timeout is a HANG detector, not a budget: the heaviest package (internal/mcp)
-	# measures 190s locally, so 240s left ~20% and a slower machine would have killed
-	# a package that was working. A real hang is still caught. 600s is tuned for THIS
-	# desk: CI runs the same flags with a wider -timeout (see test.yml), because a
-	# shared runner under -race is several times slower and a timeout there names no
-	# failing test.
-	go test ./... -count=1 -shuffle=on $(race_flag) -timeout 600s
+	# measured 190s when this number was picked, so 240s left ~20% and a slower
+	# machine would have killed a package that was working. A real hang is still
+	# caught. 1200s is tuned for THIS desk — internal/mcp now measures 401-497s here
+	# (twelve hundred tests, measured over the full runs), so 600s left the same ~20%
+	# and two `make test` runs died in it while the package was making progress. CI
+	# runs the same flags with a wider -timeout (see test.yml), because a shared runner
+	# under -race is several times slower and a timeout there names no failing test.
+	go test ./... -count=1 -shuffle=on $(race_flag) -timeout 1200s
 
 # THE PLATFORMS CI BUILDS, COMPILED HERE, because `go test` only compiles the one you
 # are sitting at.
