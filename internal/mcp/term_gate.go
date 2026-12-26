@@ -62,9 +62,25 @@ type runProof struct {
 	busy bool
 }
 
+// runProofKey is the ONE spelling a channel's proof is stored and retired under.
+//
+// A `run` records it under whatever the caller typed (`sid:1`, a channel name, a raw
+// id); a `read` normalises its target to the shell id before the read and retires the
+// 204 under THAT. Two spellings, two entries: the read that observed the stream go
+// quiet cleared a key nothing was ever written to, so a Still-Running from an earlier
+// window stayed alive — and refused the next compound line for output that had finished
+// arriving. Found on a loaded runner, where awaitPtyReady's probe run ended Still-Running
+// and TestCompoundLineIsRefusedWhileACommandIsStillRunning failed at its own setup line.
+func (s *Server) runProofKey(handle string) string {
+	if cs, bad := s.requireShell(handle); bad == nil && cs != nil {
+		return cs.ID
+	}
+	return handle
+}
+
 // noteRunProof records what a run's reply proved.
 func (s *Server) noteRunProof(handle string, confirmed, busy bool) {
-	s.runEvidence.Store(handle, runProof{confirmed: confirmed, busy: busy})
+	s.runEvidence.Store(s.runProofKey(handle), runProof{confirmed: confirmed, busy: busy})
 }
 
 // lastRunProof reports what this channel's last run proved, if anything.
@@ -72,7 +88,7 @@ func (s *Server) noteRunProof(handle string, confirmed, busy bool) {
 // KNOWN IS FALSE UNTIL A RUN HAS HAPPENED: refusing the first compound line on a fresh
 // channel would refuse the normal case to guard against a state that only exists after a run.
 func (s *Server) lastRunProof(handle string) (runProof, bool) {
-	v, ok := s.runEvidence.Load(handle)
+	v, ok := s.runEvidence.Load(s.runProofKey(handle))
 	if !ok {
 		return runProof{}, false
 	}

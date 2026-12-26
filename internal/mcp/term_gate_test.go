@@ -115,6 +115,36 @@ func TestCompoundLineIsRefusedWhileACommandIsStillRunning(t *testing.T) {
 	}
 }
 
+// ONE ENTRY, WHICHEVER SPELLING ASKED.
+//
+// `run` stores the proof under the handle the caller typed (`sid:1`), and `read`
+// normalises its target to the shell id before the read retires it on a 204. Two
+// spellings meant two entries: the read that observed the stream stand still cleared a
+// key nothing was ever written to, so a Still-Running survived for good and refused the
+// next compound line for output that had finished arriving.
+func TestARunProofIsRetiredUnderEitherSpelling(t *testing.T) {
+	s := newTestServer(t)
+	h := openPty(t, s)
+	defer termText(t, s, map[string]any{"cmd": "close " + h})
+
+	s.noteRunProof(h, false, true)
+	if p, ok := s.lastRunProof(h); !ok || !p.busy {
+		t.Fatalf("the busy proof was not recorded for %s: %+v (present=%v)", h, p, ok)
+	}
+	cs, bad := s.requireShell(h)
+	if bad != nil {
+		t.Fatalf("the handle did not resolve: %s", h)
+	}
+	if cs.ID == h {
+		t.Fatalf("the fixture is not testing two spellings: the handle IS the shell id (%s)", h)
+	}
+	// What a 204 read does, with the spelling `read` normalised its target to.
+	s.forgetStaleBusy(cs.ID)
+	if p, ok := s.lastRunProof(h); !ok || p.busy {
+		t.Fatalf("a 204 read did not retire the busy proof of %s (still %+v)", h, p)
+	}
+}
+
 // AND --force STILL TYPES IT, because the caller may know the program has finished.
 func TestForceTypesACompoundLineIntoABusyChannel(t *testing.T) {
 	s := newTestServer(t)
