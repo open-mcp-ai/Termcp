@@ -11,6 +11,7 @@ import (
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
+	"github.com/open-mcp-ai/termcp/term/locator"
 )
 
 // runDirective dispatches one parsed statement onto the existing handlers.
@@ -90,14 +91,26 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			stmt = resolved
 		}
+		// THE NODE'S NAME, NEVER A BLANK (dogfood round 16 M3): `get <channel> --template`
+		// read "`get ` has no document" because Kind is empty for a session or channel
+		// address, and the flag loop below called that same address "the session". One
+		// label answers both: the kind when the tree declared one, else what the address
+		// is.
+		kindLabel := stmt.Kind
+		if kindLabel == "" {
+			kindLabel = "the session"
+			if locator.SplitHandle(stmt.Target).Index > 0 {
+				kindLabel = "the channel"
+			}
+		}
 		// --template NAMES A DOCUMENT, AND ONLY AN EXTENSION HAS ONE. On `get host` it
 		// would parse and be dropped, which is the failure this codebase keeps repeating:
 		// a flag accepted by the grammar and read by nobody. Refused by name, before the
 		// handler can answer as though it had honoured it.
 		if stmt.Kind != "ext" && boolFlag(stmt, "template") {
 			return []envelope.Slot{badRequest(stmt,
-				"--template reads an extension's config.toml, and `get "+stmt.Kind+"` has no document. "+
-					"`get "+stmt.Kind+"` already reads every field it holds.\n"+
+				"--template reads an extension's config.toml, and `get "+kindLabel+"` has no document. "+
+					"`get "+kindLabel+"` already reads every field it holds.\n"+
 					"Example: get ext <name> --template   # the document, which `edit ext <name> --template` accepts back")}
 		}
 		// --all WIDENS ONE NODE AND ONLY ONE (dogfood round 22): `get ext <name> --all` is
@@ -117,10 +130,6 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 		// ("a flag that parses and does nothing answers a different question than the
 		// one asked"). Each of the six is read by exactly one kind of node, so on any
 		// other node the flag is refused rather than dropped.
-		kindLabel := stmt.Kind
-		if kindLabel == "" {
-			kindLabel = "the session"
-		}
 		// A FILE STATEMENT WITH ITS PATH AFTER A FLAG IS THE OTHER MISTAKE (dogfood round
 		// 2): `get s file --full /a` must keep answering "the path goes right after
 		// `file`", which directiveFile does, so the loop below defers to it.

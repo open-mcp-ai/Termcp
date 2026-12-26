@@ -14,7 +14,7 @@ import (
 func TestTheReplyPageNamesTheVerbOwnExampleInABody(t *testing.T) {
 	s := newTestServer(t)
 	page := helpPageText(t, s, "reply")
-	if !strings.Contains(page, "A verb's OWN\n                         refusal in its own slot (help ls host --json) appends its Example:") {
+	if !strings.Contains(page, "A verb's OWN\n                         refusal in its own slot (ls host --json) appends its Example:") {
 		t.Errorf("help reply does not name the verb's own Example in its slot:\n%s", page)
 	}
 	if !strings.Contains(page, "as the LAST LINE OF THE BODY instead") {

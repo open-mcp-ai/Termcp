@@ -32,6 +32,14 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 			}
 		}
 	}
+	// `--all` IS READ BY THREE SHAPES AND ONLY THREE (dogfood round 15 M3): bare `ls`,
+	// `ls <session>` and `ls ext`. It is declared on the VERB, so `ls host --all`,
+	// `ls alias --all` and `ls task --all` parsed and changed nothing — the same
+	// failure the two flags above are refused for, one branch away.
+	if stmt.Kind != "" && stmt.Kind != "ext" && stmt.FlagState("all") != directive.FlagAbsent {
+		return []envelope.Slot{badRequest(stmt, "`--all` is read by `ls`, `ls <session>` and `ls ext`: this "+
+			"listing already answers every row it holds, so the flag would be accepted and ignored.")}
+	}
 	switch stmt.Kind {
 	case "task":
 		// TASKS ARE NOT A SESSION'S COLLECTION. A transfer belongs to the process, not
@@ -58,6 +66,15 @@ func (s *Server) directiveLS(ctx context.Context, stmt directive.Statement, win 
 		if stmt.Key != "" {
 			return []envelope.Slot{badRequest(stmt, "`ls` lists every extension; for one of them use `get ext "+
 				stmt.Key+"`.")}
+		}
+		// `--json` RENDERS WHAT THE HANDLER SENT AND `--tools` MAKES THE HANDLER SEND MORE, so
+		// the pair is not a contradiction but it is also not both honoured: the JSON branch
+		// returns the handler's body and drops `--tools`' rows, which is a flag accepted and
+		// read by nobody (dogfood round 16 M2). Named rather than silently ranked.
+		if boolFlag(stmt, "json") && boolFlag(stmt, "tools") {
+			return []envelope.Slot{badRequest(stmt, "`--json` and `--tools` answer the same question in two "+
+				"bodies: `--json` is the handler's own JSON and carries no tool names, so `--tools` would be "+
+				"dropped. Ask for one \u2014 `ls ext --tools` for the tool names, `ls ext --json` for the raw body.")}
 		}
 		return []envelope.Slot{s.directiveExtension(ctx, withFlags(stmt, map[string]string{"action": "list"}), win)}
 	case "alias":

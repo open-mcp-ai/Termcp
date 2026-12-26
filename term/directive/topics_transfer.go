@@ -70,8 +70,12 @@ WHAT YOU DO NOT GET, SO YOU DO NOT HUNT FOR IT:
 PATHS ARE THE TARGET'S, EXCEPT WHEN THEY ARE NOT. ` + "`<path>`" + ` is spelled the way the
 session sees it (POSIX, so a Windows host wants /D:/dir/file). ` + "`--local-path`" + ` is on this
 machine and may be Windows. When a Windows spelling reaches the wire, the reply says so
-— ` + "`path_adapted: C:/x -> /C:/x`" + ` in a document reply, or a ` + "`Path-Adapted:`" + ` line of its
-own on a plain one and on a refusal — read it, do not guess twice.
+— ` + "`path_adapted: C:/x -> /C:/x`" + ` is the key a DOCUMENT reply carries (a ` + "`get … file …`" + `
+receipt is one, so it prints as that ` + "`path_adapted:`" + ` line), and ` + "`Path-Adapted:`" + ` is the
+line a reply that is NOT a document carries, and the line a refusal ends with WHEN A
+SPELLING WAS ADAPTED — read it, do not guess twice. A path with no drive letter is not
+adapted (` + "`/Windows/x`" + ` goes as written), so its 404 carries no such line; write
+` + "`C:/Windows/x`" + ` or ` + "`/C:/Windows/x`" + `.
 `
 
 // cdpPage is `help cdp` — when to drive a real browser through termcp at all.

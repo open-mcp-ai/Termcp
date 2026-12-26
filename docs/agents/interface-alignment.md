@@ -45,8 +45,15 @@ condition a new agent connects in.
    and the remaining gaps ordered by how likely they are to cause a wrong action.
 3. **Triage every finding into one of three buckets**, and be strict about which:
    - **wrong** → fix the code or the text that lied. A contradiction is a defect, not a
-     wording preference: pick the side that matches the implementation and change the
-     other one, in the same change.
+     wording preference: pick the side that is the **accident**, not the side that is
+     easier. Behaviour that is a deliberate choice — a rationale in the code, a worse
+     failure it prevents — is the answer key and the sentence is what gets fixed. Behaviour
+     that contradicts its own stated intent is the defect and the code gets fixed: a header
+     printing a string that never ran, a refusal carrying an example for a different
+     statement, a typo-hint for a non-word. Where neither side states intent, prefer the
+     side that leaves the reader fewer rules to remember. (Round 14: five of twelve
+     findings were the code, seven the page. Deciding by "easier" would have made every one
+     a sentence edit and left the reader with two rules to reconcile.)
    - **missing** → add the sentence, on the page a caller would reach for. One line in the
      reply that already refuses is worth a page nobody opens, and one sentence on the right
      page is worth a paragraph on the wrong one.

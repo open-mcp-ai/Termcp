@@ -149,6 +149,13 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 			b.WriteString("\n")
 		}
 	}
+	// ZERO LIVE ROWS IS A STATE THE LISTING HAS TO NAME (dogfood round 14 M3). The
+	// guide's "running now" block points a new caller at `ls`, and `ls` answered only
+	// the fold note — `(2 finished session(s) not shown; …)` — which counts what was
+	// HIDDEN and never says nothing is running. The `(nothing is running)` next-move
+	// sentence below only fires when the body is blank, which the fold note makes
+	// untrue; so the state is said here, next to the count that hid the rows.
+	rowsPrinted := b.Len() > 0
 	if hidden > 0 {
 		b.WriteString(fmt.Sprintf("(%d finished channel(s) not shown; `ls --all` lists them, and their output is still readable)\n", hidden))
 	}
@@ -160,6 +167,9 @@ func (s *Server) directivePS(ctx context.Context, stmt directive.Statement, win 
 			"channels, or the session row when a session has none — and their output is still readable)\n", hiddenSessions))
 	}
 	body := b.String()
+	if !rowsPrinted && strings.TrimSpace(body) != "" {
+		body = "(no live session or channel)\n" + body
+	}
 	// PEERS ARE NODES ON THE SAME LISTING. `ls <session>` is the only place a caller
 	// can find out what an instance is holding without having memorised a reply, and a
 	// peer that exists but is invisible there is an address lost the moment you look
@@ -1296,6 +1306,14 @@ func (s *Server) directiveFile(ctx context.Context, stmt directive.Statement, wi
 			body += fmt.Sprintf(", %d entries", n)
 		}
 		body += ")\n"
+		// THE FIELDS ARE REPLACED BY A SUMMARY, NOT THROWN AWAY (dogfood round 15 W4):
+		// `help get` promises the pooled stat carries `use_host: true`, and this branch
+		// renders the directory without the field list — so the one marker a caller
+		// checks to know the answer came over a `use` connection vanished for
+		// directories while a file stat still printed it.
+		if v, _ := doc["use_host"].(bool); v {
+			body += "use_host: true\n"
+		}
 		body += "`read " + stmt.Target + " file " + path + "` lists them\n"
 		return generatedSlot(stmt, win, body)
 	}
@@ -1977,6 +1995,17 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 				return envelope.Slot{Code: code, Headers: headers, Body: capped}
 			}
 			if page, ok := directive.TopicPage(stmt.Args[0], boolFlag(stmt, "errors")); ok {
+				// A WORD THAT IS BOTH A TOPIC AND A NODE (`file`, `cdp`) ANSWERS BOTH: the
+				// index lists it in the node column too, and that column promises "help <word>
+				// lists the verbs that act on it" — the topic page answered alone, so a caller
+				// sent there for the verbs had to open `read`, `write`, `get`, `create`, `rm`
+				// one by one (dogfood round 14 W4). Derived from the usage lines exactly as
+				// the node page derives them, so it cannot drift.
+				if directive.IsNodeName(stmt.Args[0]) {
+					if lines := usageLinesNaming(stmt.Args[0]); lines != "" {
+						page = strings.TrimRight(page, "\n") + "\n\nThese verbs act on the " + stmt.Args[0] + " node:\n" + lines
+					}
+				}
 				capped, code, cut, total, totalLines := capGeneratedCounted(page, win)
 				headers := map[string]string{"Path": stmt.Path}
 				noteTruncated(headers, code, cut, total, totalLines, win)
@@ -2133,9 +2162,21 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 		// about. The summary answers "which flag does what" and names the page,
 		// including its size, so spending it is a decision rather than a discovery.
 		table := flagTable(op)
+		// THE AIDE THE SUMMARY PRINTS IS PART OF THE PAGE --all RETURNS (dogfood round 16
+		// W1): the table and the example were added ONLY on the summary branch, so for a
+		// verb whose Detail is shorter than its flag table (`edit`) `help edit` quoted
+		// "the full page is 1988 bytes: help edit --all" while the page in hand was 3158
+		// and held the per-flag rows the quoted page had none of. The tail rides both.
+		tail := ""
+		if table != "" {
+			tail = "\n" + table
+			if example, ok := directive.SummaryExample(op.Name); ok {
+				tail += "\n" + example + "\n"
+			}
+		}
 		if table != "" && !boolFlag(stmt, "all") {
-			// The page is what the template, the flag list and the detail render to —
-			// measured from the body BEFORE the table is appended, or the summary
+			// The page is what the template, the flag list, the detail and `tail` render
+			// to — measured from the body BEFORE the table is appended, or the summary
 			// quotes a price that includes itself.
 			//
 			// BOTH "+ 1"s ARE THE NEWLINES: the page is the template, a newline, the detail
@@ -2143,7 +2184,7 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 			// bill. The test only catches this when the reply under test is WHOLE — under the
 			// default lines_limit it is cut, and then the quoted size and the delivered
 			// body differ by the cut, which looks like the same off-by-one and is not.
-			page := body + "\n" + op.Detail + "\n" + footer
+			page := body + "\n" + op.Detail + "\n" + tail + footer
 			pageSize := len(page)
 			pageLines := strings.Count(page, "\n")
 			// THE WINDOW IS PART OF THE INSTRUCTION (dogfood round 22), BUT ONLY WHEN IT
@@ -2159,10 +2200,7 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 				body += fmt.Sprintf("\nThe full page is %d bytes: `help %s --all` (it fits the default window).\n",
 					pageSize, op.Name)
 			}
-			body += "\n" + table
-			if example, ok := directive.SummaryExample(op.Name); ok {
-				body += "\n" + example + "\n"
-			}
+			body += tail
 		} else if op.Detail != "" {
 			// The detail is a page, so it follows the one-line template instead of
 			// replacing it: the template is what a caller scans, the page is what it
@@ -2174,7 +2212,7 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 			// the default page 49 bytes BIGGER than the "full page" it quoted — every
 			// number on the reply then disagreed with every other. What is left is the
 			// cut itself, whose advice header names the window that delivers it whole.
-			body += "\n" + op.Detail + "\n"
+			body += "\n" + op.Detail + "\n" + tail
 			// --all ON A VERB WITH NO TABLE CHANGED NOTHING AND SAID NOTHING (dogfood
 			// round 23): `help apply --all` returned the page it already had, so a caller
 			// could not tell a no-op from a dropped flag. One line answers it.
@@ -2217,6 +2255,12 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 	// is at its byte budget, so the sentence lives where a lost reader looks next.
 	b.WriteString("\nCall term with no `cmd` to print the guide again; a `cmd` of `{}` is read as a " +
 		"directive.\n")
+	// THE REST SURFACE HAS A PAGE NOWHERE ELSE (dogfood round 14 M5): a caller asking
+	// `help api` got `unknown directive: api`, and the routes were named one at a time on
+	// five different pages while the one complete list (`GET /api.md`) was mentioned only on
+	// `help ui` — the page a caller with no browser access never opens.
+	b.WriteString("There is no `help api` page: the REST route table is `GET /api.md` " +
+		"(`run ... curl -s <origin>/api.md`).\n")
 	// THE PAGE LIST IS PART OF THE INDEX. `help <verb>` is discoverable by reading a
 	// usage line; a topic page has no such line, so an index that lists only verbs is an
 	// index of one of the two kinds of page this answers.
@@ -2235,8 +2279,8 @@ func (s *Server) directiveHelp(ctx context.Context, stmt directive.Statement, wi
 	// the day it exists rather than the day someone remembers this line.
 	b.WriteString("\nnode pages — a node is not a verb; help <word> lists the verbs that act on it:\n")
 	b.WriteString("  " + strings.Join(directive.NodeNames(), " ") + "\n")
-	b.WriteString("  (help daemon | keychain | share | activity | clients | theme | language answer too:\n")
-	b.WriteString("  each is a row of the ui page, which `help ui` prints.)\n")
+	b.WriteString("  (help daemon | keychain | share | activity | clients | theme | language print the\n")
+	b.WriteString("  same ui page too: each is a row of it, which `help ui` prints.)\n")
 	capped, code, cut, total, totalLines := capGeneratedCounted(b.String(), win)
 	headers := map[string]string{"Path": stmt.Path}
 	noteTruncated(headers, code, cut, total, totalLines, win)
@@ -2348,7 +2392,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("  Copy addresses from `ls`; `run use:<host> $1` or `read|write use:<host> file`" + "\n")
 	b.WriteString("  needs no session of your own. While the pool's session runs, `ls` prints its row:" + "\n")
 	b.WriteString("  the profile column is the host plus the \"no live channel\" note once its channels" + "\n")
-	b.WriteString("  fold away; `get` prints `name: use:<host>` in any state; it stays until closed.\n\n")
+	b.WriteString("  fold away; `get` prints `name: use:<host>` (several retained = the 400 naming ids).\n\n")
 
 	// A TASK INDEX, BECAUSE A VERB LIST ANSWERS "WHAT CAN I TYPE" AND NOT "CAN IT DO MY
 	// JOB". Driving the product with a task in hand — copy a file, read a page somebody
@@ -2433,7 +2477,15 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("`help best-practices` — the shapes that work; `--errors` adds the counted\n")
 	b.WriteString("                  failures behind each rule.\n")
 	// Live state: ps listing
-	ps := s.directivePS(ctx, directive.Statement{Op: "ls", Path: "ls"}, win)
+	// THE STATE IS NOT THE CALLER'S WINDOW: `learn_mode` attaches `ls`'s own teaching
+	// block to the listing (nine usage lines), and the guide then counted them as
+	// "11 more line(s) of this instance's `ls` did not fit" while a plain `ls` has two
+	// (dogfood round 15 W5). The block below is a READING of the state, so it is built
+	// with a window that carries no learn_mode: what it prints must be what the `ls` it
+	// tells the caller to call returns.
+	lsWin := win
+	lsWin.LearnMode = false
+	ps := s.directivePS(ctx, directive.Statement{Op: "ls", Path: "ls"}, lsWin)
 	b.WriteString("\nrunning now (from ls):\n")
 	if strings.TrimSpace(ps.Body) == "" {
 		b.WriteString("  (nothing — `connect internal` opens a local shell; `ls host` shows targets)\n")

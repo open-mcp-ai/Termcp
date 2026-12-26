@@ -250,7 +250,7 @@ var ops = []Op{
 		// the lazy ones to find out — the same work the eventual `call ext:<name>` would do.
 		Flags:     []string{"all", "json", "tools"},
 		Valueless: []string{"all", "json", "tools"},
-		Usage:     "ls [--all]   |   ls host   |   ls ext [--json | --tools]   |   ls alias   |   ls task   |   ls <session> [forward] [--all]   |   ls <session> cdp|mcp|jrpc[:N]",
+		Usage:     "ls [--all]   |   ls host   |   ls ext [--json | --tools]   |   ls alias   |   ls task   |   ls <session> [--all]   |   ls <session> forward|cdp|mcp|jrpc[:N]",
 		Detail:    lsDetail},
 	{Name: "get", Core: true, Kind: KindFlags, Target: true,
 		Kinds: []string{"file", "host", "ext", "protocol", "cdp", "mcp", "jrpc", "task"},
@@ -513,6 +513,10 @@ const helpDetail = `Ask this instance what a word means. One word, one page.
   help                  the verb table: every directive with its usage line
   help <word>           whatever that word is — verb, node, argument, or topic
   help <word> --all     the long form of <verb>: every flag, with why it exists
+                        (--all on a page with nothing longer returns the same bytes and
+                        no note: a topic page, ` + "`help version`" + `, ` + "`help limits`" + `. A node page
+                        says --all answered this node's reference, and a verb with no
+                        per-flag table says the word changed nothing.)
   help best-practices   the shapes that work; --errors adds the failures they replace
 
 A WORD IS ANSWERED BY WHATEVER IT IS, in this order: a topic page (ui, file, cdp, review,
@@ -1617,7 +1621,11 @@ is no header line, so read them from the shape:
   channel row   handle, state, mode, name, age
   host row      name, kind, where it goes — for a local entry that third field is
                 the OS and the shell a PTY gets ('windows pwsh.exe'): ONE field
-                with a space inside it, so split on tabs, never on whitespace
+                with a space inside it, so split on tabs, never on whitespace.
+                THIS COLUMN SPEAKS local/ssh AND ` + "`get host <name>`" + ` SPEAKS
+                kind: internal/remote — the same entry in two vocabularies, each
+                spelled for the question it answers: the listing says "this machine
+                or another one", the record names what the config file holds.
   ext row       name, state, address (or a dash), notes — the state column is the status
                 help ext names (available/idle/probing/unavailable/disabled) and the
                 address is the handle it names
@@ -1633,12 +1641,16 @@ and its next call is ` + "`open ext <name>`" + ` — the row that does carry an 
 ` + "`call`" + `, ` + "`get … tools`" + ` and the extension's own tool form accept verbatim.
 
 --all MEANS "THE WHOLE COLLECTION, OR THE WHOLE PAGE", and which one it is belongs to the
-verb:
+verb — and a shape that does not read it REFUSES it:
   ls, ls <session>   include what has EXITED (a channel or session that ended is still
                      on disk and still readable — that is the archive; a plain listing
                      folds it away and reports the count so the rows you use stay visible)
   ls ext             lift the ten-row view; the cap is a view, not a limit on what is
                      addressable by name
+  ls host, ls alias, ls task, ls <session> forward|cdp|mcp|jrpc
+                     refuse it by name: --all is declared on the ls VERB, and a shape that
+                     does not read it says so (400) rather than accepting the word and
+                     changing nothing
 
 --all IS NOT THE ONLY WAY TO GET MORE: ` + "`get host|ext`" + ` is the full manual for one
 entry instead of the summary, and ` + "`help <node>`" + ` is the reference page, flag by flag,
@@ -1713,8 +1725,14 @@ truncate a file must not be able to recognise its contents by hash.
 
   get a1f3              the LINK's record: status, ssh_config, endpoint, shell_family, os,
                         created, approval — its status stays running while any command it
-                        carried has finished; ask about a command with its channel handle
-  get a1f3:1            that channel's state: exited, error, running
+                        carried has finished; ask about a command with its channel handle.
+                        It also prints id and name, and exit_reason once the link ended.
+                        A pooled record (use:<host>) prints shell_family_note too: what
+                        shell_family names is the PTY's, while its one-shot commands run
+                        through the platform's POSIX sh.
+  get a1f3:1            that channel's state: exited, error, running — plus channel,
+                        index, name, mode, status, bytes and created, and the retained-
+                        record note once it has left the live map
   get a1f3 cdp:1            the connection: endpoint, frame cursor, attached tabs
   get a1f3 cdp:1@<id>       one tab: target, url, enabled domains
   get a1f3 cdp:1@<id> url      live URL, title, readyState and observed load event
@@ -1785,11 +1803,18 @@ A HOST CAN BE THE TARGET, with 'get use:<host> file <path>' (or the bare profile
 name, in this file form ONLY). That reads the path's metadata over the host's pooled transport; the stat reply
 carries "use_host: true" and no session or upload/download address, because those
 URLs are routes into a session that a one-shot call does not create. Use
-'read use:<host> file <path>' when you want the bytes.
+'read use:<host> file <path>' when you want the bytes. ` + "`--op urls`" + ` IS REFUSED
+TARGETING A HOST: upload/download URLs are session routes. A DIRECTORY'S STAT
+prints the two-line summary plus ` + "`use_host: true`" + `, not a field list.
 
 A NAME THAT IS A SAVED PROFILE BUT NO SESSION answers 404 session_not_found with a
 hint to ` + "`get host <name>`" + `; ` + "`ls <name>`" + ` is the call that answers the 400
 naming the sessions opened on that profile (when several are).
+
+` + "`ls <name>`" + ` COUNTS ONLY THE SESSIONS OPENED ON THAT PROFILE, never the pool's own
+` + "`use:<host>`" + ` records: zero of them is 404 session_not_found (even with retained
+` + "`use:<host>`" + ` records — those are addressed ` + "`ls use:<host>`" + `), one lists its channels,
+several is the 400 naming their ids.
 
 WHY THE PROTOCOL IS ASKED FOR rather than remembered: a hardcoded method table is a
 second truth, and it drifts silently the moment the browser updates — a caller fills
@@ -3029,7 +3054,10 @@ forwards to, and a jump accepts only password or private_key (there is no
 end).
 
 --port and --jump-port take 1-65535 (default 22); --dial-timeout-seconds takes 1-600
-seconds (default 30). The bastion's own dial timeout is a file field only.
+seconds (default 30). The bastion's own dial timeout is a file field only. A host that
+never set one reports 0 for it — ` + "`port: 0`" + ` and ` + "`dial_timeout: 0`" + ` MEAN NOT WRITTEN
+DOWN, and the default above applies (22 / 30). The built-in ` + "`internal`" + ` profile
+reports 0 for both because it carries neither.
 
 A bastion is described by --jump-host with --jump-user / --jump-port / --jump-password /
 --jump-private-key / --jump-key-passphrase — those six are the whole of the jump flags,

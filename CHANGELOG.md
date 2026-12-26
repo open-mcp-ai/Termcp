@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- **狗粮第十六轮：两处代码事故（另有四处代码侧小改）、十处页面文字。** 代码侧：`help <verb> --all`
+  以前只返回 detail 页，per-flag 表与示例只在摘要页打印，所以 `help edit` 一边拿着 3158 字节（带 27 行
+  旗标表）一边报价「the full page is 1988 bytes: `help edit --all`」——`--all` 是更小的那一页；现在
+  表与示例跟随两页，报价按 `--all` 真正返回的那一页计。`ls ext --json --tools` 两个一起发以前被接受
+  而只答 JSON（`--tools` 被丢掉），现在按名字拒；`ls ext --json --tools` 在 `dry_run` 里同样 `Verdict:
+  invalid`。`notify --level <词>` 的词表以前只有 handler 检查，`dry_run` 对 `--level bogus` 答
+  `valid-syntax` 而真调用答 400——现在预览也按四个词判，并写进 `help dry_run` 那六条规则里。「旗标属于
+  另一个节点」的拒绝现在会给出节点名：通道地址答 `get the channel`（以前留空，读作 `` `get ` has no
+  document ``，或一句「the session」）。页面侧：`help ls` 的 `--all` 条目不再说这些形状「parsed and
+  changed nothing」（第十五轮已改成都 400），用法行改成 `ls <session> [--all]   |   ls <session>
+  forward|cdp|mcp|jrpc[:N]`（以前 `[forward] [--all]` 读作可同时给）；`help reply` 引的「动词自己的
+  拒绝」例子换成 `ls host --json`（以前写的 `help ls host --json` 其实是 `help` 的解析拒绝，带
+  `Usage:`）；`help reply` 的 409 表写明死会话的**文件调用**也答 `session_not_running`；`help reply`
+  写明工具级 `dry_run:true` 对 `rm --dead --dry-run` 只答 `Verdict`、没有 `Target`；`help get` 写明
+  池记录（`use:<host>`）多打印 `shell_family_note` 及它的意思；`help help` 说明 `--all` 的致意
+  按页而异（node 页说 answered this node's reference、无表动词说 changed nothing、主题页与 `help
+  version`/`help limits` 什么都不加）；`use:<host>` 多条留存记录的 400 写明 `run use:<host> $1` 起的是
+  **新**容器（不是列出的任一条）且没有东西标记哪条最新——比较 `created`。
+
+- **狗粮第十五轮：四处代码事故、十处页面文字。** 代码侧：`get use:<host> file <dir>` 的目录 stat 现在
+  带上 `use_host: true`（以前只有文件 stat 带，页面却写「stat 回复带 use_host」，于是拿它判断回答是否
+  走池传输的调用者在目录上找不到这个标记）；空调用指南里内嵌的 `ls` 不再继承调用者的 `learn_mode`
+  （以前 `learn_mode:true` 的空调用会把 `ls` 的教学用法行算进「还有 11 行没装下」，而真实 `ls` 只有两
+  行）；`cmd: ""` 与顶层 `run` 同发不再被当成「两条命令行」（空 `cmd` 按文档是指南，不是命令行）；
+  `ls host|alias|task|... forward --all` 现在按名字被拒——`--all` 是 `ls` 动词的旗标，只有 `ls`、
+  `ls <session>`、`ls ext` 读它，其余形状此前接受却什么也不做（`--json`/`--tools` 早就被这样拒了）。
+  页面侧：空调用指南不再说 `get` 在「任何状态」都打印 `name: use:<host>`（多条留存记录是点名 id 的
+  400）；`help ls` 写明 host 行的 kind 列说 `local`/`ssh`、`get host` 说 `kind: internal/remote`，两套
+  词各答各的问题；`help host` 写明 `port: 0` / `dial_timeout: 0` 是「没写下来，默认值生效」；`help
+  best-practices --errors` 把 `command=` 那条拒绝标成加别名之前的测量；`help reply` 写明 `Count` 只出现
+  在 `rm --dead --dry-run` 这种**被动词派发**的 dry run 上，工具级 `dry_run:true` 不到 dispatch 所以永
+  远不出现；`help use` 写明多条留存记录只能靠 `created` 与列出的通道区分、`close use:<host>` 同样被
+  400 拒；`help get` 补上 `get <session>`/`get <channel>` 输出的字段名，并写明 `--op urls` 对 host 目标
+  被拒、目录 stat 只打印两行摘要；`help` 索引那句 `(help daemon | … | language answer too:` 改写，
+  不再读成 `answer` 也是页词；`help file` 写明 `Path-Adapted:` 只在**适配过拼写**时出现，无盘符的
+  Windows 路径按原样发送，其 404 没有这一行。
+
+- **狗粮第十四轮：五处代码事故、七句说过头的页面文字。** 代码侧：`file` 形语句的解析拒绝一律不带
+  `Example`（以前只有「值被截断」那一处这样，未知旗标的拒绝仍打印 `read a1f3:1 --grep …` 这条通道
+  示例）；被黏住的引用拒绝（`write a1f3 file /tmp/$1`）的 `Path` 现在按**调用者的写法**打印
+  （以前显示展开后的 `/tmp//tmp/x`，正是拒绝句说「不存在」的那个拼接），已通过的语句仍打印展开后的
+  `Path`；`help file` / `help cdp` 这两个既是主题又是节点的词，现在页尾附上按用法行派生的动词表；
+  `{}` 这样的非词不再得到 `did you mean ls?`（建议的编辑距离必须小于词长）；只有已结束会话时 `ls`
+  会先说一句 `(no live session or channel)`，折叠计数不再独自承担「什么都没在跑」的意思。页面侧：
+  `help dry_run` 照实写明它答**解析层拒绝 + 六个单凭行就能判定的规则**，其余依赖状态的拒绝（`close
+  <handle> --all`、`rm --dead --force`、`help --errors` 无此页、`ls <session> <index>`）只有真调用才
+  答，并写明无 `cmd` 时它也会校验顶层 `run` 简写；`help file` 说明 `path_adapted` 是文档回复里的
+  key、`Path-Adapted:` 才是普通回复与拒绝的尾行；`help reply` 说明工具结果的错误标记覆盖所有插槽，
+  客户端可能把 `Error:` 印在第一个插槽的 `200 OK` 前面；`help cmd` 写明 `command` 是 `cmd` 的别名
+  （仅在 `cmd` 缺席时接受）；`help get` 写明 `ls <名字>` 只数该 profile 上开的会话、不含池记录；
+  `help` 索引说明没有 `help api` 页，完整的 REST 路由表是 `GET /api.md`。
+
 - **狗粮第十三轮：`use:<host>` 池会话的定位与三页说明恢复一致。** 关闭后的池容器会留下记录
   （`ls --all` 能看到、 `get <id>` 打印 `name: use:internal`），但 `ls use:internal` 与
   `get use:internal` 只查**活着的**容器，因此答 404 “还没有池会话”；现在两个定位词也能找到

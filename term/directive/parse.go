@@ -167,7 +167,11 @@ func ParseGrammar(src string, sub Subst, g *Grammar) (*File, error) {
 					// substitution on every other reply, and the table's placeholder
 					// is this parser's bookkeeping — a refusal that echoed
 					// `{"text":__hole_9f3c_0__}` showed a string the caller never
-					// typed and could not match against their own cmd.
+					// typed and could not match against their own cmd. The ONE
+					// exception is a refusal ABOUT the spelling, which set its own
+					// Path already (spelledPath): showing the expansion in front of
+					// "there is no shell concatenation" displayed the concatenation
+					// being refused (dogfood round 14 W3).
 					if derr.Path == "" {
 						derr.Path = sentinels.expand(statementPath(src, part.stmt))
 					}
@@ -750,6 +754,21 @@ func commandEnd(stmt *syntax.Stmt) int {
 // comes back, and duplicating the slice there is how the two would drift.
 func statementPath(src string, stmt *syntax.Stmt) string {
 	return strings.TrimSpace(src[stmt.Pos().Offset():commandEnd(stmt)])
+}
+
+// spelledPath gives a SPELLING refusal its Path as the caller WROTE it.
+//
+// `Path` is the expanded line on every other reply, because that is what ran. A refusal
+// from checkOneWordOneLanguage is the one case where that rule shows the wrong thing:
+// the sentence says there is no shell concatenation, and the expanded Path puts the
+// concatenation on display — `write a1f3 file /tmp/$1` with args ["/tmp/x"] answered
+// `Path: write a1f3 file /tmp//tmp/x`, a path that never existed, next to a refusal that
+// quotes `/tmp/$1` (dogfood round 14 W3). Nothing ran, so nothing needs expanding.
+func spelledPath(err error, path string, holes *sentinelTable) error {
+	if derr, is := err.(*Error); is && derr.Path == "" {
+		derr.Path = holes.spell(path)
+	}
+	return err
 }
 
 // checkValueWasNotCutOff refuses the two shapes where a flag's value silently ENDS.
@@ -1437,7 +1456,7 @@ func useHostTarget(op string) bool {
 // directive at all (an assignment, a redirection-only command) — those are left
 // for the next statement rather than reported, because `cmd` is a shell string
 // and a caller may legitimately begin with something else.
-func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Grammar) (Statement, bool, error) {
+func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Grammar) (st Statement, parsedOK bool, err error) {
 	call := leadCall(stmt.Cmd)
 	if call == nil || len(call.Args) == 0 {
 		return Statement{}, false, nil
@@ -1539,13 +1558,39 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 		})
 	}
 
+	// A FILE-FORM STATEMENT IS KNOWN BEFORE ITS KIND IS READ (dogfood round 14 W1). The
+	// two word checks below refuse before `out.Kind` exists, and the rule that a refusal
+	// about the `file` form carries no Example (`help reply`) has to hold for them too —
+	// `write a1f3 file /tmp/$1` is a file statement refused for its spelling. This probes
+	// the same two positions the kind is read from below and decides NOTHING else: the
+	// detection, the refusal and the Example rule downstream are all unchanged.
+	fileForm := false
+	if kind, _, isKind := kindWordWithKey(op, rest); isKind {
+		fileForm = kind == "file"
+	} else if len(rest) > 1 {
+		if kind, _, isKind := kindWordWithKey(op, rest[1:]); isKind {
+			fileForm = kind == "file"
+		}
+	}
+	// A REFUSAL ABOUT THE `file` FORM CARRIES NO EXAMPLE, and it is set here, at the one
+	// exit every refusal takes, rather than at each return: the Example header is the
+	// verb's CHANNEL-form example (`read a1f3:1 --grep …`), a different statement to
+	// reconcile against a line that just said the file form is not that shape. Deciding
+	// it per return is why the unknown-flag one still printed an Example after the
+	// payload-cut one had stopped (dogfood round 14 W1).
+	defer func() {
+		if derr, is := err.(*Error); is && (out.Kind == "file" || fileForm) && !derr.NoExample {
+			derr.NoExample = true
+		}
+	}()
+
 	// ONE WORD, ONE LANGUAGE — asked before any word is read, because a word that is
 	// two things at once has no single answer to give the readers below.
 	//
 	// THE TARGET IS ONE WORD TOO, and it is the first one for every verb.
 	if len(rest) > 0 {
 		if err := checkOneWordOneLanguage(op, rest[:1], holes); err != nil {
-			return Statement{}, false, err
+			return Statement{}, false, spelledPath(err, out.Path, holes)
 		}
 	}
 	// WHAT IS LEFT IS ALL DSL, unless this verb takes a payload. A payload verb's
@@ -1556,7 +1601,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	// checked below where the payload begins and the words before it are known.
 	if !op.hasPayload() {
 		if err := checkOneWordOneLanguage(op, rest, holes); err != nil {
-			return Statement{}, false, err
+			return Statement{}, false, spelledPath(err, out.Path, holes)
 		}
 	}
 
@@ -1794,7 +1839,7 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 		// where the payload starts.
 		if op.hasPayload() {
 			if err := checkOneWordOneLanguage(op, rest[:i], holes); err != nil {
-				return Statement{}, false, err
+				return Statement{}, false, spelledPath(err, out.Path, holes)
 			}
 		}
 		if i == len(rest) {

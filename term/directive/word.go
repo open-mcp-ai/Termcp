@@ -775,7 +775,11 @@ func nearestVerb(name string, g *Grammar) (Op, bool) {
 			best, bestDist = op, d
 		}
 	}
-	return best, bestDist <= 2
+	// A WORD THAT IS ALL EDITS LONG IS NOT A TYPO (dogfood round 14 W7): `{}` is two
+	// edits from `ls` and two bytes long, so "did you mean ls?" was a guess dressed as a
+	// correction — a client error that sent `{}` has no verb in it to correct. The
+	// suggestion must be strictly shorter than the word it replaces.
+	return best, bestDist <= 2 && bestDist < utf8.RuneCountInString(lower)
 }
 
 // editDistance is Levenshtein, over short words: a verb name is a handful of bytes, so the

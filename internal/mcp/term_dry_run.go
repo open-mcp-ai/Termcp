@@ -126,6 +126,21 @@ func (s *Server) dryRunSlots(stmts []directive.Statement, win termArgs) []envelo
 			}
 			// A FLAG THAT BELONGS TO ONE NODE OF A VERB IS ALSO DECIDABLE FROM THE LINE:
 			// `ls --json` was previewed valid-syntax and refused by the handler.
+			// `ls ext --json --tools` IS REFUSED BY NAME (dogfood round 16 M2), so the preview
+			// refuses the pair too rather than blessing what the call will refuse.
+			if expanded.Op == "ls" && expanded.Kind == "ext" && boolFlag(expanded, "json") && boolFlag(expanded, "tools") {
+				slot := badRequest(expanded, "`--json` and `--tools` answer the same question in two bodies: "+
+					"`--json` is the handler's own JSON and carries no tool names, so `--tools` would be dropped. "+
+					"Ask for one: `ls ext --tools` for the tool names, `ls ext --json` for the raw body.")
+				if slot.Headers == nil {
+					slot.Headers = map[string]string{}
+				}
+				slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+				slot.Headers["Dry-Run"] = "true"
+				slot.Headers["Verdict"] = "invalid"
+				out = append(out, slot)
+				continue
+			}
 			if expanded.Op == "ls" && expanded.Kind != "ext" {
 				bad := false
 				for _, f := range []string{"json", "tools"} {
@@ -147,6 +162,19 @@ func (s *Server) dryRunSlots(stmts []directive.Statement, win termArgs) []envelo
 				if bad {
 					continue
 				}
+				// `--all` IS READ BY `ls`, `ls <session>` AND `ls ext` (dogfood round 15 M3).
+				if expanded.Kind != "" && expanded.FlagState("all") != directive.FlagAbsent {
+					slot := badRequest(expanded, "`--all` is read by `ls`, `ls <session>` and `ls ext`: this "+
+						"listing already answers every row it holds, so the flag would be accepted and ignored.")
+					if slot.Headers == nil {
+						slot.Headers = map[string]string{}
+					}
+					slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					slot.Headers["Dry-Run"] = "true"
+					slot.Headers["Verdict"] = "invalid"
+					out = append(out, slot)
+					continue
+				}
 			}
 			// THE SAME REASON FOR notify's TWO FLAG RULES: both are decidable from the
 			// line, and the handler refuses them, so a preview that blessed
@@ -161,6 +189,18 @@ func (s *Server) dryRunSlots(stmts []directive.Statement, win termArgs) []envelo
 						"notify --on <session> --show --quiet"
 				} else if hasShow && !hasOn {
 					msg = "`--show` brings one session's window forward, so it needs `--on <session>`"
+				}
+				// `--level`'s FOUR WORDS ARE DECIDABLE FROM THE LINE, and the handler refuses any
+				// other (dogfood round 16 M1: `notify --level bogus hi` previewed valid-syntax and
+				// the call answered 400 "level must be info, success, warn, or error").
+				if msg == "" {
+					if lv, ok := expanded.Flag("level"); ok {
+						switch strings.TrimSpace(lv) {
+						case "info", "success", "warn", "error":
+						default:
+							msg = "`--level` takes info, success, warn, or error: `notify --level warn hi`"
+						}
+					}
 				}
 				if msg != "" {
 					slot := badRequest(expanded, msg)

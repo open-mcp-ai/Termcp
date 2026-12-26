@@ -81,7 +81,9 @@ func useHostAmbiguity(host string, matches []*session.Session) string {
 	}
 	sort.Strings(ids)
 	return fmt.Sprintf("%d records carry the name %q, so it does not say which one: %s. "+
-		"Address one by id (`ls %s` lists its channels), or `run use:%s $1` starts a fresh container.",
+		"Address one by id (`ls %s` lists its channels). `run use:%s $1` is the other way: it starts a NEW "+
+		"container, which is not one of these records, and nothing marks which record is the newest — compare "+
+		"`created` on each with `get <id>`.",
 		len(matches), session.UseHostSessionName(host), strings.Join(ids, ", "), ids[0], host)
 }
 

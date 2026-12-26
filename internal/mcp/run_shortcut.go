@@ -79,9 +79,15 @@ func (s *Server) runShortcut(ctx context.Context, args map[string]any, win termA
 		return shortcutRefusal("run is empty. Send the line to execute, or use cmd for the DSL " +
 			"(an empty cmd returns the guide; an empty run would run nothing, which is not the same request)."), true
 	}
-	if _, hasCmd := args["cmd"]; hasCmd && args["cmd"] != nil {
-		return shortcutRefusal("cmd and run are two different command lines and only one can run: " +
-			"cmd is the DSL (`run <channel> $1`, `read …`), run is one shell line handed over verbatim. Send one."), true
+	// AN EMPTY `cmd` IS NOT A COMMAND LINE (dogfood round 15 W7). `cmd` is "the DSL
+	// or nothing", and nothing is what returns the guide — so a client that always
+	// fills the field with "" sent ONE line (`run`) and was told it sent two. Only a
+	// name that carries something competes with `run`.
+	if v, hasCmd := args["cmd"]; hasCmd && v != nil {
+		if lineCmd, isString := v.(string); !isString || strings.TrimSpace(lineCmd) != "" {
+			return shortcutRefusal("cmd and run are two different command lines and only one can run: " +
+				"cmd is the DSL (`run <channel> $1`, `read …`), run is one shell line handed over verbatim. Send one."), true
+		}
 	}
 
 	target, shellMode, derr := shortcutTarget(args)

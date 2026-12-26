@@ -16,6 +16,12 @@ EVERY REPLY IS ONE OR MORE SLOTS, and each slot carries its own code and headers
 with three statements answers three slots, in order, and the Path header names the
 statement each one belongs to.
 
+THE TOOL RESULT IS FLAGGED AN ERROR WHEN ANY SLOT IS, and a client may print that flag
+as an ` + "`Error:`" + ` prefix in front of the FIRST slot's status line — even a ` + "`200 OK`" + ` one,
+because the flag describes the whole result and not that slot: ` + "`Error: TERM/1 200 OK`" + ` is a
+200 slot followed by a slot that failed. Read each slot's own status line and headers,
+not the prefix and not one code for the reply.
+
 CODES
   200  bytes, or a document. A ONE-SHOT THAT EXITED NON-ZERO STILL ANSWERS 200 — when it
        printed something: the call ran and its output was read, so the failing child is
@@ -82,8 +88,9 @@ CODES
   403  a capability or a human valve said no.
   404  the object named does not exist; which collection was searched is in Error-Code.
   409  the object exists in the wrong state (already closing, sealed, busy). The
-       Error-Code refines the state: session_not_running for a DEAD session's channel,
-       host_locked for a profile sealed to a key (help ui), conflict for the rest.
+       Error-Code refines the state: session_not_running for a DEAD session — its
+       channel, or a file call on it — host_locked for a profile sealed to a key
+       (help ui), conflict for the rest.
   422  this server is not configured to do it.
   500  the far end failed, or this server did. Retrying is not implied.
   504  the wait ran out; the work may still be running on the far side.
@@ -134,8 +141,10 @@ HEADERS THAT CHANGE WHAT YOU DO NEXT
   Warning                an inference, not a rule: the line was sent and this is the doubt.
   Matches / Until        a --grep count, and which completion marker ended the wait.
   Batch / Count          Batch says which address a slot belongs to in a multi-target
-                         reply; Count how many objects an answer covered (rm --dead
-                         --dry-run counts what it would erase).
+                         reply; Count how many objects an answer covered. It rides
+                         the answer ` + "`rm --dead --dry-run`" + ` DISPATCHES as its own
+                         dry run; the TOOL's ` + "`dry_run:true`" + ` stops before dispatch,
+                         so it answers Verdict (and no Target) and never Count.
 
 HEADERS ON EVERY REPLY OR EVERY REFUSAL
   Path                   the statement this slot belongs to, as EXPANDED (an alias or a
@@ -153,7 +162,7 @@ HEADERS ON EVERY REPLY OR EVERY REFUSAL
                          the verb's example is a channel read (a different statement to
                          reconcile), and a refusal a verb makes about a word it did parse
                          (` + "`help --errors`" + ` with no page) carries neither. A verb's OWN
-                         refusal in its own slot (help ls host --json) appends its Example:
+                         refusal in its own slot (ls host --json) appends its Example:
                          as the LAST LINE OF THE BODY instead — a header pair is the
                          parser's mark that the whole cmd is the one slot.
   Trimmed / Sampled /    what a window dropped, and how the remainder was sampled.

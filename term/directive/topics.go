@@ -220,9 +220,9 @@ failure each shape replaces, with its count.`
 Counts are from the same 4625 calls.
 
   command= instead of cmd                                     68
-    Refused with "unknown argument command; term takes cmd, …". ` + "`command`" + ` is
-    accepted as an alias when cmd is absent, so the habit costs nothing — but the
-    argument's name is cmd.
+    Refused then with "unknown argument command; term takes cmd, …" — measured
+    before the alias: ` + "`command`" + ` is accepted as an alias when cmd is absent now,
+    so the habit costs nothing, but the argument's name is cmd.
 
   a shell line where a directive goes                          75
     "run use:<host> ls /" (38) or a bare "ps" / "cd" / "cat" as the first word (37).
@@ -265,7 +265,11 @@ host); ` + "`ls --all`" + ` prints its channels instead (` + "`<id>:<n>  exited 
 where column 3 is the mode) and a container that has exited prints only as those rows.
 ` + "`ls use:<host>`" + ` and ` + "`get use:<host>`" + ` address the record by that name in every
 state — the live container, or the retained record(s) after it exited; several
-retained records are the 400 that names their ids. ` + "`ls <host>`" + ` without the prefix
+retained records are the 400 that names their ids, and ` + "`close use:<host>`" + ` on
+several is refused the same way. Each retained record is one container from one run:
+nothing marks the newest, so two of them differ only by ` + "`created`" + ` and by the
+channels ` + "`ls <id>`" + ` lists — compare ` + "`created`" + ` and pick the id you mean.
+` + "`ls <host>`" + ` without the prefix
 is about the sessions opened on that profile, and
 the pool's session is not one of them. ` + "`close use:<host>`" + `
 (or ` + "`close`" + ` on its id) DOES close it — the container is shared, so it ends for every
