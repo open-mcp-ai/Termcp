@@ -217,8 +217,10 @@ func TestBridgeKeepAlive(t *testing.T) {
 		{true, "6s", 6 * time.Second, 2 * time.Second},
 		{true, "9s", 9 * time.Second, 3 * time.Second},
 		{false, "6s", 6 * time.Second, daemon.DefaultIdleTimeout / 3},
-		// A disabled countdown needs no pings.
-		{true, "0", 0, 0},
+		// A disabled countdown needs no pinging to stay alive, but the ping is
+		// also the only thing that SEES the instance go while no session exists,
+		// so it runs at the default interval anyway.
+		{true, "0", 0, daemon.DefaultIdleTimeout / 3},
 		// Pings stay frequent enough to matter for very short countdowns.
 		{true, "1ms", time.Millisecond, 250 * time.Millisecond},
 	}
@@ -260,9 +262,9 @@ func TestKeepAliveForActualCountdown(t *testing.T) {
 		idle time.Duration
 		want time.Duration
 	}{
-		{0, 0},                               // never auto-exits: nothing to hold off
-		{6 * time.Second, 2 * time.Second},   // a custom short countdown
-		{30 * time.Second, 10 * time.Second}, // the default
+		{0, daemon.DefaultIdleTimeout / 3},                 // no countdown: still pings, to see the instance go
+		{6 * time.Second, 2 * time.Second},                 // a custom short countdown
+		{30 * time.Second, 10 * time.Second},               // the default
 		{10 * time.Minute, 3*time.Minute + 20*time.Second}, // a long countdown
 		{300 * time.Millisecond, 250 * time.Millisecond},   // the floor
 		{time.Millisecond, 250 * time.Millisecond},         // still the floor

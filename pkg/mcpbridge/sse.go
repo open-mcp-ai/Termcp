@@ -54,47 +54,13 @@ func readEvents(r io.Reader, onEvent func(event string, data []byte)) error {
 // requests). Opening it before initialize would make the peer mint a second
 // session instead of attaching to this one.
 func (b *bridge) startServerStream(sessionID string) {
-	// COMPARE-AND-SWAP IS THE ONCE-ONLY GATE for the FIRST session: the first caller
-	// wins, and it is the same check the lock used to make — a second endpoint event
-	// does not open a second stream.
-	b.sessionID.CompareAndSwap(nil, &sessionID)
-	b.openServerStream(sessionID)
-}
-
-// openServerStream opens the listening GET stream for sessionID unless that
-// session's stream is already running. Keyed by session rather than being a
-// one-time latch, because a revival arrives with a session that differs from the
-// last one.
-func (b *bridge) openServerStream(sessionID string) {
-	for {
-		cur := b.streamSID.Load()
-		if cur != nil && *cur == sessionID {
-			return
-		}
-		fresh := sessionID
-		if b.streamSID.CompareAndSwap(cur, &fresh) {
-			go b.readServerStream(sessionID)
-			return
-		}
-	}
-}
-
-// streamEnded is what the end of the listening stream means: terminal for a bridge
-// whose endpoint it cannot revive, only news for one that can — the next message
-// revives (forwardStreamable), and reviving here would spin when the instance ends
-// as fast as it is started. The finished stream is forgotten (streamSID) so the
-// next reply that names this same session opens a fresh one instead of being taken
-// for one still running — otherwise the carrier for server-initiated messages was
-// gone for good and nothing said so.
-func (b *bridge) streamEnded(sessionID, text string) {
-	if cur := b.streamSID.Load(); cur != nil && *cur == sessionID {
-		b.streamSID.CompareAndSwap(cur, nil)
-	}
-	if b.cfg.Revive != nil {
-		b.errf("mcpbridge: %s; the next message re-establishes the session", text)
+	// COMPARE-AND-SWAP IS THE ONCE-ONLY GATE: the first caller wins, and it is the
+	// same check the lock used to make — a second endpoint event does not open a
+	// second stream.
+	if !b.sessionID.CompareAndSwap(nil, &sessionID) {
 		return
 	}
-	b.fail(nil, text)
+	go b.readServerStream(sessionID)
 }
 
 func (b *bridge) readServerStream(sessionID string) {
@@ -111,12 +77,12 @@ func (b *bridge) readServerStream(sessionID string) {
 		if b.ctx.Err() != nil {
 			return // the bridge is shutting down, not failing
 		}
-		b.streamEnded(sessionID, fmt.Sprintf("GET %s: %v", b.cfg.URL, err))
+		b.fail(nil, fmt.Sprintf("GET %s: %v", b.cfg.URL, err))
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b.streamEnded(sessionID, fmt.Sprintf("GET %s: the server answered %s", b.cfg.URL, resp.Status))
+		b.fail(nil, fmt.Sprintf("GET %s: the server answered %s", b.cfg.URL, resp.Status))
 		return
 	}
 	err = b.relaySSE(resp.Body)
@@ -124,10 +90,10 @@ func (b *bridge) readServerStream(sessionID string) {
 		return // shutdown unblocked the stream; not a failure
 	}
 	if err != nil {
-		b.streamEnded(sessionID, err.Error())
+		b.fail(nil, err.Error())
 		return
 	}
-	b.streamEnded(sessionID, fmt.Sprintf("GET %s: the server closed the event stream", b.cfg.URL))
+	b.fail(nil, fmt.Sprintf("GET %s: the server closed the event stream", b.cfg.URL))
 }
 
 // runSSE serves the SSE transport: one GET event stream carries everything.

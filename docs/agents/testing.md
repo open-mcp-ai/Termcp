@@ -230,6 +230,16 @@ satisfies. Poll on the state you actually want (`get ext <name>` reports whether
 the channel is still assigned), or match the status text, and let the deadline
 prove the failure.
 
+**An event you observed is not the state you are about to assert on.** Seeing
+A does not mean B has happened, even when the code starts B right after A: a
+goroutine that was just spawned has not run yet. A bridge test waited for the
+initialize reply and then shut the server down — but the listening GET stream
+is opened by a goroutine started when that reply arrives, so a slow runner shut
+the instance down first and the bridge got a `404 unknown session` instead of
+the closed stream the test was about. The bridge still ended, on the other
+path, and the stderr assertion failed. Poll on the state itself (`HasAttachedStream()`
+told the test whether anybody was listening) before acting on it.
+
 ### Rule 3: sleep only between probes, never as the wait itself
 
 `time.Sleep` inside a polling loop is a backoff. `time.Sleep` standing in for

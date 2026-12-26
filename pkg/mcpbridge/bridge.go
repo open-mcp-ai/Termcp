@@ -81,17 +81,6 @@ type Config struct {
 	// that instance does not serve.
 	PresencePath string
 
-	// Revive, when set, is how the bridge asks whoever launched it to make the
-	// endpoint answer again after the instance behind it has gone: `termcp daemon
-	// stdio` owns the instance it fronts, and that instance exits on its idle
-	// countdown, is killed, or crashes. The bridge then re-establishes the MCP
-	// session itself — replaying the initialize frame the client already sent,
-	// because the client will not send it again on a pipe that never closed — and
-	// retries the message that failed. Nil keeps failures terminal: an endpoint this
-	// process did not start is not one it may bring back. The streamable transport
-	// only — the SSE transport's single event stream keeps its terminal failures.
-	Revive func(ctx context.Context) error
-
 	// DialContext, when set, is the network dialer used for HTTP and SSE requests.
 	// Used when the endpoint is reached through a remote host's network via an
 	// SSH client dialer, rather than dialed directly from this machine.
@@ -127,19 +116,17 @@ func Run(ctx context.Context, cfg Config) error {
 		client.Transport = &http.Transport{DialContext: cfg.DialContext}
 	}
 	b := &bridge{
-		cfg:       cfg,
-		ctx:       ctx,
-		cancel:    cancel,
-		client:    client,
-		fatal:     make(chan error, 1),
-		outTok:    make(chan struct{}, 1),
-		errTok:    make(chan struct{}, 1),
-		reviveTok: make(chan struct{}, 1),
+		cfg:    cfg,
+		ctx:    ctx,
+		cancel: cancel,
+		client: client,
+		fatal:  make(chan error, 1),
+		outTok: make(chan struct{}, 1),
+		errTok: make(chan struct{}, 1),
 	}
 
 	b.outTok <- struct{}{}
 	b.errTok <- struct{}{}
-	b.reviveTok <- struct{}{}
 	wake := make(chan struct{})
 	b.pendingWake.Store(&wake)
 	if cfg.ReadyTimeout > 0 {
@@ -260,8 +247,6 @@ type bridge struct {
 
 	sessionID  atomic.Pointer[string] // streamable mode: captured from initialize reply; nil until then
 	messageURL atomic.Pointer[string] // SSE mode: POST target learned from endpoint event; nil until then
-	initMsg    atomic.Pointer[[]byte] // the client's initialize frame, replayed by revive
-	streamSID  atomic.Pointer[string] // the session whose listening GET stream is running
 
 	// outTok and errTok serialise writes to stdout and stderr, with different
 	// waiting policies because the two streams fail differently. stdout has a door
@@ -270,11 +255,8 @@ type bridge struct {
 	// best-effort only: a diagnostic must never wait behind the failure it describes.
 	outTok chan struct{}
 	errTok chan struct{}
-	// reviveTok is the one-slot gate that keeps a revival single-flight; it is taken
-	// with a select on ctx so no caller waits on it without a way out.
-	reviveTok chan struct{}
-	fatal     chan error     // buffered(1): first terminal error wins
-	wg        sync.WaitGroup // in-flight forwards, drained when stdin closes
+	fatal  chan error     // buffered(1): first terminal error wins
+	wg     sync.WaitGroup // in-flight forwards, drained when stdin closes
 
 	// pending counts replies still owed per forwarded request id. A sync.Map of
 	// atomic counters: each entry is one id's whole state, and the only cross-entry
@@ -302,7 +284,6 @@ func (b *bridge) readStdin() error {
 		if msg := bytes.TrimSpace(line); len(msg) > 0 {
 			if first && !b.cfg.SSE {
 				first = false
-				b.rememberInit(msg)
 				b.forward(msg)
 			} else {
 				first = false
@@ -329,27 +310,17 @@ func (b *bridge) forward(msg []byte) {
 }
 
 // forwardStreamable POSTs one MCP message to the streamable-HTTP endpoint and
-// relays the reply. Failures are terminal — a client waiting on a bridge whose
-// session is gone must be told, not hung — except the two a launcher can repair
-// (see Revive): the instance is unreachable, or the server answered 404 "unknown
-// session", which is the protocol's "start over" that the client cannot act on
-// because the session id is a header the bridge owns.
+// relays the reply.
+//
+// EVERY FAILURE IS TERMINAL, INCLUDING THE INSTANCE BEING GONE. The bridge does
+// not outlive the instance it fronts: `daemon stdio` holds the same binary the
+// instance runs from, and a process that stays on would keep that file locked —
+// on Windows it cannot be replaced at all — with nothing left to talk to. Ending
+// here is what lets the MCP host relaunch the bridge, which starts a new instance
+// from whatever binary is on disk now. The client sees the failed message as a
+// JSON-RPC error and the bridge exits non-zero.
 func (b *bridge) forwardStreamable(msg []byte) {
-	used := b.getSession()
 	resp, err := b.postStreamable(msg)
-	if why := deadEndpoint(resp, err); why != "" && b.cfg.Revive != nil {
-		if resp != nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			resp = nil
-		}
-		if rerr := b.revive(why, used); rerr != nil {
-			err = rerr
-		} else {
-			// ONE RETRY, on the session the revival just minted.
-			resp, err = b.postStreamable(msg)
-		}
-	}
 	if err != nil {
 		b.fail(msg, fmt.Sprintf("POST %s: %v", b.cfg.URL, err))
 		return
@@ -357,14 +328,6 @@ func (b *bridge) forwardStreamable(msg []byte) {
 	defer resp.Body.Close()
 	if sid := resp.Header.Get(sessionHeader); sid != "" {
 		b.startServerStream(sid)
-	} else if sid := b.getSession(); sid != "" {
-		// THE CARRIER IS NOT THE SESSION. A GET stream can die while the session it
-		// watched is still alive (a proxy timeout, a half-closed connection), and a
-		// later POST succeeds on the session regardless — which used to leave the
-		// bridge with no stream at all and nothing saying so. A POST that just
-		// worked is proof the session exists; reopen the carrier for it. No-op while
-		// that session's stream is running.
-		b.openServerStream(sid)
 	}
 	switch resp.StatusCode {
 	case http.StatusAccepted:
@@ -466,10 +429,6 @@ func (b *bridge) postStreamable(msg []byte) (*http.Response, error) {
 	return b.postMCP(msg, b.getSession())
 }
 
-// postFresh POSTs a frame with no session header: initialize is the only frame that
-// may arrive without one, and a revival has no session to present yet.
-func (b *bridge) postFresh(msg []byte) (*http.Response, error) { return b.postMCP(msg, "") }
-
 func (b *bridge) postMCP(msg []byte, sid string) (*http.Response, error) {
 	// NO DEADLINE HERE, deliberately: this POST's response body IS the tool's answer,
 	// so a fixed cap would cut a legitimately slow call at 30s. The wait is the
@@ -485,81 +444,6 @@ func (b *bridge) postMCP(msg []byte, sid string) (*http.Response, error) {
 	}
 	b.authorize(req)
 	return b.client.Do(req)
-}
-
-// deadEndpoint reports why a POST needs the session re-established, or "" when the
-// answer is usable.
-func deadEndpoint(resp *http.Response, err error) string {
-	switch {
-	case err != nil:
-		return err.Error()
-	case resp.StatusCode == http.StatusNotFound:
-		return "the server no longer knows this session"
-	}
-	return ""
-}
-
-// rememberInit keeps the client's initialize frame: it is the only frame that mints
-// a session, so reviving the endpoint means sending it again.
-func (b *bridge) rememberInit(msg []byte) {
-	if b.cfg.Revive == nil {
-		return
-	}
-	frame := append([]byte(nil), msg...)
-	b.initMsg.CompareAndSwap(nil, &frame)
-}
-
-// revive re-establishes the session after the instance behind the endpoint went
-// away: Revive brings the instance back, then the client's own initialize frame is
-// replayed to mint a new session. THE REPLY IS READ FOR ITS HEADER ONLY and
-// dropped — the client did its handshake once, over a pipe that never closed, and a
-// second initialize result would be a message the bridge invented.
-//
-// failedSID is the session the failing call used: when it is no longer the current
-// one, another caller has already revived and this call only has to retry.
-func (b *bridge) revive(why, failedSID string) error {
-	if b.reviveTok != nil {
-		select {
-		case <-b.reviveTok:
-			defer func() { b.reviveTok <- struct{}{} }()
-		case <-b.ctx.Done():
-			return b.ctx.Err()
-		}
-	}
-	if b.getSession() != failedSID {
-		return nil
-	}
-	b.errf("mcpbridge: %s: %s; re-establishing the session", b.cfg.URL, why)
-	if err := b.cfg.Revive(b.ctx); err != nil {
-		return fmt.Errorf("re-establishing the instance: %w", err)
-	}
-	if failedSID == "" {
-		// NOTHING TO RE-ESTABLISH: the call that failed was the initialize itself, so
-		// the retry mints the session — it is the only frame that may arrive without
-		// one, and replaying it here would mint a second session the client never saw.
-		return nil
-	}
-	frame := b.initMsg.Load()
-	if frame == nil {
-		return errors.New("no initialize frame was relayed, so there is nothing to re-initialize with")
-	}
-	resp, err := b.postFresh(*frame)
-	if err != nil {
-		return fmt.Errorf("initialize on the new instance: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("initialize on the new instance: the server answered %s", resp.Status)
-	}
-	sid := resp.Header.Get(sessionHeader)
-	if sid == "" {
-		return errors.New("initialize on the new instance named no session")
-	}
-	b.sessionID.Store(&sid)
-	b.openServerStream(sid)
-	b.errf("mcpbridge: session re-established; the relay continues")
-	return nil
 }
 
 func (b *bridge) getSession() string {

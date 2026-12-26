@@ -33,8 +33,7 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 	// The two launcher actions differ in lifecycle: the stdio action's instance
 	// belongs to the bridge session and gets the default countdown (the bridge keeps
 	// it alive while attached), while a `daemon start` instance is meant to run until
-	// stopped — or until an explicit --idle-timeout says otherwise. Computed once: a
-	// revival gives the replacement the same life as the instance it replaces.
+	// stopped — or until an explicit --idle-timeout says otherwise.
 	spawnIdle := idleTimeoutArg
 	if spawnIdle == "" {
 		spawnIdle = "0"
@@ -86,7 +85,8 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 		// effective value) instead of assuming the default: a pre-existing
 		// instance started with --idle-timeout 6s would otherwise die under a
 		// bridge that pings every 10s. A manually started instance reports 0 (no
-		// countdown), which needs no pings at all.
+		// countdown): keepAliveFor still answers the default interval, because the
+		// ping is also how the bridge notices an instance that has gone.
 		keepAlive := bridgeKeepAlive(ensureDaemon, idleTimeoutArg, idleTimeout)
 		if targetOnLocalInstance(cfg, target.URL) {
 			rep := daemon.InspectEndpoint(ctx, cfg.Host, cfg.Port, daemon.Credential(cfg))
@@ -107,7 +107,7 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 				keepAlive = keepAliveFor(rep.Info.IdleTimeout())
 			}
 		}
-		if err := stdioBridge(ctx, cfg, target, keepAlive, namespace, ensureRevive(cfg, ensureDaemon, target, spawnIdle)); err != nil && !errors.Is(err, context.Canceled) {
+		if err := stdioBridge(ctx, cfg, target, keepAlive, namespace); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(os.Stderr, "stdio bridge: %v\n", err)
 			os.Exit(1)
 		}
@@ -123,27 +123,13 @@ func runDaemonFront(cfg *config.Config, ensureDaemon, stdio bool, idleTimeoutArg
 // than two callers of the same global view. An invalid name is refused here, at
 // startup, rather than left for the instance to reject one request at a time — a
 // bridge that fails on its first call is much harder to diagnose than a flag.
-// ensureRevive is the bridge's way back to an instance this process owns: nil when
-// this invocation started nothing (a standalone `termcp stdio` bridges an endpoint
-// somebody else runs, and respawning it would be a second instance or a surprise),
-// otherwise the Ensure that brings the same instance back with the same countdown.
-func ensureRevive(cfg *config.Config, ensureDaemon bool, target bridgeTarget, spawnIdle string) func(context.Context) error {
-	if !ensureDaemon || !targetOnLocalInstance(cfg, target.URL) {
-		return nil
-	}
-	return func(ctx context.Context) error {
-		res, err := daemon.Ensure(ctx, cfg, spawnIdle)
-		if err != nil {
-			return err
-		}
-		if res.Spawned {
-			fmt.Fprintf(os.Stderr, "daemon: instance was gone; started a new one (pid %d)\n", res.Info.PID)
-		}
-		return nil
-	}
-}
-
-func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, keepAlive time.Duration, namespace string, revive func(context.Context) error) error {
+//
+// THE BRIDGE ENDS WHEN ITS INSTANCE DOES. It does not restart one: a bridge that
+// stayed on would hold the binary it runs from (the same file as the instance's,
+// locked on Windows) while relaying into a port nobody listens on. Exiting
+// non-zero is the signal the MCP host needs to relaunch `daemon stdio`, which then
+// starts a new instance from whatever binary is on disk.
+func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, keepAlive time.Duration, namespace string) error {
 	nsName := strings.TrimSpace(namespace)
 	if err := ns.ValidCallerName(nsName); err != nil {
 		return fmt.Errorf("--namespace: %w", err)
@@ -158,7 +144,6 @@ func stdioBridge(ctx context.Context, cfg *config.Config, target bridgeTarget, k
 		Token:     daemon.Credential(cfg),
 		Headers:   headers,
 		KeepAlive: keepAlive,
-		Revive:    revive,
 		In:        os.Stdin,
 		Out:       os.Stdout,
 		Err:       os.Stderr,

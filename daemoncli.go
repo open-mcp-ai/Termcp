@@ -57,6 +57,10 @@ func runDaemonHelp(w io.Writer) {
 	fmt.Fprintln(w, "Actions other than stdio are non-blocking: they run, report, and exit. stdio")
 	fmt.Fprintln(w, "turns the process into the bridge and blocks; a running bridge counts as a")
 	fmt.Fprintln(w, "connection, so the instance it fronts stays up for as long as the bridge lives.")
+	fmt.Fprintln(w, "It ends with that instance: when the instance goes away (stopped, or its idle")
+	fmt.Fprintln(w, "countdown fired) the bridge reports it, exits non-zero, and does not start a")
+	fmt.Fprintln(w, "replacement — the client relaunches the command, which then starts a new")
+	fmt.Fprintln(w, "instance from whatever binary is on disk.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Parameters that influence these commands:")
 	fmt.Fprintln(w, "  --host, --port          the endpoint itself (http://127.0.0.1:18765 by")
@@ -81,8 +85,10 @@ func runDaemonHelp(w io.Writer) {
 	fmt.Fprintln(w, "The stdio bridge is a standalone command: a stdio-to-HTTP MCP bridge between")
 	fmt.Fprintln(w, "this process's stdin/stdout and the termcp HTTP MCP endpoint at --host/--port")
 	fmt.Fprintln(w, "(http://127.0.0.1:18765/stream by default; an instance must be answering")
-	fmt.Fprintln(w, "there). It blocks until its input closes. The daemon subcommand's stdio")
-	fmt.Fprintln(w, "action is the combined form that first makes sure an instance does:")
+	fmt.Fprintln(w, "there). It blocks until its input closes or the endpoint fails: a bridge")
+	fmt.Fprintln(w, "that cannot reach its instance exits non-zero instead of relaying into a dead")
+	fmt.Fprintln(w, "port. The daemon subcommand's stdio action is the combined form that first")
+	fmt.Fprintln(w, "makes sure an instance does:")
 	fmt.Fprintln(w, "  termcp stdio                 standalone: relay stdin/stdout to the endpoint")
 	fmt.Fprintln(w, "  termcp daemon stdio          combined: ensure an instance first, then relay")
 	fmt.Fprintln(w, "The endpoint is the word right after stdio (or after the daemon action);")
@@ -221,11 +227,16 @@ var loopbackHosts = map[string]bool{"127.0.0.1": true, "localhost": true, "::1":
 // keepAliveFor is the ping interval at which a streamable bridge counts as a
 // live connection against a countdown of the given length. A third of the
 // countdown leaves room for a slow round trip; 250ms is the floor so a very
-// short countdown still gets a usable interval. A disabled countdown (0) needs
-// no pings.
+// short countdown still gets a usable interval.
+//
+// A DISABLED COUNTDOWN (0) STILL PINGS, AT THE DEFAULT INTERVAL. There is no
+// countdown to hold off, but the ping is also the only thing that sees the
+// instance go while the bridge has no session yet — no session, no listening
+// stream — and a bridge that outlives its instance is the whole defect
+// (`daemon stdio` holds the binary the instance runs from).
 func keepAliveFor(idle time.Duration) time.Duration {
 	if idle <= 0 {
-		return 0
+		idle = daemon.DefaultIdleTimeout
 	}
 	if iv := idle / 3; iv >= 250*time.Millisecond {
 		return iv

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -106,8 +107,12 @@ func requestID(msg []byte) json.RawMessage {
 
 // keepAliveLoop pings the instance on KeepAlive until a session exists — the
 // listening stream then takes over as the presence — or the bridge shuts
-// down. Failures are ignored: the pings are not the relay's business, and the
-// next real message reports an unreachable instance properly.
+// down. A ping that cannot reach the instance is TERMINAL: an instance that
+// answers no ping is gone, and a bridge with no session has no listening stream
+// of its own to notice that — it would otherwise sit on a dead port holding the
+// binary it runs from, which is exactly what `daemon stdio` must not do. HTTP
+// statuses are ignored: whether the instance likes the ping is not the question
+// here, only whether anything is listening at all.
 func (b *bridge) keepAliveLoop() {
 	t := time.NewTicker(b.cfg.KeepAlive)
 	defer t.Stop()
@@ -131,7 +136,8 @@ func (b *bridge) keepAliveLoop() {
 			if b.ctx.Err() != nil {
 				return
 			}
-			continue
+			b.fail(nil, fmt.Sprintf("GET %s: %v", target, err))
+			return
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
