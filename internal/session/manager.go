@@ -671,6 +671,25 @@ func (m *Manager) persistOne(id string) {
 	if s == nil {
 		return
 	}
+	// THE DIRECTORY LISTING IS TAKEN BEFORE THE SNAPSHOT, and the order is the whole
+	// of what keeps this reconciliation from eating a live shell's transcript.
+	//
+	// A shell the session no longer knows about is a leftover to delete below, and
+	// "no longer knows" is read off the snapshot. So a shell that APPEARS between the
+	// two reads looks exactly like a leftover — and its directory is created by its own
+	// first append, so the deletion that follows removes a live channel's log.bin. On
+	// Windows the append that arrives after that gets ENOENT from initLogDir/OpenFile,
+	// pipeToBuffer stops the transcript, and the channel answers `204` with
+	// `bytes */0` while its process exited 0: that is windows-latest `run use internal
+	// "echo beta"` failing on TestUseHostContainerIsPerHostSingleton, triggered by the
+	// persistOne the PREVIOUS shell's exit had just started.
+	//
+	// Listing first closes it: a directory present in the listing belongs to a shell
+	// that was already in shellHistory (the store is written before the first append,
+	// which is what creates the directory), so the snapshot taken afterwards contains
+	// it and it is kept; a shell created after the listing has no directory in that
+	// listing at all, so it is never a candidate.
+	onDisk, diskErr := m.store.ShellIDs(id)
 	sess := s.Info()
 	shells := s.SnapshotShells()
 
@@ -687,7 +706,7 @@ func (m *Manager) persistOne(id string) {
 	}
 	if s.incompleteShells {
 		slog.Warn("skipping shell deletion after incomplete restore", "session_id", id)
-	} else if onDisk, err := m.store.ShellIDs(id); err == nil {
+	} else if diskErr == nil {
 		for _, shellID := range onDisk {
 			if live[shellID] {
 				continue

@@ -235,26 +235,25 @@ func TestAStopThatLandsDuringAnAttemptWins(t *testing.T) {
 		t.Fatalf("StopNow: %v", err)
 	}
 
-	// The attempt finishes — and must not resurrect it. Poll for the settle rather
-	// than sleeping a fixed time: the deadline bounds how long a FAILURE takes to
-	// report, and a fast machine returns on the first observation.
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		st, _ := r.Status("always")
-		if st.Status == StatusAvailable {
-			t.Fatalf("an attempt that a Stop overtook marked the extension available: %+v", st)
-		}
-		if st.Instances == 0 && st.Status == StatusIdle {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	// The connection is closed through the manager, which is the same state the
-	// status reports; poll it rather than assume the close is synchronous.
-	for time.Now().Before(deadline) && len(r.sessMgr.ListAll()) > 0 {
-		time.Sleep(50 * time.Millisecond)
-	}
+	// THE ATTEMPT OUTLIVES THE PAUSE, so the settle is not a status word.
+	//
+	// StopNow marks the state stopped and idle and returns at once, while the dial the
+	// attempt was already inside keeps going: for as long as that dial takes, both the
+	// status and the session list say "nothing here", and the connection appears a
+	// moment later. Polling those two as the settle read a moment as a state, and on a
+	// loaded macOS runner the assertion below found the connection the loop had just
+	// declared absent. What ends the attempt is its probe goroutine, and r.probes is
+	// what the reconciler itself waits on (see Stop); startProbe counts a probe before
+	// its status says probing, so having seen that status means it is in the counter.
+	r.probes.Wait()
+
 	st, _ := r.Status("always")
+	if st.Status == StatusAvailable {
+		t.Fatalf("an attempt that a Stop overtook marked the extension available: %+v", st)
+	}
+	if st.Status != StatusIdle {
+		t.Errorf("status after a paused attempt = %q, want idle", st.Status)
+	}
 	if !st.Stopped {
 		t.Error("the pause was lost")
 	}

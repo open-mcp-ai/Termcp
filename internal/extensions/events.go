@@ -461,6 +461,14 @@ func (r *Reconciler) run(ctx context.Context) {
 // must not delay the other extensions or the walk.
 func (r *Reconciler) startProbe(ctx context.Context, name, target string) {
 	st := r.stateFor(name, target)
+	// THE PROBE IS IN THE COUNTER BEFORE THE STATE SAYS "PROBING".
+	//
+	// r.probes is how the reconciler waits for an attempt to end (Stop does), so a
+	// caller that has just seen StatusProbing is entitled to wait on it. Registering
+	// after the claim published that status left a window in which the state said an
+	// attempt was running and the counter said there was nothing to wait for — so
+	// `r.probes.Wait()` returned while the dial was still going to happen.
+	r.probes.Add(1)
 	// ONE ATOMIC STEP: claim the probe. A second caller that finds it already
 	// probing returns without starting a second dial.
 	claimed := st.updateClaim(func(d *extStateData) bool {
@@ -471,10 +479,10 @@ func (r *Reconciler) startProbe(ctx context.Context, name, target string) {
 		return true
 	})
 	if !claimed {
+		r.probes.Done()
 		return
 	}
 	r.notifyChange(name)
-	r.probes.Add(1)
 	go func() {
 		defer r.probes.Done()
 		r.probe(ctx, name, target)
