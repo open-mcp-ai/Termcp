@@ -379,6 +379,24 @@ func fingerprint(ext *Extension) string {
 		}
 		b.WriteByte('|')
 	}
+	// CHANNELS ARE WHAT RUNS (#331), so a channel edit is an edit to the thing itself.
+	// They were left out because the top-level fields already describe the ONE channel
+	// a v1 template has — and every field of a [[channel]] list is reflected in none
+	// of them, so `apply ext` answered "nothing it can see had changed" about a file
+	// whose whole process had been replaced. Only a printed directory listing noticed,
+	// and incidentally: its name+size+mtime comparison is a cache, not a contract.
+	b.WriteByte('|')
+	for _, c := range ext.Channels {
+		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%d:%d", c.Name, c.Kind, c.Target, c.Mode, c.Command, c.Default, c.Rows, c.Cols)
+		for _, a := range c.Args {
+			fmt.Fprintf(&b, "%q,", a)
+		}
+		fmt.Fprintf(&b, "|%q|", c.URL)
+		for _, name := range sortedKeys(c.Headers) {
+			fmt.Fprintf(&b, "%q=%q,", name, c.Headers[name])
+		}
+		b.WriteByte('|')
+	}
 	fmt.Fprintf(&b, "|%d|%d|%t", ext.Rows, ext.Cols, ext.IsEnabled())
 	return b.String()
 }

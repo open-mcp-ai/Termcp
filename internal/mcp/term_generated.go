@@ -1738,12 +1738,17 @@ func (s *Server) directiveExtensionUse(ctx context.Context, stmt directive.State
 	// from the peer address.
 	var peerSession string
 	if sessID, _ := doc["session_id"].(string); sessID != "" {
-		if ext, err := s.extensions.Store().Load(name); err == nil && strings.TrimSpace(ext.URL) != "" {
-			_, handle, slot, ok := s.mountExtPeer(ctx, ext, sessID, name)
-			if ok && slot.Code >= 400 {
-				return slot
+		// AN ENDPOINT IS THE DEFAULT CHANNEL'S (issue #331), not the top-level url: a
+		// template written as a [[channel]] list has none, and reading that empty field
+		// hid its peer from the very reply that was supposed to hand its handle over.
+		if ext, err := s.extensions.Store().Load(name); err == nil {
+			if _, isEndpoint := ext.Endpoint(); isEndpoint {
+				_, handle, slot, ok := s.mountExtPeer(ctx, ext, sessID, name)
+				if ok && slot.Code >= 400 {
+					return slot
+				}
+				peerHandle, peerSlot, peerSession = handle, slot, sessID
 			}
-			peerHandle, peerSlot, peerSession = handle, slot, sessID
 		}
 	}
 	slot := generatedSlot(stmt, win, compactDocument(extDocSummary(doc, peerHandle, boolFlag(stmt, "all"))))

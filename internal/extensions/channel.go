@@ -292,6 +292,23 @@ func (e *Extension) ChannelNamed(name string) (Channel, bool) {
 	return Channel{}, false
 }
 
+// Endpoint returns the channel an MCP endpoint is dialled from: the default one,
+// when it is an http channel.
+//
+// BOTH SPELLINGS ANSWER HERE. A top-level `url` is one http channel once
+// EffectiveChannels has run, so this is the same question `e.URL != ""` answers —
+// and that is exactly why the checks that read `e.URL` directly were wrong: a
+// template written as a [[channel]] list has no top-level url at all, so its
+// endpoint was read as no endpoint and `call ext:<name>` typed JSON-RPC frames at
+// a template the surface had just mounted as a peer.
+func (e *Extension) Endpoint() (Channel, bool) {
+	ch, ok := e.ChannelNamed("")
+	if !ok || ch.Kind != ChannelHTTP || strings.TrimSpace(ch.URL) == "" {
+		return Channel{}, false
+	}
+	return ch, true
+}
+
 // ChannelNames lists the channel names in declared order, for a hint that has to
 // say what the legal answers are.
 func (e *Extension) ChannelNames() []string {

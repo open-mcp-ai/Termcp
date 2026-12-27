@@ -3,11 +3,15 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/open-mcp-ai/termcp/internal/extensions"
+	"github.com/open-mcp-ai/termcp/internal/jrpc"
+	"github.com/open-mcp-ai/termcp/internal/sshclient"
+	"github.com/open-mcp-ai/termcp/internal/sshconfig"
 	"github.com/open-mcp-ai/termcp/term/directive"
 	"github.com/open-mcp-ai/termcp/term/envelope"
 )
@@ -86,7 +90,14 @@ func extPeerKey(sessionID, name string) string { return sessionID + "\x00" + nam
 // headers carries the template's `--headers`, which is the whole reason this path
 // could not exist before `jrpc.OpenWithHeaders`: a credential had nowhere to go.
 func (s *Server) mountExtPeer(ctx context.Context, ext *extensions.Extension, sessionID, name string) (*jrpcHandle, string, envelope.Slot, bool) {
-	if ext == nil || strings.TrimSpace(ext.URL) == "" {
+	if ext == nil {
+		return nil, "", envelope.Slot{}, false
+	}
+	// THE ENDPOINT IS THE CHANNEL'S, NOT THE TOP-LEVEL URL (#331). A template written
+	// as a [[channel]] list has no ext.URL at all, and reading that empty field sent
+	// every such extension down the `command` branch — so the peer was never mounted
+	// and `call ext:<name>` typed JSON-RPC frames at a pipe channel instead.
+	if _, ok := ext.Endpoint(); !ok {
 		return nil, "", envelope.Slot{}, false
 	}
 	if sessionID == "" {
@@ -179,16 +190,37 @@ func (s *Server) mountExtPeer(ctx context.Context, ext *extensions.Extension, se
 // dialExtPeer performs the mount itself: the open, the handle lookup and the
 // registry entry. It is called by exactly one caller per key, with no lock held.
 func (s *Server) dialExtPeer(ctx context.Context, ext *extensions.Extension, sessionID, name string) (*jrpcHandle, string, envelope.Slot, bool) {
+	ch, ok := ext.Endpoint()
+	if !ok {
+		return nil, "", envelope.Slot{}, false
+	}
+	// THE REQUEST LEAVES FROM THE CHANNEL'S TARGET (#233). An http channel's session is
+	// the loopback one — what runs on it is termcp's own relay — so dialling the URL
+	// through that session sent `127.0.0.1:20605` to THIS machine's loopback and
+	// answered `connection refused` for an endpoint that was up on the far host all
+	// along. The dialer is the egress machine's transport, the same one `--via` uses.
+	dial, release, derr := s.extPeerDial(ctx, ch.DialHost(ext.Target))
+	if derr != nil {
+		return nil, "", envelope.Slot{Code: 502, Headers: map[string]string{
+			"Error-Code": CodeConnectionFailed,
+		}, Body: name + "'s endpoint leaves from " + ch.DialHost(ext.Target) + ": " + derr.Error()}, true
+	}
 	// The open itself goes through the same path a hand-written `open <session> mcp
 	// <url>` does, so admission, the capability door, the handshake and the tool
 	// listing are not re-implemented here — they are the peer layer's, unchanged.
 	stmt := directive.Statement{Op: "mcp", Path: "open ext " + name, Target: sessionID}
-	slot := s.jrpcOpenWithHeaders(ctx, stmt, "mcp", sessionID, ext.URL, ext.Headers)
+	slot := s.jrpcOpenOn(ctx, stmt, "mcp", sessionID, ch.URL, ch.Headers, dial, release)
 	if slot.Code >= 400 {
+		if release != nil {
+			release()
+		}
 		return nil, "", slot, true
 	}
 	handle := slot.Headers["Handle"]
 	if handle == "" {
+		if release != nil {
+			release()
+		}
 		return nil, "", slot, true
 	}
 	var h *jrpcHandle
@@ -202,6 +234,33 @@ func (s *Server) dialExtPeer(ctx context.Context, ext *extensions.Extension, ses
 		rememberPeer(sessionID, "mcp", h.index, &peerSpec{extName: name})
 	}
 	return h, handle, slot, true
+}
+
+// extPeerDial returns a dialer that leaves from the extension's egress host, and the
+// lease release that gives its transport back when the peer is done with it (#233).
+//
+// A nil dial and nil release mean "the session's own connection": target = internal
+// (or no target at all) leaves from this process's network, which is exactly what the
+// session dialer does. Anything else is the machine the channel names, reached through
+// the same pooled transport `--via` and an ordinary session use — so a host termcp is
+// already connected to is not dialled twice.
+func (s *Server) extPeerDial(ctx context.Context, host string) (jrpc.DialFunc, func(), error) {
+	host = strings.TrimSpace(host)
+	if host == "" || sshconfig.IsInternalName(host) {
+		return nil, nil, nil
+	}
+	cli, release, err := s.acquireSSHTransport(ctx, "use:"+host)
+	if err != nil {
+		return nil, nil, err
+	}
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, derr := cli.Dial(network, addr)
+		if derr != nil {
+			return nil, sshclient.UnwrapChannelError(derr)
+		}
+		return jrpc.NoDeadlineConn(conn), nil
+	}
+	return dial, release, nil
 }
 
 // unmountExtPeer closes the peer mounted for one extension instance and forgets it.
@@ -239,7 +298,7 @@ func (s *Server) closeExtPeer(h *jrpcHandle) {
 		return
 	}
 	jrpcChannels.Delete(peerKey(h.sessionID, h.kind, h.index))
-	_ = h.ch.Close()
+	h.closeChannel()
 }
 
 // extPeerHandleOf reports the peer mounted for an extension instance, if any.

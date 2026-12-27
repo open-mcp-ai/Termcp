@@ -122,7 +122,7 @@ func (s *Server) resolveExtAddress(ctx context.Context, stmt directive.Statement
 		return stmt, &slot
 	}
 	out := stmt
-	if strings.TrimSpace(ext.URL) != "" {
+	if _, isEndpoint := ext.Endpoint(); isEndpoint {
 		// A URL EXTENSION IS MOUNTED AS A REAL MCP PEER, exactly as `open ext` does it. The
 		// mount is idempotent and fingerprint-checked, so a second call joins the peer that
 		// exists instead of dialling a second one.
@@ -296,7 +296,7 @@ func (s *Server) extToolNames(ctx context.Context, stmt directive.Statement, nam
 		}
 		return "", "did not start: " + firstLineOf(err.Error())
 	}
-	if strings.TrimSpace(ext.URL) != "" {
+	if _, isEndpoint := ext.Endpoint(); isEndpoint {
 		h, _, slot, ok := s.mountExtPeer(ctx, ext, st.SessionID, name)
 		if !ok || slot.Code >= 400 || h == nil {
 			return "", "endpoint did not answer: " + firstLineOf(slot.Body)

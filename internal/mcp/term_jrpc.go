@@ -115,6 +115,12 @@ type jrpcHandle struct {
 	// browser's live signature over it, which is the difference between a URL that
 	// works and one that only works from here.
 	dial jrpc.DialFunc
+	// release gives back the transport lease this peer dialled through, when it holds
+	// one. An extension's endpoint dials from the channel's egress host (#233) and
+	// that is a pooled lease: letting it go keeps the host's connection warm for the
+	// linger window instead of pinning a lease that nothing will ever release. Nil for
+	// a peer that travels on its session's own connection.
+	release func()
 	// httpBase is the http:// endpoint the peer was opened through, when it was.
 	// A browser publishes /json/protocol there; a bare ws:// URL has no such
 	// address, and `get <peer> protocol` says so rather than guessing.
@@ -130,6 +136,22 @@ type jrpcHandle struct {
 	initOnce sync.Once
 	initDone chan struct{}
 	initErr  error
+}
+
+// closeChannel ends the connection and gives back the lease it dialled on, if any.
+//
+// ONE PLACE, because the two are one act: every close site that only closed the socket
+// would leak the egress transport it was holding until the process ended.
+func (h *jrpcHandle) closeChannel() {
+	if h == nil {
+		return
+	}
+	if h.ch != nil {
+		_ = h.ch.Close()
+	}
+	if h.release != nil {
+		h.release()
+	}
 }
 
 // jrpcOpen connects a URL THROUGH a session and hands back a handle.
@@ -156,6 +178,14 @@ func (s *Server) jrpcOpen(ctx context.Context, stmt directive.Statement, op, ses
 // relay process on a pipe channel, because this function had nowhere to put a
 // credential; now it takes them and the extension is mounted as a real peer.
 func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Statement, op, sessionID, rawURL string, headers map[string]string) envelope.Slot {
+	return s.jrpcOpenOn(ctx, stmt, op, sessionID, rawURL, headers, nil, nil)
+}
+
+// jrpcOpenOn is jrpcOpenWithHeaders with a caller-chosen dialer: the egress host an
+// extension's http channel names (#233), plus the lease release that gives that
+// transport back when the peer closes. A nil dial means "the session's own tunnel",
+// which is what every other open asks for.
+func (s *Server) jrpcOpenOn(ctx context.Context, stmt directive.Statement, op, sessionID, rawURL string, headers map[string]string, dial jrpc.DialFunc, release func()) envelope.Slot {
 	if sessionID == "" {
 		return badRequest(stmt, op+" open needs a session first: "+op+" open <session> <url>\n"+
 			"A gateway URL names a port on the network of the machine the session points at, "+
@@ -165,18 +195,21 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 		return badRequest(stmt, op+" open needs a URL after the session: "+op+" open <session> <url>\n"+
 			"Example: "+op+" open internal http://localhost:9222")
 	}
-	dial, bad := s.dialerForSession(ctx, sessionID)
-	if bad != nil {
-		// THE DIALER ALREADY EXPLAINED IT, and its answer is better than a generic one:
-		// resolveTunnelSession distinguishes "nothing running for that host" from "two
-		// running links, so the target is ambiguous", and it names what to type next.
-		// Discarding that to say "session %q is not running" threw away the only part a
-		// caller can act on, and called the host name a session.
-		if f := failureFromResult(bad); f != nil {
-			return s.slotFromFailure(ctx, stmt, f)
+	if dial == nil {
+		d, bad := s.dialerForSession(ctx, sessionID)
+		if bad != nil {
+			// THE DIALER ALREADY EXPLAINED IT, and its answer is better than a generic one:
+			// resolveTunnelSession distinguishes "nothing running for that host" from "two
+			// running links, so the target is ambiguous", and it names what to type next.
+			// Discarding that to say "session %q is not running" threw away the only part a
+			// caller can act on, and called the host name a session.
+			if f := failureFromResult(bad); f != nil {
+				return s.slotFromFailure(ctx, stmt, f)
+			}
+			return envelope.Slot{Code: 400, Headers: map[string]string{"Path": stmt.Path, "Error-Code": CodeSessionNotRunning},
+				Body: fmt.Sprintf("session %q is not running, so there is no tunnel to reach %s through", sessionID, rawURL)}
 		}
-		return envelope.Slot{Code: 400, Headers: map[string]string{"Path": stmt.Path, "Error-Code": CodeSessionNotRunning},
-			Body: fmt.Sprintf("session %q is not running, so there is no tunnel to reach %s through", sessionID, rawURL)}
+		dial = d
 	}
 	// THE SESSION IS RESOLVED TO ITS ID. `open internal cdp …` names a host, and a host
 	// resolves to that host's one running link; everything downstream (the protocol
@@ -232,7 +265,7 @@ func (s *Server) jrpcOpenWithHeaders(ctx context.Context, stmt directive.Stateme
 	// either collide or replace it; the number is that address's missing dimension.
 	index := nextPeerIndex(sessionID, op)
 	handle := peerKey(sessionID, op, index)
-	h := &jrpcHandle{ch: ch, kind: op, sessionID: sessionID, index: index, dial: dial, httpBase: httpBase}
+	h := &jrpcHandle{ch: ch, kind: op, sessionID: sessionID, index: index, dial: dial, release: release, httpBase: httpBase}
 	if op == "cdp" {
 		h.cdp = newCDPState()
 	}
@@ -479,7 +512,7 @@ func (s *Server) jrpcChannel(ctx context.Context, stmt directive.Statement, win 
 			Body: "no open channel named " + handle + " (copy a channel address from " + op + " open, or from ps for a shell)"}
 	}
 	if sub == "close" {
-		_ = h.ch.Close()
+		h.closeChannel()
 		return envelope.Slot{Code: 204, Headers: map[string]string{"Path": stmt.Path}}
 	}
 

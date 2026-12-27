@@ -227,7 +227,7 @@ func DerivedAllow(e *Extension) []string {
 func PresetNotes(ext *Extension) string {
 	// BY WHAT THE TEMPLATE DECLARES. There is nothing else to ask: a label could
 	// disagree with the fields, and the fields are what runs.
-	if ext.URL != "" {
+	if _, isEndpoint := ext.Endpoint(); isEndpoint {
 		return mcpHTTPNotes
 	}
 	if ext.Command != "" {

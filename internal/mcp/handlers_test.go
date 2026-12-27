@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-mcp-ai/termcp/internal/mcpbuiltin"
 	"github.com/open-mcp-ai/termcp/internal/message"
 	"github.com/open-mcp-ai/termcp/internal/session"
 	"github.com/open-mcp-ai/termcp/internal/sshconfig"
@@ -23,6 +24,12 @@ import (
 func startTestSSH(t *testing.T) *sshserver.Server {
 	t.Helper()
 	srv := sshserver.New()
+	// The in-process MCP bridge is a command this SSH server serves itself, and a
+	// `url` template with `mode = "pipe"` (or a written [[channel]] kind = "http", which
+	// Normalize gives the same mode) runs the relay on its channel. Production registers
+	// it at startup (core.go); a test server that did not would answer an endpoint
+	// template with `termcp-mcp-bridge: command not found`.
+	mcpbuiltin.Register(srv, nil)
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}

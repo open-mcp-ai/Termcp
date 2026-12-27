@@ -56,7 +56,12 @@ func (s *Server) termcpRoute(ctx context.Context, stmt directive.Statement, win 
 		return nil, false
 	}
 	ext, err := s.extensions.Store().Load(name)
-	if err != nil || ext == nil || strings.TrimSpace(ext.URL) == "" || ext.TermcpTool == "" {
+	if err != nil || ext == nil || ext.TermcpTool == "" {
+		return nil, false
+	}
+	// THE ENDPOINT IS THE DEFAULT CHANNEL'S (issue #331): a [[channel]] template has an
+	// empty ext.URL, and that read skipped the route for every one of them.
+	if _, isEndpoint := ext.Endpoint(); !isEndpoint {
 		return nil, false
 	}
 	// The session the peer is mounted under. `run <ext>` has no session of its

@@ -551,9 +551,14 @@ func (e *Extension) Validate() error {
 	// be a promise nothing can keep. Refusing at save time is the same choice the
 	// url/command pair makes above: a field that silently does nothing is worse
 	// than one that says why it cannot be used.
-	if e.TermcpTool != "" && e.URL == "" {
-		return fmt.Errorf("termcp_tool names a tool of the extension's MCP server, so it needs url: without one there is no server to name a tool of. " +
-			"Set url to the server's endpoint, or drop termcp_tool")
+	if e.TermcpTool != "" {
+		// ASKED OF THE DEFAULT CHANNEL, NOT OF `e.URL`: a template that writes its
+		// endpoint as a [[channel]] entry has no top-level url, and reading that empty
+		// field refused a declaration about a server the template plainly names.
+		if _, ok := e.Endpoint(); !ok {
+			return fmt.Errorf("termcp_tool names a tool of the extension's MCP server, so it needs an endpoint: without one there is no server to name a tool of. " +
+				"Set url to the server's endpoint (or give the default [[channel]] kind = \"http\" and a url), or drop termcp_tool")
+		}
 	}
 	if e.URL != "" && e.Command != "" {
 		return fmt.Errorf("url and command are alternatives on one channel: with url, the channel runs termcp's bridge, so a command here would never execute. " +

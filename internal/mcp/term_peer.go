@@ -260,9 +260,7 @@ func closePeersBySession(sessionID string) {
 		// A handle without a channel is one that failed before it was usable. This runs
 		// on the session-death path, where a nil dereference would take the process down
 		// with the session it was cleaning up after.
-		if h.ch != nil {
-			_ = h.ch.Close()
-		}
+		h.closeChannel()
 	}
 }
 
@@ -273,7 +271,7 @@ func (s *Server) closePeer(stmt directive.Statement, h *jrpcHandle) envelope.Slo
 	// that says it; an address that came back after it would make the verb ambiguous, and
 	// the tests that pin `close` are right to pin it.
 	forgetPeer(h.sessionID, h.kind, h.index)
-	_ = h.ch.Close()
+	h.closeChannel()
 	return noContent(stmt)
 }
 
