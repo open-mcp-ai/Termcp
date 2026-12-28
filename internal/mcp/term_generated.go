@@ -2411,7 +2411,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 		{"move a file, or copy one onto THIS machine", "help file   (pipe, or --mode file --local-path)"},
 		{"several files, or a whole directory", "help file   (--recursive --data '{…}')"},
 		{"drive a browser you start (never the person's)", "help cdp    (open <s> cdp <debug-url>)"},
-		{"call another MCP server, or use a skill", "ls ext, then open <s> mcp <url>"},
+		{"call another MCP server, or use a skill", "ls ext, then open <s> mcp <url>; an MCP client's door: /ext/<name>/stream (help ext)"},
 		{"your own JSON-RPC or websocket API", "open <s> jrpc <url>, then call"},
 		{"reach a service on the far machine", "open <s> forward (local, remote, SOCKS)"},
 		{"read a session that is already over", "ls --all, then read <s>:<n>"},
@@ -2479,8 +2479,7 @@ func (s *Server) termGuide(ctx context.Context, win termArgs) termReply {
 	b.WriteString("`help ui` — what a person sees in the browser, and which of it is human-only.\n")
 	b.WriteString("`help reply` — what a status code or header means; `help review` — a call a person decides;\n")
 	b.WriteString("`help events` — extension events, and what a term-only surface cannot call.\n")
-	b.WriteString("`help best-practices` — the shapes that work; `--errors` adds the counted\n")
-	b.WriteString("                  failures behind each rule.\n")
+	b.WriteString("`help best-practices` — the shapes that work (`--errors`: the failures counted).\n")
 	// Live state: ps listing
 	// THE STATE IS NOT THE CALLER'S WINDOW: `learn_mode` attaches `ls`'s own teaching
 	// block to the listing (nine usage lines), and the guide then counted them as

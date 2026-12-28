@@ -147,7 +147,7 @@ func (b *Bag) TakeFrame(cmd string, g *Grammar) string {
 	// ONE POSITIONAL VALUE THAT IS ALREADY AN OBJECT is the frame, unchanged: that
 	// is the `[<json-args>]` argument of `call <session> mcp:<n> <tool>`.
 	if len(b.Pos) == 1 && isJSONObject(b.Pos[0]) {
-		return strings.TrimRight(cmd, " \t") + " $1"
+		return insertFrameRef(cmd, g, "$1")
 	}
 	// OTHERWISE THE WHOLE TABLE IS THE FRAME, key for key. This is the shape a
 	// client sends without thinking: the call it wants to make, written as the
@@ -172,7 +172,60 @@ func (b *Bag) TakeFrame(cmd string, g *Grammar) string {
 		return cmd
 	}
 	b.Named = map[string]string{frameSlotName: string(encoded)}
-	return strings.TrimRight(cmd, " \t") + " $" + frameSlotName
+	return insertFrameRef(cmd, g, "$"+frameSlotName)
+}
+
+// insertFrameRef appends a reference at the end of the statement the frame-carrying
+// verb owns, which is BEFORE the `|` when the line is a pipeline.
+//
+// THE REFERENCE FILLS THE LEFT VERB'S PAYLOAD, so appending it to the end of the line
+// put it after `| write … file <path>` instead — where it filled a value of the sink
+// and the whole line was refused for a reference in a word nobody reads. A caller's
+// table is the frame of the CALL, so that is the statement it goes into; the sink's
+// path is the caller's own words and takes nothing from the table.
+func insertFrameRef(cmd string, g *Grammar, ref string) string {
+	if cut := pipeCutInLine(cmd, g); cut >= 0 {
+		return strings.TrimRight(cmd[:cut], " \t") + " " + ref + " " + strings.TrimLeft(cmd[cut:], " \t")
+	}
+	return strings.TrimRight(cmd, " \t") + " " + ref
+}
+
+// pipeCutInLine returns the byte offset of the `|` that separates the two statements of
+// a declared pairing, or -1 when the line has no such operator.
+//
+// IT ASKS THE GRAMMAR, not the text: the words either side must name a pairing the
+// vocabulary declares. A `|` inside a payload (`run h:1 $1 | wc -l`) belongs to the
+// remote shell, and a `|` between two verbs that are not a pair is a refusal — in both
+// cases the line has no pipeline for a frame to be inserted before.
+func pipeCutInLine(cmd string, g *Grammar) int {
+	cut, quote := -1, byte(0)
+	for i := 0; i < len(cmd) && cut < 0; i++ {
+		c := cmd[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '|' && (i+1 >= len(cmd) || cmd[i+1] != '|') && (i == 0 || cmd[i-1] != '|'):
+			cut = i
+		}
+	}
+	if cut < 0 {
+		return -1
+	}
+	left, right := strings.Fields(cmd[:cut]), strings.Fields(strings.TrimLeft(cmd[cut+1:], "&"))
+	if len(left) == 0 || len(right) == 0 {
+		return -1
+	}
+	l, r := strings.Trim(left[0], "'\""), strings.Trim(right[0], "'\"")
+	for _, p := range g.PipePairs() {
+		if p[0] == l && p[1] == r {
+			return cut
+		}
+	}
+	return -1
 }
 
 // frameSlotName is the reference TakeFrame appends when the table itself is the

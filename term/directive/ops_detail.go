@@ -367,9 +367,12 @@ var ops = []Op{
 	// the two legitimate forms. The dispatcher tells them apart by Kind.
 	{Name: "write", Kind: KindFlags, Target: true,
 		Kinds: []string{"file"},
-		// The right end of the copy pair: `read … | write …` moves bytes, and no other
-		// left end pairs with it.
-		PipeEnd: "sink",
+		// TWO SINKS, ONE VERB. Bare "sink" is the copy pair's right end (`read … |
+		// write …`); "sink:call" is the sink of `call … | write …`, which writes the
+		// bytes a tool answered with (see Op.PipeEnd). Each is a pairing in its own
+		// right — `read … | write …` and `call … | write …` — and no other left end
+		// pairs with it.
+		PipeEnd: "sink,sink:call",
 		// --size is the truncate target. It was missing, so `--op truncate` could not be
 		// satisfied by any spelling: the handler requires remote_path and size, and the
 		// flag for size did not exist.
@@ -391,13 +394,20 @@ var ops = []Op{
 
 	{Name: "call", Kind: KindPayload, PayloadSpan: SpanVerbatim, TableIsPayload: true, Target: true,
 		Kinds: []string{"cdp", "mcp", "jrpc"},
+		// THE SOURCE END OF `call … | write …`: a tool's answer written to a file
+		// instead of into the caller's context. It is declared here so that the `|`
+		// after a tool name is READ as this language's operator — the payload of `call`
+		// is a tool name and a JSON arguments object, never a shell line, so the
+		// character cannot be the shell's — and so that `call … | grep x` is refused
+		// with the pairings this vocabulary has rather than swallowed into the payload.
+		PipeEnd: "source:write",
 		// --file NAMES THE FRAME THE WAY @<path> DOES, in the spelling a caller reaches
 		// for first: `call <peer> --file /tmp/frame.json` (issue #354). Both forms read
 		// the bytes on the host running termcp, after the line is parsed, so a large
 		// frame or one full of quotes never passes through a quoting layer.
 		Flags:     []string{"send", "json", "file"},
 		Valueless: []string{"send", "json"},
-		Usage:     "call <session> mcp:<n> [--json] <tool> [args:[<json-args>]]   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] $FRAME   |   call <channel> $FRAME",
+		Usage:     "call <session> mcp:<n> [--json] <tool> [args:[<json-args>]]   |   call ext:<name> <tool>   |   call <session> cdp|mcp|jrpc[:N][@target] [--send] $FRAME   |   call <channel> $FRAME",
 		Detail:    callDetail},
 
 	// --- configuration, which outlives any session ---
@@ -500,8 +510,10 @@ var ops = []Op{
 		Valueless: []string{"all", "errors"},
 		// THE USAGE LINE NAMES THE SHAPE, NOT THE PAGES: it read `[verb|ui|practice]`
 		// while five topics existed, so a caller that trusted it never learned that file,
-		// cdp, reply, review or events were pages at all.
-		Usage: "help [<verb|noun|argument|topic>] [--all] [--errors]", Detail: helpDetail},
+		// cdp, reply, review or events were pages at all. --errors IS NOT A SHAPE HERE: it
+		// belongs to best-practices alone (see the comment on Flags), and a usage line
+		// listing it beside --all promised a page that then refused the flag.
+		Usage: "help [<verb|noun|argument|topic>] [--all]", Detail: helpDetail},
 }
 
 // helpDetail is the page about the page. `help help` answered the usage line and the two
@@ -844,10 +856,10 @@ partway by whatever watchdog is in front of you. get task <id> waits, and
 reports progress while it runs.
 
 THE PIPE IS A PAIR, NOT AN OPERATOR. read | write connects two termcp file streams —
-the copy — and the only other pairing this language has is connect | notify, which starts
-a session and tells the person about it (see help connect). Everything else is refused —
-not run, not guessed at: cmd1 | cmd2 is not a pipe here, because "|" one layer down
-belongs to the remote shell, and one character cannot mean two things.
+the copy — call | write puts a tool's answer in a file (help call), and connect | notify
+starts a session and tells the person about it (help connect). Everything else is
+refused — not run, not guessed at: cmd1 | cmd2 is not a pipe here, because "|" one layer
+down belongs to the remote shell, and one character cannot mean two things.
 
 A SHELL PIPELINE IS WRITTEN INSIDE A PAYLOAD, where "|" is the shell's:
 
@@ -1938,8 +1950,9 @@ FRAME FROM A FILE (large frames, or frames whose bytes would need quoting):
 An @<path> payload is a path, not a frame: the bytes are read on the host running termcp
 after the line is parsed, so no quoting layer touches them and the line's length stops
 being a limit (8 MiB). The file must hold one JSON frame; a JSON error names the file
-instead of the command line. There is no stdin form: a frame on stdin would be a pipeline
-(read … | call …), and call takes its bytes from the line or from a file.
+instead of the command line. There is no stdin form: call takes its bytes from the line or
+from a file, and ` + "`read … | call …`" + ` is NOT one of the pairings (` + "`|`" + ` joins only
+` + "`read … | write …`" + `, ` + "`call … | write …`" + ` and ` + "`connect … | notify`" + `).
 
 FRAME AS A NAMED VALUE (a frame a caller builds as JSON rather than as text):
   cmd: "call internal cdp:1 $FRAME"  args: {"FRAME": {"method":"Page.navigate",
@@ -1971,7 +1984,22 @@ ADDRESSING:
 LARGE OUTPUT:
 When a result exceeds the byte window (default 8 KB), termcp returns a receipt
 naming the frame number. Raise bytes_limit or page it with:
-  read internal mcp:1 --at <frame> --offset 0 --bytes 4096`
+  read internal mcp:1 --at <frame> --offset 0 --bytes 4096
+
+A TOOL'S ANSWER CAN GO STRAIGHT TO A FILE — ` + "`call … | write <session> file <path>`" + `:
+  cmd: "call ext:adbox screen_shot | write internal file /tmp/shot.png"
+The bytes are written on the session named on the right, and what comes back here is a
+summary (bytes, type, destination): the answer never enters the context. The write is an
+ordinary write — same whitelist, same review gate. An image block is base64-decoded
+rather than written as its envelope; an answer with more than one content block is
+named rather than guessed at (there is NO block selector: one file holds one block, and
+--json writes the whole envelope instead). A write the policy refuses leaves this call's
+own answer here with the reason on the first line.
+
+A PIPED CALL HAS NO WINDOW OVER IT: bytes_limit caps what a REPLY hands a context, and
+these bytes never enter one — the whole answer is written, whatever its size. A call
+that fails (an MCP error, a timeout) writes nothing and answers its own error the way a
+call alone would.`
 
 const writeDetail = `Write a file on a session.
 
@@ -2091,11 +2119,11 @@ streamed on the host side — verifying a 2 GB file costs no memory here. A mism
 NOT a 200: the bytes are already on the host, so the refusal says the file's contents
 are unknown rather than absent. --recursive --verify checks every file it writes.
 
-A PIPELINE IS A TRANSFER AND ANSWERS 202 WITH A RECEIPT. Moving a file between nodes
-(including from the daemon host via the internal session) takes as long as the link
-takes, and a caller behind a tool-call watchdog would otherwise be killed partway
-through — leaving a truncated file on the far side with no error anywhere. So the call
-returns in milliseconds:
+THE COPY PIPELINE (` + "`read … | write …`" + `) IS A TRANSFER AND ANSWERS 202 WITH A RECEIPT.
+Moving a file between nodes (including from the daemon host via the internal session) takes
+as long as the link takes, and a caller behind a tool-call watchdog would otherwise be
+killed partway through — leaving a truncated file on the far side with no error anywhere.
+So the call returns in milliseconds:
 
   TERM/1 202 Accepted
   Task: task_9f2c11ab
@@ -2109,9 +2137,15 @@ progress when the window expires instead of failing. ls task lists them,
 close task <id> cancels one.
 
 IT CAN ALSO BE THE DESTINATION OF A PIPELINE. read a1f3:1 | write b2c4 file /tmp/x
-copies bytes between two nodes without them passing through the caller's context;
-the content comes from the left side, so --data is refused there rather than silently
-ignored. See help read.
+copies bytes between two nodes without them passing through the caller's context, and
+call ext:<name> <tool> | write b2c4 file /tmp/x puts a tool's answer there; in both the
+content comes from the left side, so --data is refused there rather than silently
+ignored. See help read and help call.
+
+THE TWO PIPELINES ANSWER DIFFERENTLY, because they are different jobs. A copy moves an
+amount of bytes nobody has counted yet, so it runs as a task and answers 202 + an id
+(above). A tool's answer is one frame that is already in hand, so ` + "`call … | write …`" + `
+writes it before the reply and answers 200 with a summary — bytes, type, destination.
 
 THE TARGET NEVER HOLDS A PARTIAL FILE. A whole-file write streams to a temporary
 sibling and is renamed over the target only on a clean exit, so an interrupted or
@@ -2626,6 +2660,30 @@ THREE FACTS THE FIELD DOES NOT SAY, each of which changes what you write:
     not undo entries 1-2: they stay listening and are recorded, the retry targets
     only the one that failed, and the extension stays usable for everything the
     tunnel was not for.
+
+AN EXTENSION IS ALSO AN MCP ENDPOINT OF ITS OWN: /ext/<name>/stream (on this instance's
+origin) answers with THE EXTENSION'S OWN MCP SERVER — the peer's initialize (its
+serverInfo, capabilities and protocolVersion, verbatim), its tools/list and its
+tools/call — not termcp's ` + "`term`" + ` tool. That is what an MCP client that does not speak
+the directive language is configured with: one URL, no termcp inside the conversation.
+  POST /ext/<name>/stream    one JSON-RPC message per request (a batch is refused: MCP
+                             2025-06-18 has none), the answer is the peer's own frame
+  GET  /ext/<name>/stream    the SSE stream for what the peer sends on its own; an open
+                             GET also counts as watching, so the idle sweep spares it
+  DELETE                     ends this client's session
+The session is the standard Mcp-Session-Id handshake: initialize with no header creates
+one and returns the id, later requests echo it. An initialize carrying an id this instance
+no longer knows is answered as a FRESH handshake with a new id (a client that never clears
+its id is not locked out after a restart); any other method naming a dead session is 404.
+  - SHAPE: the extension must have an http CHANNEL. A ` + "`[[channel]]`" + ` with kind = "http"
+    (the default one is the channel this route talks to) works. A template with channels
+    and none of them http answers 409 naming the channels it has; a LEGACY template whose
+    endpoint is a top-level url = … has no channel process, so it also answers 409 —
+    write the same endpoint as a [[channel]] kind = "http" to give it this route (call
+    ext:<name> stays the way in for the top-level spelling).
+  - IT STARTS A LAZY EXTENSION on the first request (bounded wait), and the process it
+    stands on is the extension's channel: the endpoint inherits the template's allow list,
+    lifecycle and idle timeout rather than having a policy of its own.
 
 A TEMPLATE MAY HAVE SEVERAL CHANNELS (the channel table). The four fields above are
 the one-channel spelling; a list is the several-channel one, and a file that uses

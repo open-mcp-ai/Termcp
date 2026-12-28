@@ -36,11 +36,20 @@ func TestEmptyReadEndsOnTheQuietWindow(t *testing.T) {
 }
 
 // TestReadWaitSpendsTheWholeWindow pins the escape hatch: --wait keeps the long poll.
+//
+// THE CHANNEL IS A PROGRAM WITH NO PROMPT, not a shell. A shell repaints its prompt in
+// chunks, and the last chunk can land after awaitQuiet's settle - measured once in a
+// loaded `-race` run of the whole suite: this test read 573 bytes of prompt 717ms into
+// its own window and called the long poll broken. `sleep` prints nothing at all, so the
+// window is empty by construction and the assertion is about --wait alone.
 func TestReadWaitSpendsTheWholeWindow(t *testing.T) {
 	s := newTestServer(t)
-	h := openPty(t, s)
+	text := termText(t, s, map[string]any{"cmd": "connect internal --argv sleep 30"})
+	if !strings.HasPrefix(text, "TERM/1 200 OK") {
+		t.Fatalf("connect internal --argv sleep failed:\n%s", text)
+	}
+	h := handleFrom(t, text)
 	defer termText(t, s, map[string]any{"cmd": "close " + h})
-	awaitPtyReady(t, s, h)
 	awaitQuiet(t, s, h)
 
 	start := time.Now()

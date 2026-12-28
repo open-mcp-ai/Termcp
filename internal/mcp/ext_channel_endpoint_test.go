@@ -66,3 +66,53 @@ func TestAnEndpointWrittenAsAChannelIsMountedAsAPeer(t *testing.T) {
 		t.Errorf("`open ext` did not hand back a peer handle for a channel-written endpoint:\n%s", open)
 	}
 }
+
+// TestTheListRowForAChannelEndpointNamesThePeer is the same rule as the stdio row's:
+// the row must invite the call that address actually takes.
+//
+// A [[channel]] kind = "http" extension HAS a shell — termcp's relay runs on it — so
+// the row took the shell address first and printed `<session>:1` with the raw-frame
+// hint "a pipe: handshake first". That call answers "the frame is not JSON": the
+// address is the relay's pipe, not the MCP peer mounted the moment the channel came up.
+// The peer address is the one a caller can copy.
+func TestTheListRowForAChannelEndpointNamesThePeer(t *testing.T) {
+	srv := mockToolServer(t)
+	s := newExtensionTestServer(t)
+	createExtFromDoc(t, s, "chanrow", `target = "internal"`,
+		`[[channel]]`, `name = "api"`, `kind = "http"`, `url = "`+srv.URL+`"`, `default = true`)
+
+	// The call brings the channel up, which is what mounts the peer.
+	if got := termText(t, s, map[string]any{"cmd": "call ext:chanrow ping", "timeout": 25}); !strings.Contains(got, "pong-from-channel") {
+		t.Fatalf("the tool call did not reach the endpoint:\n%s", got)
+	}
+
+	listed := termText(t, s, map[string]any{"cmd": "ls ext --all"})
+	var row string
+	for _, line := range strings.Split(listed, "\n") {
+		if strings.HasPrefix(line, "chanrow\t") {
+			row = line
+		}
+		if strings.HasPrefix(line, "    → ") && row != "" {
+			row += "\n" + line
+			break
+		}
+	}
+	if row == "" {
+		t.Fatalf("no row for the extension in `ls ext`:\n%s", listed)
+	}
+	if strings.Contains(row, "handshake first") || strings.Contains(row, "$FRAME") {
+		t.Errorf("the row invites a raw frame on an MCP peer:\n%s", row)
+	}
+	if !strings.Contains(row, " mcp:") {
+		t.Errorf("the row does not carry the peer address:\n%s", row)
+	}
+	// THE HINT IS RUN, NOT READ: take the address back out of the row and call it.
+	arrow := row[strings.Index(row, "    → "):]
+	fields := strings.Fields(arrow)
+	if len(fields) < 4 || fields[1] != "get" || fields[2] != "ext:chanrow" || fields[3] != "tools" {
+		t.Fatalf("the hint is not a `get ext:<name> tools` line:\n%s", row)
+	}
+	if got := termText(t, s, map[string]any{"cmd": "get ext:chanrow tools", "timeout": 25}); !strings.Contains(got, "ping") {
+		t.Errorf("the advertised tool table failed:\n%s", got)
+	}
+}

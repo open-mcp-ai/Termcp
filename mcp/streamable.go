@@ -290,8 +290,13 @@ func (s *StreamableHTTPServer) handlePost(w http.ResponseWriter, r *http.Request
 		if v, ok := s.sessions.Load(id); ok {
 			sess, _ = v.(*streamClient)
 		}
-		if sess == nil {
+		if sess == nil && !isInitializeFrame(body) {
 			// 404 is the spec's signal for "that session is gone, start over".
+			// An INITIALIZE carrying a stale id is not that case: the client is
+			// saying "start over" in the only way it can, and answering 404 turns
+			// a client that never clears its id (zeroncall keeps it across
+			// reconnects) into a retry loop on a dead id — the instance behind this
+			// endpoint died and came back, and the handshake can never begin.
 			http.Error(w, "unknown session", http.StatusNotFound)
 			return
 		}

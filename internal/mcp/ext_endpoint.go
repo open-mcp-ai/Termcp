@@ -191,6 +191,17 @@ func (s *Server) extChannel(name string) (shellID string, code int, why string) 
 		return "", http.StatusConflict, "extension " + name + " has no http channel, so this endpoint has nothing to talk to: " +
 			"its channels are " + strings.Join(names, ", ") + ". Add a channel with kind = \"http\" to give it one."
 	}
+	// A LEGACY `url` TEMPLATE IS AN MCP ENDPOINT WITH NO CHANNEL (issue #234). Its
+	// endpoint is dialled directly by `call ext:<name>`, so there is no channel process
+	// for this route to write a frame to — and answering that with "declares no command"
+	// told a reader to add the url they had already written.
+	if ext, err := s.extensions.Store().Load(name); err == nil {
+		if _, ok := ext.Endpoint(); ok {
+			return "", http.StatusConflict, "extension " + name + " is a top-level url template, which has no channel " +
+				"process for this endpoint to relay through. Write the same url as a [[channel]] with kind = \"http\" " +
+				"to give it this route; `call ext:" + name + " <tool>` keeps working as it is."
+		}
+	}
 	return "", http.StatusConflict, "extension " + name + " has no channel, so it has no MCP server to talk to: " +
 		"its template declares no command. Add --command (or --url) to give it one."
 }

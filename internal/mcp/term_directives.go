@@ -847,6 +847,14 @@ func (s *Server) runDirective(ctx context.Context, stmt directive.Statement, win
 			}
 			stmt = resolved
 		}
+		// `call … | write …` IS THE THIRD PAIRING: the answer's bytes go to the same sink
+		// `read … | write …` uses, so the permission model is the one already there.
+		if stmt.Pipe != nil {
+			return s.pipeCallWrite(ctx, stmt, win)
+		}
+		if stmt.Piped {
+			return []envelope.Slot{badRequest(stmt, "this is the right half of a `|`; it runs as part of the pipeline")}
+		}
 		return s.peerChannel(ctx, stmt, win, "call", nil)
 
 	// --- ls on a peer lists what it holds, not what the SSH side holds ---

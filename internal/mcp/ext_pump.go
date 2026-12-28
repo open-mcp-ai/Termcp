@@ -462,45 +462,74 @@ func (p *extPump) forget(id string) {
 // pumpInit is the cached handshake answer: the bytes to replay, rewritten per client.
 type pumpInit struct{ reply []byte }
 
-// splitFrames cuts raw output into complete lines, returning the leftover tail.
+// splitFrames cuts raw output into complete top-level JSON values, returning the leftover
+// tail.
 //
-// A LINE IS THE UNIT because the channel is line-delimited: a JSON-RPC message ends with
-// the newline the peer wrote, and a read may stop in the middle of one.
+// A FRAME IS A JSON VALUE, NOT A LINE. The line split assumed every peer writes one message
+// per line, and a peer that pretty-prints its answers broke that assumption: each fragment
+// of one response arrived as its own "frame", failed json.Unmarshal in route(), and was
+// dropped as "a banner or a log line" — so the reply reached the channel and never the
+// waiter, and the request hung until the answer window. tieba-mcp and bilibili-mcp write
+// pretty-printed JSON, which is why /ext/{name}/stream froze for them while the
+// compact-writing qq-mcp was unaffected. The scanner tracks strings and bracket depth, so
+// a pretty-printed message is reassembled into one frame while a compact peer's output is
+// unaffected. Bytes outside any value (banners, echoes, log lines) are dropped, exactly as
+// route() used to drop them — and holding them back would stall every message behind them.
 func splitFrames(carry, raw []byte) ([][]byte, []byte) {
 	buf := make([]byte, 0, len(carry)+len(raw))
 	buf = append(buf, carry...)
 	buf = append(buf, raw...)
 	var out [][]byte
-	for {
-		idx := indexByte(buf, '\n')
-		if idx < 0 {
-			return out, append([]byte(nil), buf...)
+	depth := 0
+	inStr := false
+	esc := false
+	start := -1
+	for i := 0; i < len(buf); i++ {
+		c := buf[i]
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+			}
+			continue
 		}
-		line := trimSpaceBytes(buf[:idx])
-		if len(line) > 0 {
-			out = append(out, append([]byte(nil), line...))
+		switch c {
+		case '"':
+			if depth > 0 {
+				inStr = true
+			}
+			// At depth 0 a bare string is not a JSON-RPC frame; it is skipped
+			// with the rest of the non-value bytes.
+		case '{', '[':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+				if depth == 0 && start >= 0 {
+					out = append(out, buf[start:i+1])
+					start = -1
+				}
+			}
 		}
-		buf = buf[idx+1:]
 	}
-}
-
-func indexByte(b []byte, c byte) int {
-	for i := range b {
-		if b[i] == c {
-			return i
+	// THE TAIL IS AN UNFINISHED VALUE, and everything before it was garbage the scanner
+	// already dropped. A value that never completes (a peer that died mid-message) would
+	// pin the carry for ever, so it is dropped once it outgrows many read windows; the
+	// next complete value then starts clean.
+	if start >= 0 {
+		if len(buf)-start > extPumpMaxChunk {
+			return out, nil
 		}
+		return out, append([]byte(nil), buf[start:]...)
 	}
-	return -1
-}
-
-func trimSpaceBytes(b []byte) []byte {
-	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t' || b[0] == '\r') {
-		b = b[1:]
-	}
-	for len(b) > 0 && (b[len(b)-1] == ' ' || b[len(b)-1] == '\t' || b[len(b)-1] == '\r') {
-		b = b[:len(b)-1]
-	}
-	return b
+	return out, nil
 }
 
 // rewriteFrameID puts the caller's id back into a reply, leaving every other byte alone.

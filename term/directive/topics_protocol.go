@@ -64,6 +64,18 @@ CODES
        re-issue with a bigger bytes_limit/lines_limit. Its Content-Range carries the
        'bytes */N' form, which says only how big the whole reply was: N is the whole
        size, nothing is parked, and a zero-byte window answers the same form (204).
+       "a generated reply has no cursor to continue from" is that sentence in a header:
+       there is no --cursor and no --offset that pages a help page or a listing, because
+       nothing stored it — the two ways on are to ask again with a bigger window
+       (bytes_limit=N, lines_limit=N — the header names the exact numbers) or to ask a
+       narrower question. A FRAME is a different case and IS pageable: its bytes are in
+       the peer's frame log, so the receipt a cut frame answers with names the offset to
+       continue at:
+         read <peer> --at 24                        the frame, cut at the 8 KiB window
+         read <peer> --at 24 --offset 8192 --bytes 8192   the next 8 KiB
+         ... --offset counts the frame's bytes as rendered text; add --raw for bytes
+         as they arrived (JSON escapes still in place), and --grep RE to keep only the
+         lines that match instead of the bytes.
   208  NOT RUN — a && or || branch the chain skipped still answers as its own slot
        (Error-Code: short_circuited): slots are addressed by position, so a cmd whose
        second statement did not run must not come back one slot shorter. && runs the

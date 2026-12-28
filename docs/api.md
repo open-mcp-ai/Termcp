@@ -39,6 +39,7 @@ integration surface for AI agents. Pick one transport depending on client suppor
 |-----------|------|-------|
 | SSE | `GET /sse` + `POST /message` | Configure only `/sse`; JSON-RPC goes over `/message` |
 | Streamable HTTP | `/stream` | Single endpoint; used by Open WebUI and similar |
+| Streamable HTTP, one extension | `/ext/{name}/stream` | That extension's OWN MCP server — its tools, `serverInfo` and `protocolVersion`, not termcp's `term` tool. See §14, *One extension as an MCP endpoint* |
 | stdio (bridge) | local subprocess | Stdio-only clients: `termcp stdio` relays stdin/stdout to one of the two HTTP endpoints above; `termcp daemon stdio` brings the instance up first. See the README's *Option C* |
 
 MCP tool arguments, results, and error codes are described by the tool schemas from
@@ -2767,6 +2768,69 @@ response lists them:
 Response 201: { "imported": 2, "renamed": [ { "from": "docs", "to": "docs-2" } ] }
 ```
 
+### One extension as an MCP endpoint: `/ext/{name}/stream`
+
+`/stream` and `/sse` serve termcp's own surface — one tool, `term`, whose vocabulary is
+the directive language. An MCP client that does not speak that language cannot reach
+anything an extension provides through it. `/ext/{name}/stream` is the door for that
+client: it answers with the EXTENSION's MCP server — the peer's own `initialize`
+(`serverInfo`, `capabilities`, `protocolVersion`), its `tools/list` and its `tools/call`
+— while termcp keeps the extension's lifecycle and policy. The client is configured with
+one URL and never learns that termcp exists.
+
+```
+http://<this instance>/ext/<extension name>/stream
+```
+
+It is the streamable-HTTP transport (§1), one transport and one session per extension,
+so the shape is the standard one:
+
+| Request | What it does |
+|---------|--------------|
+| `POST` | one JSON-RPC message per request — a batch (a JSON array) is refused; the answer is the peer's own frame |
+| `GET` | the SSE stream for what the peer sends on its own (notifications); it also counts as watching the extension, so the idle sweep will not reap it |
+| `DELETE` | end this client's session |
+
+The session is the `Mcp-Session-Id` header of the standard handshake: `initialize`
+without one creates a session and returns the id, later requests echo it. An `initialize`
+that carries an id this instance no longer knows is answered as a fresh handshake with a
+new id (a client that never clears its id must not be locked out after a restart); any
+other method naming a dead session is a `404`, which is the spec's signal to start over.
+
+**Shape requirement: the extension must have an http channel.** The endpoint relays to
+the extension's own MCP server through its channel, so the template must bring one up —
+a `[[channel]]` with `kind = "http"` (the default channel is the one this route uses).
+The two answers when it does not:
+
+* template with channels, none of them http → `409`, the body names the channels it has
+  and says to add one with `kind = "http"`;
+* a legacy template whose endpoint is a top-level `url = …` (no `[[channel]]` list) has
+  no channel process, so it gets the same `409` and the `call ext:<name> …` surface is its
+  way in. Write the same endpoint as a `[[channel]] kind = "http"` entry to give it the
+  route.
+
+A request naming an extension that does not exist is a `404`; extensions are not started
+by this route's existence alone, and a lazy one is brought up (bounded wait) on the first
+request.
+
+Example — a phone's MCP server reached through termcp, no port forward and no security
+group:
+
+```sh
+curl -s -X POST http://localhost:18765/ext/uia/stream \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}'
+```
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"uia2-mcp","version":"0.1.0"}}}
+```
+
+`protocolVersion` above is the PEER's, answered verbatim — a client negotiates against
+the version the extension actually implements, not this library's constant. The reply
+also carries `Mcp-Session-Id`; send it back on `tools/list` and `tools/call`, and open a
+`GET` on the same URL with it to receive notifications.
+
 ### Extension events on the MCP endpoint
 
 A client attached to the instance's own MCP endpoint (`/stream` or `/sse`) can ask to be
@@ -2837,7 +2901,7 @@ for capture options and the event domains used by health reports.
 | `run` | Execute one shell line verbatim without DSL parsing, placeholders, or flags. Pair with `session` (one-shot pipe returning exit_code) or `shell` (existing interactive shell). Mutually exclusive with `cmd` |
 | `session` | Target session id, channel (uses its session), or `use:<host>` for `run`: runs the line in a fresh pipe and returns `exit_code` + stdout. Mutually exclusive with `shell` |
 | `shell` | Existing channel for `run` (e.g. `6a29:1`): types the line into that interactive shell so `cd`/env state persists (no `exit_code`). Mutually exclusive with `session` |
-| `cmd` | Empty or omitted returns the guide (where am I, what can I do, what is here) — never an error. A `cmd` that is present but not a string is a 400: a command that was sent and did not survive the transport is not the same request as one never sent. The grammar itself: statements are separated by `;`, a newline, or `&` — `&` runs the statement it ends concurrently with the next one and is termcp's, so the shell never sees it; `&&`/`||` between two directives make the second conditional on the first — a branch the condition refuses still answers, 208 with `Error-Code: short_circuited` (`help reply`); `|` joining is only `read <source> … | write <target> …` and `connect … | notify`; a reference ($1, $2, $NAME) is the WHOLE word it sits in and is never glued to a literal; quoting groups one word and is taken off it (`--title "a b"` is the value `a b`), while a PAYLOAD is the rest of the line as written — `notify "hi"` sends the quotes too; and shell text reaches the shell as ONE value through args/vars rather than spliced into the line. `help run` has the worked examples; `help args` has the reference spellings and the two tables; `help best-practices --errors` has the shapes that fail most. On the `term` CALL, `command` is accepted as an alias for `cmd` when `cmd` is absent (it is read as the command line and logged as `cmd`); sending both with different values is a 400, because two spellings that disagree are two commands. |
+| `cmd` | Empty or omitted returns the guide (where am I, what can I do, what is here) — never an error. A `cmd` that is present but not a string is a 400: a command that was sent and did not survive the transport is not the same request as one never sent. The grammar itself: statements are separated by `;`, a newline, or `&` — `&` runs the statement it ends concurrently with the next one and is termcp's, so the shell never sees it; `&&`/`||` between two directives make the second conditional on the first — a branch the condition refuses still answers, 208 with `Error-Code: short_circuited` (`help reply`); `|` joining is only `read <source> … | write <target> …`, `call <peer> <tool> … | write <target> …` and `connect … | notify`; a reference ($1, $2, $NAME) is the WHOLE word it sits in and is never glued to a literal; quoting groups one word and is taken off it (`--title "a b"` is the value `a b`), while a PAYLOAD is the rest of the line as written — `notify "hi"` sends the quotes too; and shell text reaches the shell as ONE value through args/vars rather than spliced into the line. `help run` has the worked examples; `help args` has the reference spellings and the two tables; `help best-practices --errors` has the shapes that fail most. On the `term` CALL, `command` is accepted as an alias for `cmd` when `cmd` is absent (it is read as the command line and logged as `cmd`); sending both with different values is a 400, because two spellings that disagree are two commands. |
 | `encoding` | The default charset for reads in this call, as `read --encoding` sets per statement. A byte that is not UTF-8 refuses the whole reply otherwise, which is the one thing a caller cannot work around from outside |
 | `timeout` | Seconds to look (default 2; a pipe returns when its process exits, or when its output goes still after this call's bytes — a tenth of a second). 60 is the wait to stay under, not a wall: a longer window is allowed, and the reply says how long it waited. An upper bound on waiting, not a completion wait |
 | `bytes_limit` | Bytes per slot (default 8192; `0` = the channel only, no bytes, otherwise at least 4 — a window narrower than one character cannot return one). 32768 is the size to stay under, not a wall: you are paying for the context, so a larger window is allowed and said so in the reply.

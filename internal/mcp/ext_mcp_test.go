@@ -87,3 +87,34 @@ func TestExtSlotBodyKeepsThePeersBytesVerbatim(t *testing.T) {
 		t.Fatal("a window that produced nothing must not be forwarded as a frame")
 	}
 }
+
+// TestExtEndpointRefusesALegacyURLTemplateByItsShape: a template whose endpoint is a
+// top-level `url` IS an MCP endpoint, but it has no channel process for this route to
+// write a frame to. The answer used to be "its template declares no command. Add --command
+// (or --url)" — telling the author to add the url they had already written. The two shapes
+// are now named apart, and the message says how to get the route.
+func TestExtEndpointRefusesALegacyURLTemplateByItsShape(t *testing.T) {
+	srv := mockToolServer(t)
+	s := newExtensionTestServer(t)
+	createExtFromDoc(t, s, "legacyurl", `target = "internal"`, `url = "`+srv.URL+`"`)
+
+	handler := s.ExtMCPHandler()
+	req := httptest.NewRequest(http.MethodPost, "/ext/legacyurl/stream",
+		bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req.SetPathValue("name", "legacyurl")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("a legacy url template answered %d, want 409: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "top-level url template") || !strings.Contains(body, "[[channel]]") {
+		t.Errorf("the 409 does not name the shape or the way out:\n%s", body)
+	}
+	if strings.Contains(body, "declares no command") {
+		t.Errorf("the 409 still tells an author to add the url they already wrote:\n%s", body)
+	}
+	if !strings.Contains(body, "call ext:legacyurl") {
+		t.Errorf("the 409 does not say what does work for this shape:\n%s", body)
+	}
+}

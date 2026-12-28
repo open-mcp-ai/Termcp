@@ -554,7 +554,9 @@ func (s *Server) jrpcChannel(ctx context.Context, stmt directive.Statement, win 
 			return noContentSaying(headers, "no frame. This peer sends nothing on its own: it answers "+
 				"inside the response to a call, and an answer is read by the call that asked, so there is "+
 				"nothing to wait for. A peer that pushes needs a socket, or an MCP endpoint whose listening "+
-				"GET stream it accepts.")
+				"GET stream it accepts. WHAT IS ALREADY IN THE LOG IS STILL READABLE: "+
+				"`read <peer> --since 0` pages the answers it has given, and adding --grep RE keeps "+
+				"only the lines that match — the one thing this wait never does.")
 		}
 		return noContentSaying(headers, "no frame within the window")
 	case "call", "send":

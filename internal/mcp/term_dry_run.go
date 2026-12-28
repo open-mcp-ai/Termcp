@@ -91,6 +91,19 @@ func (s *Server) dryRunSlots(stmts []directive.Statement, win termArgs) []envelo
 				out = append(out, slot)
 				continue
 			}
+			// THE SINK IS ONE SINK: the refusal the handler gives `read … | write …` and
+			// `call … | write …` is the verdict dry-run gives them too. Without it a
+			// preview blessed `call ext:x tool | write internal` (no `file <path>`) — a
+			// green verdict the real call then contradicts by name.
+			if expanded.Pipe != nil && expanded.Pipe.Op == "write" {
+				if slot := pipeFileSink(expanded); slot != nil {
+					slot.Headers["Path"] = maskSecrets(expanded.Path, win.Secrets)
+					slot.Headers["Dry-Run"] = "true"
+					slot.Headers["Verdict"] = "invalid"
+					out = append(out, *slot)
+					continue
+				}
+			}
 			// --local-path AND --mode file ARE A PAIR, and which verb owns the pair is
 			// decidable from the line: dry-run blessed `write … --local-path /x` while
 			// the handler refuses it by name (dogfood round 15).

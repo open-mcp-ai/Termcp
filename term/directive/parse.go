@@ -1380,6 +1380,11 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 					Op:    left.Op,
 					Msg:   pipeRuleMsg(g, left.Op, word),
 					Usage: pipeUsage(g),
+					// THE EXAMPLE THAT WOULD RIDE HERE IS THE LEFT VERB'S OWN (an `ls` or
+					// a `read` with no `|` in it), and a refusal about a pipe sending the
+					// caller to a line with no pipe in it is the copyable wrong answer
+					// this rule exists to avoid (dogfood round 15).
+					NoExample: true,
 				}
 			}
 		}
@@ -1396,7 +1401,7 @@ func parsePipeline(src string, outer *syntax.Stmt, bin *syntax.BinaryCmd, holes 
 	// off the outer statement, which is the one that carries the `&` or the `&&`.
 	// `read … | write … &` therefore stays a backgrounded copy.
 	refuse := func(msg string) (Statement, bool, error) {
-		return Statement{}, false, &Error{Op: left.Op, Msg: msg, Usage: pipeUsage(g)}
+		return Statement{}, false, &Error{Op: left.Op, Msg: msg, Usage: pipeUsage(g), NoExample: true}
 	}
 
 	switch {
@@ -1524,9 +1529,15 @@ func parseStatement(src string, stmt *syntax.Stmt, holes *sentinelTable, g *Gram
 	// `connect prod | notify "up"` is the operator, and it used to be a silent drop:
 	// the old guard asked whether the VERB had a RestValue flag, not whether this line
 	// used it, so the right half of the pair went nowhere with err == nil.
+	//
+	// AND A PAYLOAD VERB THAT DECLARES THE SOURCE SIDE IS READ FOR ITS `|` TOO (see
+	// Op.pipesFromLeft): `call <peer> <tool> [args…] | write <session> file <path>`
+	// is the operator, because a tool name and a JSON arguments object are not a shell
+	// line and the character cannot be the remote shell's. A payload verb that is not
+	// a source keeps the pipe in its payload, which is where a shell pipeline lives.
 	if bin, isPipe := stmt.Cmd.(*syntax.BinaryCmd); isPipe &&
 		(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) &&
-		!op.hasPayload() && !restValueWritten(src, bin.X.Cmd, op) {
+		(!op.hasPayload() || op.pipesFromLeft()) && !restValueWritten(src, bin.X.Cmd, op) {
 		return parsePipeline(src, stmt, bin, holes, g)
 	}
 
@@ -2169,12 +2180,17 @@ func isPipePair(g *Grammar, left, right string) bool {
 // pipeUsage is the usage line a `|` refusal prints, from the vocabulary: the copy pair
 // spelled out with its arguments (that is the shape worth copying), then any other
 // pairing by name.
+//
+// THE LEFT END NAMES BOTH SOURCES A COPY READS FROM, because it is the same pair either
+// way: `read <session> <index>` is a channel and `read <session> file <path>` is a file,
+// and a usage line that printed only the channel made the file form look illegal.
 func pipeUsage(g *Grammar) string {
 	src, sink := g.PipePair()
 	if src == "" || sink == "" {
 		return ""
 	}
 	usage := src + " <session> <index> [--stream o|e|all] | " + sink + " <session> file <path>"
+	usage += "   |   " + src + " <session> file <path> | " + sink + " <session> file <path>"
 	for _, p := range g.PipePairs() {
 		if p[0] == src && p[1] == sink {
 			continue

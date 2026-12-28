@@ -294,13 +294,14 @@ func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement,
 				}
 			}
 		}
-		if shell := getString(item, "shell_id", ""); shell != "" {
-			// The address when it can be derived, the id otherwise: a shell-less
-			// extension (an SFTP-only window) has no channel and reports its
-			// session, which is exactly the address a file read takes.
-			handle = s.addressOf(getString(item, "session_id", ""), shell)
-		} else if peer := s.extPeerHandleOf(getString(item, "session_id", ""), name); peer != "" {
-			// AN ENDPOINT EXTENSION HAS NO CHANNEL BUT DOES HAVE AN ADDRESS (issue #271).
+		// THE PEER ADDRESS WINS OVER THE SHELL'S, and the order is the fix: a
+		// [[channel]] kind = "http" extension HAS a shell — termcp's own relay runs on
+		// it — so taking the shell address first printed `session:1` and, one line
+		// below, the raw-frame hint "a pipe: handshake first". `call <that> ping`
+		// answers "the frame is not JSON": the row was pointing at the relay's pipe
+		// instead of the MCP peer mounted the moment the channel came up.
+		if peer := s.extPeerHandleOf(getString(item, "session_id", ""), name); peer != "" {
+			// AN ENDPOINT EXTENSION HAS A PEER ADDRESS (issue #271).
 			//
 			// It is mounted as a real MCP peer, so the thing a caller types next is
 			// `call <session> mcp:1 <tool> {…}` — and this column is the one place a
@@ -308,6 +309,11 @@ func (s *Server) extensionListing(ctx context.Context, stmt directive.Statement,
 			// bare session id left the column claiming a handle that no `call` accepts,
 			// so the only way back was to run `open ext` again.
 			handle = peer
+		} else if shell := getString(item, "shell_id", ""); shell != "" {
+			// The address when it can be derived, the id otherwise: a shell-less
+			// extension (an SFTP-only window) has no channel and reports its
+			// session, which is exactly the address a file read takes.
+			handle = s.addressOf(getString(item, "session_id", ""), shell)
 		}
 		notes := strings.ReplaceAll(getString(item, "notes", ""), "\n", " ")
 		if len(notes) > 60 {

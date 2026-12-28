@@ -159,7 +159,7 @@ ONE SHELL LINE, NO DSL — the shortest path, and the one that never needs quoti
 RUN A COMMAND ON A CHANNEL — the payload is a REFERENCE, the text is in args/vars:
   cmd: "run a1f3:1 $1"        args: ["systemctl status nginx"]
   cmd: "run use:<host> $1"    args: ["ps aux | head"]      one-shot, no session of yours
-  && | > cd belong to the shell and live in the VALUE; cmd's own && ; || join statements.
+  && ; > cd belong to the shell and live in the VALUE; && ; || join statements; | is not a pipe.
 
 CALL A PEER — the frame is ONE value, never spliced into cmd:
   mcp:   cmd: "call a1f3 mcp:1 <tool> $F"    args: {"F": {"user_id": "1"}}

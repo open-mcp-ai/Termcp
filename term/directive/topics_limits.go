@@ -22,6 +22,11 @@ the question instead.
                    lines_limit 200 (stay under 2000; 0 = no line limit)
                    total_bytes_limit 32768 for the whole reply (a budget, not a wall:
                    raise it as high as you are willing to read)
+                   on_bytes_overflow / on_lines_overflow: truncate (default) or fold.
+                   truncate = the window's bytes are returned and Truncated says how
+                   much was withheld; fold = NO bytes this time, with a Folded header
+                   naming the span and the --cursor that fetches it — the choice for a
+                   caller that wants a handle on the gap instead of half an answer
   time             timeout 2s by default; 60 is the wait to STAY UNDER, not a wall. The
                    real one belongs to the transport in front of you: a peer call gets
                    15s here, and a client's own bridge may give up sooner
@@ -39,6 +44,9 @@ the question instead.
   notify           --for 1-86400 seconds (default 10), or --sticky until dismissed
   frames           the last 2048 frames or 8 MiB per peer, whichever fills first
   task receipts    a finished transfer stays answerable for 10 minutes
+  pipeline         NO reply window over a transfer with '|': a copy is its whole span (a
+                   task, 202) and call ... | write ... writes the whole answer. bytes_limit
+                   caps what a REPLY hands a context, and none of these bytes enter one
   close --grace    a session waits 5s by default; the range is 0–60
   pooled conn      15s: an idle pooled SSH transport (behind 'use:<host>') closes after
                    this, and the next call dials again. Nothing reaps the 'use:<host>'

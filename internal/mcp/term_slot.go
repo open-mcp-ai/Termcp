@@ -167,7 +167,16 @@ func badRequest(stmt directive.Statement, body string) envelope.Slot {
 //
 // A verb with no example is left alone rather than given an invented one: a wrong
 // example is worse than none, because it is copyable.
+//
+// A PIPELINE GETS NO VERB EXAMPLE. The statement's Op is the verb on the left (a `read`
+// or a `call`), so the example that came back for a refused `… | write … ` was
+// `read a1f3:1 --grep 'error|fail' --tail 5` — a line with no `|` in it, printed under a
+// refusal that was about a pipe. The refusal already names the two ends it wanted, and
+// an example of something else is the copyable wrong answer this rule exists to avoid.
 func withExample(stmt directive.Statement, body string) string {
+	if stmt.Pipe != nil || stmt.Piped {
+		return body
+	}
 	if strings.Contains(body, "Example:") {
 		return body
 	}

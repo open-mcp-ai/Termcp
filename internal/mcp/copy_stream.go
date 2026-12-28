@@ -46,27 +46,8 @@ import (
 // bytes. The directive layer passes it, so the signature stays.
 func (s *Server) pipeCopy(ctx context.Context, stmt directive.Statement, _ termArgs) []envelope.Slot {
 	dst := stmt.Pipe
-	if dst == nil {
-		return []envelope.Slot{badRequest(stmt, "a pipeline needs both ends")}
-	}
-
-	// THE DESTINATION IS A FILE, AND ONLY A FILE. A copy into a channel would type the
-	// bytes into a terminal, and a terminal is not a file: it echoes, it wraps, it
-	// interprets control sequences, and it cannot say "done". Each of those turns a
-	// byte-perfect copy into a corrupt one, so the refusal names the reason.
-	if dst.Kind != "file" || strings.TrimSpace(dst.Key) == "" {
-		return []envelope.Slot{badRequest(stmt,
-			"the right side of `|` must be `write <session> file <path>`: a pipeline copies BYTES, and a "+
-				"terminal is not a file — it echoes, wraps and interprets what it is given. "+
-				"Name the destination file, or write the bytes into the terminal on purpose with `run`.")}
-	}
-	for _, f := range []string{"op", "old-text", "new-text", "data", "local-path", "mode"} {
-		if dst.FlagState(f) != directive.FlagAbsent {
-			return []envelope.Slot{badRequest(stmt,
-				"`write … --"+f+"` is a different operation: the bytes of a pipeline come from the left "+
-					"side, so a second source of them is refused rather than silently ignored. "+
-					"Drop --"+f+" from the right side, or write the two statements separately.")}
-		}
+	if bad := pipeFileSink(stmt); bad != nil {
+		return []envelope.Slot{*bad}
 	}
 
 	// THE SOURCE IS A CHANNEL OR A FILE. A peer read hands back FRAMES — a framing, not
@@ -157,6 +138,51 @@ func (s *Server) pipeCopy(ctx context.Context, stmt directive.Statement, _ termA
 			"\n`get task " + t.ID() + "` waits for it (the wait is the call's `timeout`)." +
 			adaptedNote(adapted),
 	}}
+}
+
+// pipeFileSink checks the right half of a `|` — the ONE sink both pairings share
+// (`read … | write …` and `call … | write …`) — and returns the refusal when it is not a
+// file destination with nothing of its own to write.
+//
+// THE DESTINATION IS A FILE, AND ONLY A FILE. A write into a channel would type the
+// bytes into a terminal, and a terminal is not a file: it echoes, it wraps, it
+// interprets control sequences, and it cannot say "done". Each of those turns a
+// byte-perfect copy into a corrupt one, so the refusal names the reason.
+//
+// IT LIVES HERE, ONCE, because the two pairings must not disagree about what a sink is:
+// a flag refused on `read … | write …` and accepted on `call … | write …` would make the
+// permission boundary a matter of which verb stood on the left.
+func pipeFileSink(stmt directive.Statement) *envelope.Slot {
+	dst := stmt.Pipe
+	if dst == nil {
+		return ptrSlot(badRequest(stmt, "a pipeline needs both ends"))
+	}
+	if dst.Kind != "file" || strings.TrimSpace(dst.Key) == "" {
+		return ptrSlot(badRequest(stmt,
+			"the right side of `|` must be `write <session> file <path>`: a pipeline copies BYTES, and a "+
+				"terminal is not a file — it echoes, wraps and interprets what it is given. "+
+				"Name the destination file, or write the bytes into the terminal on purpose with `run`."))
+	}
+	for _, f := range []string{"op", "old-text", "new-text", "data", "local-path", "mode"} {
+		if dst.FlagState(f) == directive.FlagAbsent {
+			continue
+		}
+		if f == "data" || f == "local-path" {
+			// A SECOND SOURCE OF THE BYTES, which a pipeline has already: the left side.
+			return ptrSlot(badRequest(stmt,
+				"`write … --"+f+"` is a second source of the bytes: they come from the left side of the "+
+					"`|`, so --"+f+" is refused rather than silently ignored. Drop --"+f+" from the right "+
+					"side, or write the two statements separately."))
+		}
+		// A DIFFERENT OPERATION, NOT A DESTINATION: the right side of a `|` names the file the
+		// bytes land in. `--mode 0644` is a chmod and `--op chmod` is an operation — neither
+		// is what "write these bytes there" means, and calling them a second source (which
+		// they are not) would be the wrong reason for the right refusal.
+		return ptrSlot(badRequest(stmt,
+			"`write … --"+f+"` is a different operation, not a destination: the right side of a "+
+				"`|` only names the file the bytes land in. Write the two statements separately."))
+	}
+	return nil
 }
 
 // copyEnd names one half of a pipeline for admission: the capability it needs and the

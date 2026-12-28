@@ -33,6 +33,11 @@ THE FOUR SHAPES, and which one the situation calls for:
                                               bytes ever passing through you. The pipeline is
                                               the shortest path and the only one that is
                                               exact for a binary.
+  call ext:<name> <tool> | write <s> file /dst  A TOOL'S ANSWER STRAIGHT TO A FILE: a
+                                              screenshot, a DOM dump, a page of JSON.
+                                              The answer never enters your context — you
+                                              get the byte count, the type and the path.
+                                              An image block is decoded, not described.
 
   get <s> file <path>                         NOT A READ: its STAT — size, mode, mtime,
                                               uid/gid, is_dir. It never returns the bytes,
@@ -45,6 +50,7 @@ THE FOUR SHAPES, and which one the situation calls for:
 
   the same machine you already have a session on   run <s> $1 with cp/mv
   two sessions (or two hosts)                      read <a> file /src | write <b> file /dst
+  a tool's answer, onto a session                  call ext:<name> <tool> | write <s> file /dst
   off the remote host, onto this one               read <s> file /src --mode file --local-path …
   from this machine, into a session                write <s> file /dst --data …  (text or hex:
                                                    — there is NO --local-path upload, because

@@ -129,6 +129,7 @@ func (s *Server) extStdioToolCall(ctx context.Context, stmt directive.Statement,
 	if slot != nil {
 		return *slot
 	}
+	captureReply(ctx, reply)
 	if boolFlag(stmt, "json") {
 		// The escape hatch back to the envelope, exactly as it is for the HTTP form: the
 		// content items, the isError flag and any structuredContent are still there.

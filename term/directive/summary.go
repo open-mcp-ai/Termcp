@@ -95,7 +95,7 @@ var flagSummaries = map[string]map[string]string{
 	// "`create <session> file`: link"), describing a verb this one is not.
 	"write": {
 		"verify": "read the bytes back and compare their sha256 to what was written",
-		"data":   "the bytes to write; escapes decode by --mode, and a pipeline supplies them too",
+		"data":   "the bytes to write; escapes decode by --mode. Refused on the right of a | — the left side supplies the bytes there",
 		"mode": "how --data is decoded: text (default), hex (hex pairs, an optional hex: prefix " +
 			"trimmed), or raw",
 		"offset":    "where in the file to start writing",

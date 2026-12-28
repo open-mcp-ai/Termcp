@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **工具的结果现在可以不过上下文就直接落盘：`call <peer> <tool> [args…] | write <session> file <path>`。** 第三个配对，也是唯一不是 copy 的那个：左边是一次工具调用，右边还是 `read … | write …` 的那个 sink，所以目录白名单、会话能力、人工审批都是同一套，没有第二份权限模型。回答里只有摘要（字节数、类型、目标路径）；图片块按 base64 解码后写字节而不是把 envelope 写进 .png；一次回答里有多个 content block 时不猜，指名报错（`--json` 则写整个 envelope）；写入被策略拒绝时这次调用不算失败，它自己的答案照旧返回，第一行点名原因。`--send` 被指名拒绝：发完就回，没有答案可写。
+
+- **一份 manifest 的读和写在同一进程里抢 rename，写可能直接失败。** Windows 上 `MoveFileEx` 即使在读方授予了 share-delete 时也拒绝替换一个已打开的文件（实测：`FILE_SHARE_DELETE` 的句柄照样让它答 `Access is denied`），所以只要本进程的加载器正拿着某份 manifest，`SaveSession`/`SaveShell` 就无法发布它——两个 71ms 的重试预算原来是在赌两次调度的先后，全套 `-race` 压满时写方烧完预算就失败（`TestALoadDuringARewriteKeepsTheShell`，本轮之前就出现过两次）。现在每份 manifest 有一枚单槽 channel 令牌（`manifestIO`）：读拿一次、发布拿一次，本进程不再等自己；重试循环保留，因为别的进程（索引服务、第二个 termcp、编辑器）不在这张表里。
+
+- **`ls ext` 给写成 `[[channel]] kind = "http"` 的扩展指了错路。** 这种扩展有自己的 shell——termcp 的中继就跑在它上面——于是一行里先取到了 shell 地址（`<session>:1`），下一行又跟着印出裸帧的提示「a pipe: handshake first」。拿那个地址 `call <地址> ping` 答的是 `the frame is not JSON`：地址指向中继的管道，而通道起来的那一刻挂上的是 MCP peer。现在 peer 地址优先（`<session> mcp:N`），这一行说的就是 `get ext:<名字> tools · call ext:<名字> <tool>`。
+
+- **一个把 JSON 分多行写的 MCP 服务器，会让 `/ext/{名字}/stream` 的 `initialize` 挂死。** 泵按 `\n` 切帧，假定一行一条 JSON-RPC（qq-mcp 正是这样），而 tieba-mcp 0.2.0、bilibili-mcp 0.3.2 把一条回复 pretty-print 成十几行：切出来的碎片没有一个是能解析的 JSON，全部被当作 banner 丢掉，回复到了通道却到不了等它的那个人。现在扫描器跟踪字符串与转义、按括号深度取一个完整的顶层 JSON 值，噪音照旧跳过、未完成的值留给下一次读、超 8 MB 的值丢弃。
+
+- **`initialize` 带着一个已经不存在的 `Mcp-Session-Id` 来，现在答一次新的握手。** 客户端不会清掉自己拿到的 id，于是一个重启过的实例对它永远答 404——每次 `initialize` 都被拒，它也就永远学不到新 id。`initialize` 是让会话诞生的那一帧，因此不论 header 写的是什么都发一个新 id；别的方法对死会话仍然是 404。
+
+- **`/ext/{名字}/stream` 在三处文档里都不存在。** 现在 `docs/api.md`（传输表 + 一节）、`help ext`、空 `cmd` 的 guide 都写了这条路由：POST 一条 JSON-RPC、GET 是 SSE、`Mcp-Session-Id` 握手，以及形状要求——只有 `[[channel]] kind = "http"` 的扩展有通道进程可中转，顶层 `url` 的旧写法答 409，`call ext:<名字>` 才是它的入口（409 的正文现在按形状分别回答，不再叫人去加他已经写了的 url）。同一轮补上两处旧缺口：`help limits` 写了 `on_bytes_overflow` / `on_lines_overflow` 的取值与含义，`help reply` 解释了「a generated reply has no cursor to continue from」并给了一个把大于 8 KB 的 frame 按 `--at`/`--offset` 读完的例子。
+
 
 ## v0.2.11-rc.2 — 2026-12-27
 

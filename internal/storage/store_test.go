@@ -1006,3 +1006,48 @@ func TestALoadDuringARewriteKeepsTheShell(t *testing.T) {
 		t.Fatalf("the concurrent writer failed: %v", writeErr)
 	}
 }
+
+// TestAPublishOutlastsAnInProcessReaderItCannotInterrupt pins manifestIO: a publish
+// waits for this process's reader instead of spending a retry budget on it.
+//
+// The reader here does what readManifest does, slowed down: it takes the manifest's
+// token AND holds an os.Open handle on the file for 200ms - nearly three times the
+// writer's whole 71ms retry budget, which is the shape the flake had (a reader
+// descheduled inside os.ReadFile). Without the token the publish fails with
+// "Access is denied"; with it the publish is still waiting and then succeeds. The
+// assertion is the error value, not the elapsed time: nothing asks how long it took.
+func TestAPublishOutlastsAnInProcessReaderItCannotInterrupt(t *testing.T) {
+	st := newStore(t)
+	const sess = "long-read-1"
+	if err := st.SaveSession(api.Session{ID: sess, Name: sess, Status: api.SessionRunning}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(st.sessionDir(sess), "manifest.json")
+
+	tok := st.manifestToken(path) // the reader's token
+	tok <- struct{}{}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(200 * time.Millisecond)
+		f.Close()
+		<-tok
+	}()
+
+	if err := st.SaveSession(api.Session{ID: sess, Name: sess, Status: api.SessionExited}); err != nil {
+		t.Fatalf("the publish gave up on this process's own reader: %v", err)
+	}
+	<-released
+
+	got, err := st.readManifest(st.sessionDir(sess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != api.SessionExited {
+		t.Errorf("status on disk is %q, want exited", got.Status)
+	}
+}

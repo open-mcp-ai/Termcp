@@ -152,6 +152,11 @@ type Op struct {
 	// must name each other, for the same reason a source with no sink is not a pipe:
 	// half a declaration is a pairing the caller would be told about and refused.
 	//
+	// A VERB MAY DECLARE MORE THAN ONE, comma-separated: `write` is "sink,sink:call"
+	// — the copy pair's sink by side alone AND the sink of `call … | write …` — so
+	// `read … | write …` and `call … | write …` are both pairings and neither is a
+	// second spelling of the other.
+	//
 	// THE COPY PAIR IS THE ONE DECLARED BY SIDE ALONE, which is why the refusal text
 	// can still explain what a copy is without asking the table for prose. See
 	// Grammar.PipePair (that pair) and Grammar.PipePairs (all of them).
@@ -625,18 +630,19 @@ func (g *Grammar) PipePair() (source, sink string) {
 		g = DefaultGrammar
 	}
 	for _, op := range g.ops {
-		side, peer := splitPipeEnd(op.PipeEnd)
-		if peer != "" {
-			continue // a named pairing; PipePairs lists it after this one
-		}
-		switch side {
-		case "source":
-			if source == "" {
-				source = op.Name
+		for _, end := range splitPipeEnds(op.PipeEnd) {
+			if end.peer != "" {
+				continue // a named pairing; PipePairs lists it after this one
 			}
-		case "sink":
-			if sink == "" {
-				sink = op.Name
+			switch end.side {
+			case "source":
+				if source == "" {
+					source = op.Name
+				}
+			case "sink":
+				if sink == "" {
+					sink = op.Name
+				}
 			}
 		}
 		if source != "" && sink != "" {
@@ -663,27 +669,66 @@ func (g *Grammar) PipePairs() [][2]string {
 		pairs = append(pairs, [2]string{src, sink})
 	}
 	for _, op := range g.ops {
-		side, peer := splitPipeEnd(op.PipeEnd)
-		if side != "source" || peer == "" {
-			continue
-		}
-		other, known := g.Lookup(peer)
-		if !known {
-			continue
-		}
-		if otherSide, otherPeer := splitPipeEnd(other.PipeEnd); otherSide == "sink" && otherPeer == op.Name {
-			pairs = append(pairs, [2]string{op.Name, peer})
+		for _, end := range splitPipeEnds(op.PipeEnd) {
+			if end.side != "source" || end.peer == "" {
+				continue
+			}
+			other, known := g.Lookup(end.peer)
+			if !known {
+				continue
+			}
+			if declaresPipeEnd(other.PipeEnd, "sink", op.Name) {
+				pairs = append(pairs, [2]string{op.Name, end.peer})
+			}
 		}
 	}
 	return pairs
 }
 
-// splitPipeEnd splits a PipeEnd declaration into its side and the counterpart it
-// names: "source:notify" is the source end of a pairing with `notify`, and a bare
-// "source" names nobody and therefore belongs to the copy pair.
-func splitPipeEnd(end string) (side, peer string) {
-	side, peer, _ = strings.Cut(end, ":")
-	return side, peer
+// pipeEnd is one entry of a PipeEnd declaration: the side of a `|` this verb may
+// stand on, and the counterpart it names (empty for the copy pair's ends).
+type pipeEnd struct{ side, peer string }
+
+// splitPipeEnds splits a PipeEnd declaration into its entries: "sink,sink:call" is
+// the copy pair's sink and the sink of a pairing with `call`, and a bare "source"
+// names nobody and therefore belongs to the copy pair.
+func splitPipeEnds(end string) []pipeEnd {
+	var out []pipeEnd
+	for _, raw := range strings.Split(end, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		side, peer, _ := strings.Cut(raw, ":")
+		out = append(out, pipeEnd{side: strings.TrimSpace(side), peer: strings.TrimSpace(peer)})
+	}
+	return out
+}
+
+// declaresPipeEnd reports whether a PipeEnd declaration contains this exact end.
+func declaresPipeEnd(end, side, peer string) bool {
+	for _, e := range splitPipeEnds(end) {
+		if e.side == side && e.peer == peer {
+			return true
+		}
+	}
+	return false
+}
+
+// pipesFromLeft reports whether this verb declares the SOURCE side of a pairing.
+//
+// IT DECIDES WHERE A PAYLOAD VERB'S `|` IS READ: a payload verb that is a source of
+// a declared pairing is read for its `|` (`call <peer> <tool> … | write …`), because
+// what follows the tool name is a JSON arguments object and never a shell line. A
+// payload verb that is not (`run`, `notify`) keeps the character in its payload, where
+// a shell pipeline and a word in a sentence both legitimately contain one.
+func (op Op) pipesFromLeft() bool {
+	for _, e := range splitPipeEnds(op.PipeEnd) {
+		if e.side == "source" {
+			return true
+		}
+	}
+	return false
 }
 
 // PayloadVerb names the verb this vocabulary uses to hand a shell command line to a

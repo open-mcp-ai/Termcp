@@ -78,6 +78,41 @@ func TestOneObjectIsTheFrameAndTwoValuesAreNot(t *testing.T) {
 	}
 }
 
+// TestAFrameTableInAPipelineFillsTheLeftStatement pins where the appended reference
+// goes when the line is a pipeline.
+//
+// THE REFERENCE IS THE LEFT VERB'S PAYLOAD. Appending it to the end of the line put it
+// after `| write … file <path>`, where it filled a value of the sink and the whole line
+// was refused for a reference in a word nobody reads — so the one shape the table route
+// exists to make easy (`call ext:x tool | write internal file /tmp/dump.json` with the
+// arguments as the table) could not be written that way at all.
+func TestAFrameTableInAPipelineFillsTheLeftStatement(t *testing.T) {
+	g := DefaultGrammar()
+	line := "call ext:adb ui_dump | write internal file /tmp/dump.json"
+
+	bag, err := ReadBag(map[string]any{"args": map[string]any{"q": "why"}})
+	if err != nil {
+		t.Fatalf("read bag: %v", err)
+	}
+	if got, want := bag.TakeFrame(line, g), "call ext:adb ui_dump $"+frameSlotName+" | write internal file /tmp/dump.json"; got != want {
+		t.Errorf("the frame did not land on the call:\n got %q\nwant %q", got, want)
+	}
+
+	one, err := ReadBag(map[string]any{"args": []any{map[string]any{"a": 1}}})
+	if err != nil {
+		t.Fatalf("read bag: %v", err)
+	}
+	if got, want := one.TakeFrame(line, g), "call ext:adb ui_dump $1 | write internal file /tmp/dump.json"; got != want {
+		t.Errorf("the object did not land on the call:\n got %q\nwant %q", got, want)
+	}
+
+	// A `|` that is not a declared pairing is not a pipeline this vocabulary reads, so
+	// nothing is inserted in front of it: the line is refused by the grammar either way.
+	if got, want := one.TakeFrame("call ext:adb ui_dump | grep x", g), "call ext:adb ui_dump | grep x $1"; got != want {
+		t.Errorf("a non-pairing pipe moved the reference: %q", got)
+	}
+}
+
 // TestTheTableShapesAreCheckedBeforeAnythingRuns: every refusal names the entry that is
 // wrong, and all of them happen while the line is still unexecuted.
 func TestTheTableShapesAreCheckedBeforeAnythingRuns(t *testing.T) {

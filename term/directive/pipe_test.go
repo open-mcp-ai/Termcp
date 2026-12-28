@@ -66,6 +66,12 @@ func TestAPipeIsRefusedWhereItIsNotThatPipeline(t *testing.T) {
 		if !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error does not name the rule:\n%v", c.src, err)
 		}
+		// NO VERB EXAMPLE ON A PIPE REFUSAL (dogfood round 15): the statement's Op is
+		// the LEFT verb, so the copyable line was `read a1f3:1 --grep …` — under a
+		// refusal about a `|`, with no `|` in the example.
+		if derr, ok := err.(*Error); ok && !derr.NoExample {
+			t.Errorf("%s: a pipe refusal carries the left verb's example\n%v", c.src, err)
+		}
 	}
 }
 
@@ -192,15 +198,19 @@ func TestAnUnspacedPipeIsTheOperatorToo(t *testing.T) {
 	}
 }
 
-// TestNoFreeCombinations pins the whole point of the operator: TWO FIXED PAIRS, and
+// TestNoFreeCombinations pins the whole point of the operator: THREE FIXED PAIRS, and
 // every other combination of two verbs is refused.
 //
 // THE TABLE IS THE ANSWER, so the assertion is exhaustive rather than a list of
 // mistakes somebody thought of: every verb crossed with every verb, and only
-// `read | write` and `connect | notify` are pairings at all. A third pair cannot
-// arrive by accident — adding one means editing this test, which is the decision
-// being asked for — and a pair cannot be freed up either, because the two ends must
-// name EACH OTHER.
+// `read | write`, `connect | notify` and `call | write` are pairings at all. A fourth
+// pair cannot arrive by accident — adding one means editing this test, which is the
+// decision being asked for — and a pair cannot be freed up either, because the two
+// ends must name EACH OTHER.
+//
+// `call | write` IS THE THIRD PAIR, and it is the one pairing that is not a copy: the
+// left end is a tool call and the sink is the same `write … file <path>` the copy uses,
+// so the same permission path answers both.
 //
 // IT ASKS isPipePair BECAUSE THAT IS WHAT parsePipeline ASKS. A test that only listed
 // refusals would pass while a new `PipeEnd` silently widened the vocabulary, and the
@@ -208,7 +218,7 @@ func TestAnUnspacedPipeIsTheOperatorToo(t *testing.T) {
 func TestNoFreeCombinations(t *testing.T) {
 	g := DefaultGrammar
 	pairs := g.PipePairs()
-	want := [][2]string{{"read", "write"}, {"connect", "notify"}}
+	want := [][2]string{{"read", "write"}, {"connect", "notify"}, {"call", "write"}}
 	if len(pairs) != len(want) {
 		t.Fatalf("this language has %d pairings, want %d: %v", len(pairs), len(want), pairs)
 	}
@@ -218,7 +228,9 @@ func TestNoFreeCombinations(t *testing.T) {
 		}
 	}
 
-	allowed := map[[2]string]bool{{"read", "write"}: true, {"connect", "notify"}: true}
+	allowed := map[[2]string]bool{
+		{"read", "write"}: true, {"connect", "notify"}: true, {"call", "write"}: true,
+	}
 	ops := g.Ops()
 	for _, l := range ops {
 		for _, r := range ops {

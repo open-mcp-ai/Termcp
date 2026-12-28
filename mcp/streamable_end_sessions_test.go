@@ -113,3 +113,63 @@ func postFrame(t *testing.T, url, body, sessionID string) int {
 	io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode
 }
+
+// TestInitializeWithStaleSessionStartsFresh pins the 2026-12-28 fix: a client that keeps
+// its session id across reconnects (zeroncall does) re-initializes AFTER the instance
+// behind the endpoint died and came back, and its initialize carries the dead id. The
+// handshake must not 404 on it — initialize is the call that creates a session, so a stale
+// id on it means "start over", and the answer hands out a fresh id the client can adopt.
+// Every OTHER method keeps the 404 that says "your session is gone".
+func TestInitializeWithStaleSessionStartsFresh(t *testing.T) {
+	srv := newTestServer(t)
+	tr := NewStreamableHTTPServer(srv)
+	ts := httptest.NewServer(tr)
+	defer ts.Close()
+
+	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"stale","version":"1"}}}`
+	resp, err := http.Post(ts.URL, "application/json", strings.NewReader(init))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	live := resp.Header.Get(sessionHeader)
+	if live == "" {
+		t.Fatal("initialize did not hand out a session id")
+	}
+
+	// The session is gone (the instance died and came back): the client still holds the
+	// old id and says so on its initialize.
+	tr.sessions.Delete(live)
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(init))
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set(sessionHeader, live)
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("initialize with a stale session id answered %d, want 200", resp2.StatusCode)
+	}
+	fresh := resp2.Header.Get(sessionHeader)
+	if fresh == "" || fresh == live {
+		t.Fatalf("stale initialize did not hand out a fresh session id: live=%q fresh=%q", live, fresh)
+	}
+
+	// The 404 still belongs to everything that is not the handshake.
+	req3, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	req3.Header.Set("content-type", "application/json")
+	req3.Header.Set(sessionHeader, live)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusNotFound {
+		t.Fatalf("tools/list with a dead session id answered %d, want 404", resp3.StatusCode)
+	}
+}

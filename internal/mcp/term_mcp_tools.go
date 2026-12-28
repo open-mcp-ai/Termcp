@@ -56,6 +56,7 @@ func (s *Server) mcpToolCall(ctx context.Context, stmt directive.Statement, h *j
 	if err != nil {
 		return jrpcError(stmt, err)
 	}
+	captureReply(ctx, reply)
 	if boolFlag(stmt, "json") {
 		// --json is the escape hatch back to the frame: the content items, the
 		// isError flag and any structuredContent the peer attached are all still
@@ -190,30 +191,51 @@ func (s *Server) mcpResultText(ctx context.Context, stmt directive.Statement, h 
 // must not find that "the text of the result" changed shape. ok is false when the frame
 // is not a tool result at all — a peer error, a notification, any other method — and
 // each caller then decides how to show it.
-func unpackToolResult(reply, where string) (body string, media []envelope.Media, isError bool, ok bool) {
-	var doc struct {
-		Error  json.RawMessage `json:"error"`
-		Result *struct {
-			IsError bool `json:"isError"`
-			Content []struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				MimeType string `json:"mimeType"`
-				Data     string `json:"data"`
-				// A RESOURCE BLOCK IS THE OTHER WAY A TOOL HANDS OUT CONTENT: inline
-				// text, or a blob with a uri. Both used to fall into the `[resource]`
-				// default, which named neither the file nor its bytes.
-				Resource *struct {
-					URI      string `json:"uri"`
-					MimeType string `json:"mimeType"`
-					Text     string `json:"text"`
-					Blob     string `json:"blob"`
-				} `json:"resource"`
-			} `json:"content"`
-		} `json:"result"`
-	}
+// toolBlock is one content item of a tools/call answer, as it arrives on the wire.
+type toolBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+	// A RESOURCE BLOCK IS THE OTHER WAY A TOOL HANDS OUT CONTENT: inline
+	// text, or a blob with a uri. Both used to fall into the `[resource]`
+	// default, which named neither the file nor its bytes.
+	Resource *struct {
+		URI      string `json:"uri"`
+		MimeType string `json:"mimeType"`
+		Text     string `json:"text"`
+		Blob     string `json:"blob"`
+	} `json:"resource"`
+}
+
+// toolResultDoc is a tools/call answer: the content blocks and the isError flag.
+type toolResultDoc struct {
+	Error  json.RawMessage `json:"error"`
+	Result *struct {
+		IsError bool        `json:"isError"`
+		Content []toolBlock `json:"content"`
+	} `json:"result"`
+}
+
+// parseToolResult reads a reply as a tools/call answer, or reports that it is not one.
+//
+// TWO READERS ASK THIS QUESTION and they must agree about what a tool result is: the
+// text door (unpackToolResult), which renders the blocks for a context, and the pipeline
+// (pipeResultBytes), which writes ONE block's bytes to a file. A second JSON walk here
+// would be a second definition of "a tool result", and the day the two disagreed a
+// pipeline would write bytes for a frame the text door called unrecognised.
+func parseToolResult(reply string) (*toolResultDoc, bool) {
+	var doc toolResultDoc
 	if err := json.Unmarshal([]byte(reply), &doc); err != nil || doc.Error != nil ||
 		doc.Result == nil || doc.Result.Content == nil {
+		return nil, false
+	}
+	return &doc, true
+}
+
+func unpackToolResult(reply, where string) (body string, media []envelope.Media, isError bool, ok bool) {
+	doc, ok := parseToolResult(reply)
+	if !ok {
 		return "", nil, false, false
 	}
 	var parts []string

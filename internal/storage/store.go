@@ -67,6 +67,41 @@ type Store struct {
 	// whose content is unchanged can skip atomicWriteFile. A sync.Map, so distinct
 	// manifests are written in parallel and no mutex guards a disk write.
 	manifestHash sync.Map // path string -> [32]byte
+
+	// manifestIO holds one channel token per manifest path: a read takes it, a
+	// publish takes it. Distinct manifests never meet here, which is why it is a
+	// sync.Map of one-slot channels and not one mutex for the Store.
+	//
+	// IT IS THE FIX FOR A FLAKE THE RETRIES COULD NOT FIX. On Windows
+	// MoveFileEx(MOVEFILE_REPLACE_EXISTING) is refused with ERROR_ACCESS_DENIED while
+	// ANY handle to the target is open - measured: even a handle opened with
+	// FILE_SHARE_DELETE does not let the rename land. So while this process's own
+	// loader had a manifest open, SaveShell could not publish it, and the two 71ms
+	// retry budgets were a race between two schedules rather than a wait with a
+	// deadline: under `-race` with the whole suite running, the reader was descheduled
+	// inside os.ReadFile long enough to spend the writer's budget and
+	// TestALoadDuringARewriteKeepsTheShell failed with "Access is denied" (measured
+	// twice, make test-r4 and make test-stdio7, both before this round's changes).
+	//
+	// THE RETRY LOOPS STAY: another process (an indexer, a second termcp, an editor) is
+	// not in this map and is still waited out. What changes is that this process never
+	// waits on itself, so the common case costs one uncontended channel token instead
+	// of up to 71ms of sleeps and a possible failure.
+	//
+	// AN ENTRY IS NEVER REMOVED, unlike manifestHash's: dropping the token when the
+	// directory is deleted would hand a second semaphore to the same path, and two
+	// holders would each think they were alone. One small channel per manifest path
+	// ever seen is the price; the alternative is a race with no evidence anywhere.
+	manifestIO sync.Map // path string -> chan struct{} (one-slot token)
+}
+
+// manifestToken returns the one-slot semaphore guarding one manifest path.
+func (s *Store) manifestToken(path string) chan struct{} {
+	if v, ok := s.manifestIO.Load(path); ok {
+		return v.(chan struct{})
+	}
+	v, _ := s.manifestIO.LoadOrStore(path, make(chan struct{}, 1))
+	return v.(chan struct{})
 }
 
 // New creates a Store rooted at dataDir.
@@ -500,6 +535,11 @@ func (s *Store) writeManifest(dir string, v any) error {
 	if prev, ok := s.manifestHash.Load(path); ok && prev.([32]byte) == sum {
 		return nil
 	}
+	// The publish holds the manifest's token across the rename, so a reader in this
+	// process cannot hold the file open while the rename lands (see manifestIO).
+	tok := s.manifestToken(path)
+	tok <- struct{}{}
+	defer func() { <-tok }()
 	if err := atomicWriteFile(path, data, 0644); err != nil {
 		return err
 	}
@@ -509,8 +549,15 @@ func (s *Store) writeManifest(dir string, v any) error {
 	return nil
 }
 
+// readManifest holds the manifest's token for the whole of one os.ReadFile: the handle
+// is open only between those two lines, which is exactly the window a publish from this
+// process must not land in (see manifestIO).
 func (s *Store) readManifest(dir string) (*api.Session, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	path := filepath.Join(dir, "manifest.json")
+	tok := s.manifestToken(path)
+	tok <- struct{}{}
+	data, err := os.ReadFile(path)
+	<-tok
 	if err != nil {
 		return nil, err
 	}
